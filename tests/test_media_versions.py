@@ -79,6 +79,67 @@ def test_same_content_reuses_blob_but_preserves_role_and_ordinal(owner):
     assert list(blob(owner, first).parent.iterdir()) == [blob(owner, first)]
 
 
+@pytest.mark.parametrize("ref", [
+    "videos/clip.mp4", "/files/videos/clip.mp4", "files/videos/clip.mp4",
+    "/files/outputs/videos/clip.mp4", "output/videos/clip.mp4", "outputs/videos/clip.mp4",
+])
+def test_video_route_alias_freezes_the_same_owned_bytes(owner, ref):
+    path = owner[0] / "video" / "clip.mp4"
+    path.parent.mkdir()
+    path.write_bytes(b"owned video bytes")
+    version = freeze(ref, owner, role="reference_video")
+    assert read(version, owner) == path.read_bytes()
+    assert version.declared_media_type == "video/mp4"
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_video_route_alias_still_rejects_symlinks(owner, kind):
+    original = source(owner, name="clip.mp4")
+    directory = owner[0] / "video"
+    if kind == "directory":
+        directory.symlink_to(original.parent, target_is_directory=True)
+    else:
+        directory.mkdir()
+        (directory / "clip.mp4").symlink_to(original)
+    with pytest.raises(MediaVersionError):
+        freeze("videos/clip.mp4", owner, role="reference_video")
+    assert original.read_bytes() == b"fixed image bytes"
+    assert not (owner[0] / "media_versions").exists()
+
+
+@pytest.mark.parametrize("ref", [
+    "videos/../uploads/ref.png", "/files/videos/../../uploads/ref.png",
+    "//files/videos/ref.png", "https://example.invalid/files/videos/ref.png",
+    "file:/files/videos/ref.png", "videos/%2e%2e/uploads/ref.png",
+])
+def test_video_route_alias_never_fetches_or_escapes_the_source_root(owner, ref):
+    source(owner)
+    with pytest.raises(MediaVersionError):
+        freeze(ref, owner)
+    assert not (owner[0] / "media_versions").exists()
+
+
+@pytest.mark.parametrize("ref", [
+    "/files/videos//clip.mp4", "output//video/clip.mp4", "output///video/clip.mp4",
+    "/files//video/clip.mp4", "/files/outputs//video/clip.mp4", "videos/./clip.mp4",
+])
+def test_video_route_alias_keeps_invalid_components_rejected(owner, ref):
+    path = owner[0] / "video" / "clip.mp4"
+    path.parent.mkdir()
+    path.write_bytes(b"must not be silently selected")
+    with pytest.raises(MediaVersionError):
+        freeze(ref, owner, role="reference_video")
+    assert not (owner[0] / "media_versions").exists()
+
+
+def test_video_route_alias_preserves_percent_encoded_directory_names(owner):
+    path = owner[0] / "video" / "%2e%2e" / "clip.mp4"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"literal percent directory")
+    version = freeze("videos/%2e%2e/clip.mp4", owner, role="reference_video")
+    assert read(version, owner) == b"literal percent directory"
+
+
 def test_image_data_uri_freezes_decoded_content(owner):
     data = b"inline image"
     uri = "data:image/png;base64," + base64.b64encode(data).decode("ascii")

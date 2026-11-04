@@ -171,6 +171,20 @@ def _files_ref_to_media_ref(path: str) -> str | None:
     value = path.strip()
     if value.startswith("/") and value.lstrip("/").startswith(LOCAL_MEDIA_PREFIXES):
         return value.lstrip("/")
+    relative = local_media_ref_from_route(value)
+    # Reference retention stays conservative for legacy repeated slashes. Media
+    # readers use the strict route helper directly and validate every component.
+    return relative.lstrip("/") if relative is not None else None
+
+
+def local_media_ref_from_route(value: str) -> str | None:
+    """Translate local route spellings, without authorizing or opening a path.
+
+    Callers still validate roots, path components and filesystem ownership. Do
+    not URL-decode, resolve paths or extract a local path from a remote URL.
+    """
+    if value.startswith("videos/"):
+        return "video/" + value[len("videos/"):]
     mappings = (
         ("/files/outputs/videos/", "video/"),
         ("files/outputs/videos/", "video/"),
@@ -188,8 +202,13 @@ def _files_ref_to_media_ref(path: str) -> str | None:
         ("files/output/", ""),
         ("/files/", ""),
         ("files/", ""),
+        ("output/", ""),
+        ("outputs/", ""),
     )
     for prefix, replacement in mappings:
         if value.startswith(prefix):
-            return replacement + value[len(prefix):].lstrip("/")
+            relative = replacement + value[len(prefix):]
+            if relative.startswith("videos/"):
+                return "video/" + relative[len("videos/"):]
+            return relative
     return None

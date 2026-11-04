@@ -42,6 +42,45 @@ def test_neutral_strict_json_and_zip_validation_reject_unsafe_payloads():
             )
 
 
+@pytest.mark.parametrize("ref", [
+    "videos/clip.mp4", "/files/videos/clip.mp4", "files/videos/clip.mp4",
+    "/files/outputs/videos/clip.mp4", "files/outputs/videos/clip.mp4",
+])
+def test_neutral_package_alias_respects_the_product_root_policy(ref):
+    from src.core.project_package_media import MediaRootPolicy, ProjectPackageMediaError, normalize_media_ref
+
+    allowed = MediaRootPolicy(allowed_roots=frozenset({"video"}))
+    assert normalize_media_ref(ref, policy=allowed) == "video/clip.mp4"
+    denied = MediaRootPolicy(allowed_roots=frozenset({"uploads"}))
+    with pytest.raises(ProjectPackageMediaError, match="Unsupported media path"):
+        normalize_media_ref(ref, policy=denied)
+
+
+@pytest.mark.parametrize("ref", [
+    "videos/../config.json", "/files/videos/../../config.json",
+    "//files/videos/clip.mp4", "https://example.invalid/files/videos/clip.mp4",
+    "file:/files/videos/clip.mp4", "videos\\..\\config.json",
+])
+def test_neutral_package_alias_does_not_allow_unsafe_sources(ref):
+    from src.core.project_package_media import MediaRootPolicy, ProjectPackageMediaError, normalize_media_ref
+
+    policy = MediaRootPolicy(allowed_roots=frozenset({"video"}), ref_prefixes=("/files/",))
+    with pytest.raises(ProjectPackageMediaError):
+        normalize_media_ref(ref, policy=policy)
+
+
+@pytest.mark.parametrize("ref", [
+    "/files/videos//clip.mp4", "output//video/clip.mp4", "output///video/clip.mp4",
+    "/files//video/clip.mp4", "/files/outputs//video/clip.mp4", "videos/./clip.mp4",
+])
+def test_neutral_package_alias_keeps_invalid_components_rejected(ref):
+    from src.core.project_package_media import MediaRootPolicy, ProjectPackageMediaError, normalize_media_ref
+
+    policy = MediaRootPolicy(allowed_roots=frozenset({"video"}), ref_prefixes=("/files/", "output/"))
+    with pytest.raises(ProjectPackageMediaError, match="Unsafe media path"):
+        normalize_media_ref(ref, policy=policy)
+
+
 def test_neutral_stage_media_uses_pinned_writer_lock_and_cleans_own_files(tmp_path):
     from src.core.project_package_media import MediaRootPolicy, cleanup_imported_media, stage_media
 

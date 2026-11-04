@@ -424,7 +424,8 @@ def _project_asset_closure(script: Script, available: GlobalAssetLibrary) -> Glo
                 composition_refs(child)
 
     for frame in script.frames:
-        needed["scenes"].add(frame.scene_id)
+        if frame.scene_id:
+            needed["scenes"].add(frame.scene_id)
         needed["characters"].update(frame.character_ids)
         needed["props"].update(frame.prop_ids)
         composition_refs(frame.composition_data)
@@ -909,7 +910,8 @@ def _make_independent_script(
         original_id = frame.id
         frame.clear_image_request_for_copy()
         frame.id = id_map["frames"][original_id]
-        frame.scene_id = _require_map(frame.scene_id, id_map["scenes"], "scene")
+        if frame.scene_id:
+            frame.scene_id = _require_map(frame.scene_id, id_map["scenes"], "scene")
         frame.character_ids = [_require_map(value, id_map["characters"], "character") for value in frame.character_ids]
         frame.prop_ids = [_require_map(value, id_map["props"], "prop") for value in frame.prop_ids]
         frame.selected_video_id = id_map["tasks"].get(frame.selected_video_id or "")
@@ -1104,7 +1106,7 @@ def _validate_required_references(script: Script) -> None:
     frame_ids = {frame.id for frame in script.frames}
     asset_ids = character_ids | scene_ids | prop_ids
     for frame in script.frames:
-        if frame.scene_id not in scene_ids:
+        if frame.scene_id and frame.scene_id not in scene_ids:
             raise ProjectPackageError(f"Missing packaged scene: {frame.scene_id}")
         missing_characters = [value for value in frame.character_ids if value not in character_ids]
         if missing_characters:

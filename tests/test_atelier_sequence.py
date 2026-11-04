@@ -240,6 +240,25 @@ def test_resolve_freezes_real_ffprobe_clip_and_detaches_from_mutable_source(owne
 
 
 
+@pytest.mark.parametrize("ref", ["videos/clip.mp4", "/files/videos/clip.mp4"])
+def test_sequence_freezes_and_probes_the_local_video_route_alias(owner, ref):
+    original = _make_clip(owner.root / "video" / "clip.mp4")
+    project = _project_with_video(ref)
+    snapshot = resolve_sequence_snapshot(
+        project,
+        [{"id": "alias-clip", "parentId": "video-1", "trimStart": 0, "trimEnd": 0.4}],
+        media_scope=owner.scope,
+    )
+    clip = snapshot["clips"][0]
+    assert clip["source_url"] == ref
+    assert snapshot["duration"] == pytest.approx(0.4, abs=1 / 30)
+    assert read_verified_media(
+        MediaVersion(**clip["media_version"]), output_root=owner.root,
+        max_bytes=10 * 1024 * 1024,
+    ) == original
+    assert project.nodes[0].media_urls == [ref]
+
+
 def test_resolve_video_prefers_valid_average_frame_rate_but_falls_back_to_real_rate(owner, monkeypatch):
     _make_clip(owner.root / "uploads" / "clip.mp4", color="red")
     project = _project_with_video()

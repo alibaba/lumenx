@@ -1,10 +1,13 @@
 from pathlib import Path
 
+import pytest
+
 from src.utils.media_refs import (
     classify_media_ref,
     is_remote_media_ref,
     is_stable_project_media_ref,
     resolve_local_media_path,
+    payload_contains_managed_ref,
 )
 
 
@@ -60,3 +63,17 @@ def test_resolve_uses_explicit_output_root_when_project_root_omitted(tmp_path):
     assert resolve_local_media_path("uploads/foo.png", output_root=str(output_root)) == str(
         (output_root / "uploads" / "foo.png").resolve()
     )
+
+
+def test_managed_reference_lookup_recognizes_the_relative_video_route_alias(tmp_path):
+    assert payload_contains_managed_ref(
+        {"candidates": [{"video_url": "videos/clip.mp4"}]},
+        "video/clip.mp4", tmp_path,
+    )
+
+
+@pytest.mark.parametrize("ref", [
+    "/files//video/clip.mp4", "/files/outputs//video/clip.mp4",
+])
+def test_existing_reference_retention_remains_conservative_for_repeated_slashes(tmp_path, ref):
+    assert payload_contains_managed_ref({"video_url": ref}, "video/clip.mp4", tmp_path)

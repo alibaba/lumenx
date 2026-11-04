@@ -191,6 +191,31 @@ def _write_source_media(root: Path) -> None:
     _write(root, "video/atelier_seq_job-old.mp4", b"done")
 
 
+@pytest.mark.parametrize("ref", [
+    "videos/take.mp4", "/files/videos/take.mp4", "/files/outputs/videos/take.mp4",
+])
+def test_atelier_package_roundtrip_uses_the_local_video_route_alias(tmp_path, ref):
+    from src.apps.atelier.project_package import build_package, prepare_import
+
+    root = tmp_path / "source"
+    _write_source_media(root)
+    project = _source_project()
+    node = project.nodes[-1]
+    node.media_urls = [ref]
+    node.data["candidates"][0]["video_url"] = ref
+    before = project.model_dump(mode="json")
+    artifact = build_package(project, data_dir=root, source_storage_id="source-storage")
+    prepared = prepare_import(
+        artifact.data, data_dir=tmp_path / "target", target_storage_id="target-storage",
+    )
+    imported = prepared.project.nodes[-1]
+    expected = prepared.media["video/take.mp4"]
+    assert imported.media_urls == [expected]
+    assert imported.data["candidates"][0]["video_url"] == expected
+    assert (tmp_path / "target" / expected).read_bytes() == b"take"
+    assert project.model_dump(mode="json") == before
+
+
 def _generated_source_project() -> AtelierProject:
     project = _source_project()
     candidate = project.nodes[-1].data["candidates"][0]

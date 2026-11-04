@@ -22,7 +22,7 @@ import uuid
 from typing import Callable, ContextManager, Iterable, Literal
 
 from .json_storage import DirectoryWriterLock, StorageConflictError, StorageError
-from .media_refs import LOCAL_MEDIA_PREFIXES
+from .media_refs import LOCAL_MEDIA_PREFIXES, local_media_ref_from_route
 
 
 _PLATFORM = sys.platform
@@ -165,16 +165,18 @@ def _directory(parent_fd: int, name: str, *, create=False):
 
 
 def _source_parts(ref: str, root: Path) -> list[str]:
-    raw = ref
-    if os.path.isabs(raw):
-        prefix = str(root) + os.sep
-        if not raw.startswith(prefix):
-            raise MediaVersionError("Source is outside the selected media root")
-        raw = raw[len(prefix):]
-    for prefix in ("output/", "outputs/"):
-        if raw.startswith(prefix):
+    raw = local_media_ref_from_route(ref)
+    if raw is None:
+        raw = ref
+        if os.path.isabs(raw):
+            prefix = str(root) + os.sep
+            if not raw.startswith(prefix):
+                raise MediaVersionError("Source is outside the selected media root")
             raw = raw[len(prefix):]
-            break
+        for prefix in ("output/", "outputs/"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):]
+                break
     parts = raw.split("/")
     for part in parts:
         _component(part)

@@ -246,6 +246,43 @@ def test_repeated_import_allocates_new_independent_identities(tmp_path):
     assert {task.id for task in first.video_tasks}.isdisjoint({task.id for task in second.video_tasks})
 
 
+def test_package_roundtrip_preserves_a_frame_without_a_scene(tmp_path):
+    source = Script(
+        id="unassigned-project", title="Unassigned scene", original_text="draft",
+        frames=[StoryboardFrame(id="unassigned-frame", scene_id="")],
+        created_at=1, updated_at=2,
+    )
+    before = source.model_dump(mode="json")
+    artifact = build_package(
+        source, resolved_assets=GlobalAssetLibrary(),
+        data_dir=tmp_path / "source", source_storage_id="source-storage",
+    )
+    imported = prepare_import(artifact.data, data_dir=tmp_path / "target").script
+
+    assert imported.frames[0].scene_id == ""
+    assert imported.frames[0].id != source.frames[0].id
+    assert imported.scenes == []
+    assert source.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize("alias", [
+    "videos/take.mp4", "/files/videos/take.mp4", "files/videos/take.mp4",
+    "/files/outputs/videos/take.mp4", "output/videos/take.mp4", "outputs/videos/take.mp4",
+])
+def test_package_roundtrip_uses_the_local_video_route_alias(tmp_path, alias):
+    source = _source_project(tmp_path / "source")
+    source.video_tasks[0].video_url = alias
+    before = source.model_dump(mode="json")
+    artifact = build_package(
+        source, resolved_assets=_resolved_assets(),
+        data_dir=tmp_path / "source", source_storage_id="source-storage",
+    )
+    prepared = prepare_import(artifact.data, data_dir=tmp_path / "target")
+    assert prepared.script.video_tasks[0].video_url == prepared.media["video/take.mp4"]
+    assert (tmp_path / "target" / prepared.media["video/take.mp4"]).read_bytes() == b"take"
+    assert source.model_dump(mode="json") == before
+
+
 def test_export_rejects_remote_and_missing_media(tmp_path):
     source = _source_project(tmp_path / "source")
     source.frames[0].image_url = "https://example.invalid/frame.png"

@@ -18,6 +18,7 @@ from typing import Any, Iterator, Mapping
 
 from ..utils import media_versions as managed_media
 from ..utils.json_storage import DirectoryWriterLock
+from ..utils.media_refs import local_media_ref_from_route
 
 
 class ProjectPackageMediaError(ValueError):
@@ -100,14 +101,18 @@ def normalize_media_ref(
     lower = ref.lower()
     if "://" in lower or lower.startswith(("data:", "//")):
         _raise(error, f"Remote media cannot be packaged: {value}")
-    for prefix in policy.ref_prefixes:
-        if ref.startswith(prefix):
-            ref = ref[len(prefix) :]
-            break
+    route_ref = local_media_ref_from_route(ref)
+    if route_ref is not None:
+        ref = route_ref
+    else:
+        for prefix in policy.ref_prefixes:
+            if ref.startswith(prefix):
+                ref = ref[len(prefix) :]
+                break
     if "\x00" in ref or "\\" in ref:
         _raise(error, f"Unsafe media path: {value}")
     pure = PurePosixPath(ref)
-    if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in ref.split("/")):
         _raise(error, f"Unsafe media path: {value}")
     if not pure.parts or (pure.parts[0] not in policy.allowed_roots and pure.as_posix() not in policy.allowed_files):
         _raise(error, f"Unsupported media path: {value}")
