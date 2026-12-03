@@ -70,6 +70,17 @@ afterEach(() => {
 });
 
 describe('SettingsPage endpoint configuration', () => {
+  it('does not open or fetch global configuration from a personal settings link', () => {
+    const url = window.location.pathname + window.location.search;
+    window.history.replaceState(null, '', `${url}#/settings?tab=storage`);
+    try {
+      renderWithIntl(<SettingsPage hideGlobalConfig />);
+      expect(screen.queryByRole('button', { name: '保存配置' })).not.toBeInTheDocument();
+      expect(api.getEnvConfig).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, '', url);
+    }
+  });
   it('reads all four provider endpoints and keeps a draft when the controls are collapsed', async () => {
     await renderApiKeys({ endpoint_overrides: loadedEndpoints });
     expect(screen.queryByText('MuleRouter BASE URL')).not.toBeInTheDocument();

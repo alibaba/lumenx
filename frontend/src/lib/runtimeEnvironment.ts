@@ -3,6 +3,7 @@ import { API_URL } from "@/lib/apiUrl";
 export type RuntimeStorageIdentity = {
     schema_version: 1;
     storage_id: string;
+    platform_enabled?: boolean;
 };
 
 export type RuntimeEnvironment = {
@@ -10,6 +11,7 @@ export type RuntimeEnvironment = {
     storageId: string;
     key: string;
     generation: number;
+    platformEnabled?: boolean;
 };
 
 type Listener = () => void;
@@ -38,7 +40,11 @@ export function validateRuntimeStorageIdentity(value: unknown): RuntimeStorageId
         || !UUID_V4.test(value.storage_id)) {
         throw new RuntimeEnvironmentError("Invalid runtime storage identity", "invalid_runtime_environment");
     }
-    return { schema_version: 1, storage_id: value.storage_id };
+    const identity: RuntimeStorageIdentity = { schema_version: 1, storage_id: value.storage_id };
+    if (typeof value.platform_enabled === "boolean") {
+        identity.platform_enabled = value.platform_enabled;
+    }
+    return identity;
 }
 
 export function runtimeEnvironmentKey(apiUrl: string, storageId: string): string {
@@ -48,13 +54,14 @@ export function runtimeEnvironmentKey(apiUrl: string, storageId: string): string
 export function activateRuntimeEnvironment(identity: RuntimeStorageIdentity): RuntimeEnvironment {
     const validated = validateRuntimeStorageIdentity(identity);
     const key = runtimeEnvironmentKey(API_URL, validated.storage_id);
-    if (current?.key === key) return current;
+    if (current?.key === key && current.platformEnabled === validated.platform_enabled) return current;
     generation += 1;
     current = {
         apiUrl: API_URL,
         storageId: validated.storage_id,
         key,
         generation,
+        platformEnabled: validated.platform_enabled,
     };
     notify();
     return current;

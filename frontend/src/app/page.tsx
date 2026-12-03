@@ -28,7 +28,7 @@ const ProjectClient = dynamic(() => import("@/components/project/ProjectClient")
 const SeriesDetailPage = dynamic(() => import("@/components/series/SeriesDetailPage"), { ssr: false });
 const ImportFileDialog = dynamic(() => import("@/components/series/ImportFileDialog"), { ssr: false });
 const ProjectPackageImportDialog = dynamic(() => import("@/components/project/ProjectPackageImportDialog"), { ssr: false });
-const SettingsPage = dynamic(() => import("@/components/settings/SettingsPage"), { ssr: false });
+const WorkspaceSettings = dynamic(() => import("@/components/settings/WorkspaceSettings"), { ssr: false });
 const AssetLibraryPage = dynamic(() => import("@/components/library/AssetLibraryPage"), { ssr: false });
 const PlaygroundPage = dynamic(() => import("@/components/modules/playground/PlaygroundPage"), { ssr: false });
 const ScriptEditorShell = dynamic(() => import("@/components/modules/ScriptEditor/ScriptEditorShell"), { ssr: false });
@@ -917,6 +917,7 @@ export default function Home() {
       await usePlatformStore.getState().logout();
     } catch {
       clearPlatformToken();
+      usePlatformStore.getState().setUser(null);
     } finally {
       window.location.hash = "#/platform";
     }
@@ -1200,7 +1201,7 @@ export default function Home() {
       return <AssetLibraryPage />;
     }
     if (currentView === 'settings') {
-      return <SettingsPage />;
+      return <WorkspaceSettings onRequestAuth={() => requireAuth("登录创作者平台", "登录后可修改创作工作区设置")} />;
     }
     if (currentView === 'playground') {
       return <PlaygroundPage />;

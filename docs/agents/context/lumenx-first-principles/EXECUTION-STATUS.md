@@ -479,3 +479,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 责任文件：`src/apps/platform/migrations/019_credit_reservation_scope.sql`、`src/apps/platform/service.py`、`src/apps/platform/api.py`、`tests/test_platform_db.py`、`tests/test_platform_service.py`、`docs/9-creator-platform-architecture/PLATFORM-DATA-CONTRACT.md`、`docs/9-creator-platform-architecture/PLATFORM-TEST-MATRIX.md`。
 - 验证：隔离 runner 执行平台数据库、服务、项目绑定与 Paid Admission 回归（35 passed）；`python -m compileall`、`git diff --check` 通过。
 - 证据边界：已建立项目身份与 reservation 的服务端合同，但 Studio/Atelier 图片、视频、音频真实商业生成入口仍未全部传递项目 scope；供应商真实结算、余额充值和云端发布仍未验收。
+
+## 2026-12-03 创作工作区设置登录门禁
+
+- 分支 `feature/skill-runtime-production`，基线 `b2607d1`。本条随设置登录门禁提交。
+- 入口为 `page.tsx` 和 `WorkspaceSettings.tsx`，由 `runtimeEnvironment.ts` 读取 `comic_gen/api.py` 返回的平台模式。`SettingsPage.tsx` 按部署模式控制全局配置表单，平台后端按管理员角色授权读写。
+- 工作区验证通过设置组件回归 14 项、运行环境回归 8 项、前端类型检查和隔离后端环境与权限回归 47 项。`AppAccessGate.spec.tsx` 的 13 项失败在未修改基线同样复现。
+- 验证覆盖设置深链、登录和退出后的表单切换、单机设置，以及平台配置读写的角色门禁。发布状态为本地验证。

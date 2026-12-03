@@ -403,8 +403,8 @@ def test_create_app_runtime_environment_uses_real_pipeline_identity(tmp_path):
     with TestClient(app) as client:
         response = client.get("/runtime/environment")
         assert response.status_code == 200
-        identity = response.json()
-        assert identity == app.state.pipeline.storage_identity
+        identity = app.state.pipeline.storage_identity
+        assert response.json() == {**identity, "platform_enabled": False}
         assert response.headers["cache-control"] == "no-store"
 
     with DirectoryWriterLock(data_root) as lease:
@@ -605,6 +605,27 @@ def test_runtime_environment_requires_initialized_identity(tmp_path):
     assert response.json()["code"] == "storage_unavailable"
 
 
+def test_platform_mode_requires_account_authorization_for_global_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMENX_PLATFORM_ENABLED", "true")
+    monkeypatch.setenv("LUMENX_PLATFORM_DB_URL", f"sqlite:///{tmp_path / 'platform.db'}")
+    monkeypatch.setenv("LUMENX_PLATFORM_REGISTRATION_INVITE_REQUIRED", "false")
+    app = create_app(data_dir=tmp_path / "data", user_data_dir=tmp_path / "user", load_config=False, warmup_demucs=False)
+
+    with TestClient(app) as client:
+        platform = app.state.platform_service
+        platform.register("creator", "c" * 12)
+        platform.register("admin", "a" * 12, role="admin")
+        creator = {"Authorization": "Bearer " + platform.login("creator", "c" * 12)["access_token"]}
+        admin = {"Authorization": "Bearer " + platform.login("admin", "a" * 12)["access_token"]}
+
+        assert client.get("/runtime/environment").json()["platform_enabled"] is True
+        assert client.get("/config/env").status_code == 401
+        assert client.post("/config/env", json={}).status_code == 401
+        assert client.get("/config/env", headers=creator).status_code == 403
+        assert client.post("/config/env", json={}, headers=creator).status_code == 403
+        assert client.get("/config/env", headers=admin).status_code == 200
+
+
 def test_runtime_environment_is_protected_and_not_leaked_by_health_or_session(tmp_path):
     identity = {"schema_version": 1, "storage_id": "00000000-0000-4000-8000-000000000000"}
     root = tmp_path / "data"
@@ -632,5 +653,5 @@ def test_runtime_environment_is_protected_and_not_leaked_by_health_or_session(tm
         assert login.status_code == 200
         allowed = client.get("/runtime/environment")
         assert allowed.status_code == 200
-        assert allowed.json() == identity
+        assert allowed.json() == {**identity, "platform_enabled": False}
         assert allowed.headers["cache-control"] == "no-store"

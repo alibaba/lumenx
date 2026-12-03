@@ -65,6 +65,9 @@
 | F43 访问与媒体边界 | [HTTP访问门禁](../../../../src/apps/comic_gen/api.py)；[媒体边界](../../../../src/utils/media_static.py) | [test_app_access_boundary.py](../../../../tests/test_app_access_boundary.py)；[test_app_environment_isolation.py](../../../../tests/test_app_environment_isolation.py)；[test_headless_startup.py](../../../../tests/test_headless_startup.py) | 匿名/错误凭据、媒体 Range、内部文件隔离；ASGI 不代替真实 TLS/代理。 |
 | F44 环境所有权与持久化 | [目录锁/持久化](../../../../src/utils/json_storage.py)；[应用组装](../../../../src/apps/comic_gen/api.py)；[环境缓存](../../../../frontend/src/store/projectStore.ts) | [test_json_storage.py](../../../../tests/test_json_storage.py)；[test_app_lifecycle.py](../../../../tests/test_app_lifecycle.py)；[test_atelier_app_lifecycle.py](../../../../tests/test_atelier_app_lifecycle.py)；[runtime-environment-cache.test.ts](../../../../frontend/src/__tests__/runtime-environment-cache.test.ts)；[ProjectEnvironmentGate.spec.tsx](../../../../frontend/src/components/project/__tests__/ProjectEnvironmentGate.spec.tsx) | 单写者、磁盘失败、版本与环境草稿；正常重启不代替异常断电。 |
 
+
+F21／F43 工作区设置门禁由 [WorkspaceSettings.spec.tsx](../../../../frontend/src/components/settings/WorkspaceSettings.spec.tsx) 覆盖登录、退出、设置深链和单机模式。服务部署模式与全局配置权限由 [test_storage_environment_identity.py](../../../../tests/test_storage_environment_identity.py) 的真实 ASGI 路由回归覆盖。
+
 ## 收集与运行
 
 后端先由 `scripts/run_tests_isolated.py` 创建临时 HOME/数据根、限制环境和网络，再导入应用。默认测试目录之外的两份 shared-asset 测试显式列入：

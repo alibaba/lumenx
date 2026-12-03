@@ -195,9 +195,11 @@ function Section({
 export default function SettingsPage({
   embeddedApikeysOnly = false,
   showApikeysTab = false,
+  hideGlobalConfig = false,
 }: {
   embeddedApikeysOnly?: boolean;
   showApikeysTab?: boolean;
+  hideGlobalConfig?: boolean;
 } = {}) {
   const t = useTranslations("settings");
   const { locale, theme, animations, setLocale, setTheme, setAnimations } = useSettingsStore();
@@ -206,10 +208,10 @@ export default function SettingsPage({
     if (embeddedApikeysOnly) return "apikeys";
     if (typeof window !== "undefined") {
       const hash = window.location.hash;
-      if (hash.includes("tab=apikeys") || hash.includes("category=apikeys")) return "apikeys";
+      if (showApikeysTab && (hash.includes("tab=apikeys") || hash.includes("category=apikeys"))) return "apikeys";
       if (hash.includes("tab=models")) return "models";
       if (hash.includes("tab=prompts")) return "prompts";
-      if (hash.includes("tab=storage")) return "storage";
+      if (!hideGlobalConfig && hash.includes("tab=storage")) return "storage";
     }
     return "general";
   });
@@ -217,15 +219,15 @@ export default function SettingsPage({
   useEffect(() => {
     const handleHash = () => {
       const hash = window.location.hash;
-      if (hash.includes("tab=apikeys") || hash.includes("category=apikeys")) setActive("apikeys");
+      if (showApikeysTab && (hash.includes("tab=apikeys") || hash.includes("category=apikeys"))) setActive("apikeys");
       else if (hash.includes("tab=models")) setActive("models");
       else if (hash.includes("tab=prompts")) setActive("prompts");
-      else if (hash.includes("tab=storage")) setActive("storage");
+      else if (!hideGlobalConfig && hash.includes("tab=storage")) setActive("storage");
       else if (hash.includes("tab=general")) setActive("general");
     };
     window.addEventListener("hashchange", handleHash);
     return () => window.removeEventListener("hashchange", handleHash);
-  }, []);
+  }, [hideGlobalConfig, showApikeysTab]);
   const [runtimeEnvironment, setRuntimeEnvironment] = useState(() => getRuntimeEnvironment());
 
   // ── API Config ──
@@ -352,8 +354,8 @@ export default function SettingsPage({
   }, [runtimeEnvironment]);
 
   useEffect(() => {
-    loadConfig(runtimeEnvironment);
-  }, [runtimeEnvironment, loadConfig]);
+    if (!hideGlobalConfig) void loadConfig(runtimeEnvironment);
+  }, [hideGlobalConfig, runtimeEnvironment, loadConfig]);
 
   // Pre-fill the prompt fields with the real built-in defaults so users can see
   // and edit from them. We remember the fetched defaults for the delta-save
@@ -1477,6 +1479,7 @@ export default function SettingsPage({
   );
 
   const renderActive = () => {
+    if (hideGlobalConfig && (active === "apikeys" || active === "storage")) return renderGeneral();
     switch (active) {
       case "general":
         return renderGeneral();
@@ -1502,18 +1505,22 @@ export default function SettingsPage({
   };
 
   // 横向 Tab 短标签（取代竖向 SettingsSidebar；与全局品牌侧栏轴向正交，不再撞脸）。
-  // API 密钥已统一合并至「算力与凭证中心」；仅在 embeddedApikeysOnly 时单独渲染。
+  // 全局配置在平台管理端单独呈现；单机继续保留原有设置。
   const TABS: { id: SettingsCategory; label: string }[] = [
     { id: "general", label: t("tabGeneral") },
     { id: "models", label: t("tabModels") },
     { id: "prompts", label: t("eyebrowPrompts") },
-    ...(showApikeysTab ? [{ id: "apikeys" as const, label: t("eyebrowApikeys") }] : []),
-    { id: "storage", label: t("tabStorage") },
+    ...(!hideGlobalConfig && showApikeysTab ? [{ id: "apikeys" as const, label: t("eyebrowApikeys") }] : []),
+    ...(!hideGlobalConfig ? [{ id: "storage" as const, label: t("tabStorage") }] : []),
   ];
 
   if (embeddedApikeysOnly) {
     return (
       <div className="flex flex-col gap-6">
+        <div className="flex gap-2" aria-label="平台配置类别">
+          <button type="button" aria-pressed={active === "apikeys"} onClick={() => setActive("apikeys")} className="glass-button">API-Key</button>
+          <button type="button" aria-pressed={active === "storage"} onClick={() => setActive("storage")} className="glass-button">{t("tabStorage")}</button>
+        </div>
         {renderActive()}
       </div>
     );

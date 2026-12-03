@@ -190,6 +190,16 @@ def get_request_user(request: Request) -> Optional[dict]:
     return None
 
 
+def require_platform_config_admin(request: Request) -> None:
+    if getattr(request.app.state, "platform_service", None) is None:
+        return  # Standalone configuration remains protected by AppAccess.
+    actor = get_request_user(request)
+    if actor is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if actor.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Platform administrator required")
+
+
 def check_project_access(project_id: str, request: Request, pipeline: Any) -> Script:
     script = pipeline.get_script(project_id)
     if not script:
@@ -1270,6 +1280,9 @@ def create_app(
         product = request.headers.get("x-lumenx-product", "core")
         billing_mode = request.headers.get("x-lumenx-billing-mode", "platform_credits")
         credential_ref = request.headers.get("x-lumenx-credential-ref")
+        if request.url.path.startswith("/config/") or request.url.path in {"/debug/config", "/diagnose/log_tail"}:
+            # Global configuration is authorized by role, not a generation preference.
+            billing_mode, credential_ref = "platform_credits", None
         if billing_mode not in {"platform_credits", "byok"}:
             return JSONResponse({"detail": "invalid billing mode"}, status_code=400)
         if billing_mode == "byok" and (actor is None or platform is None or not credential_ref):
@@ -1308,6 +1321,8 @@ def create_app(
     async def request_validation_response(request: Request, exc: RequestValidationError):
         route_path = getattr(request.scope.get("route"), "path", None)
         safe_validation_routes = {
+            "/config/env",
+            "/config/test-key",
             "/projects/{script_id}/video_tasks",
             "/projects/{script_id}/asset_image_requests",
             "/series/{series_id}/asset_image_requests",
@@ -1442,7 +1457,7 @@ def _safe_upload_ext(filename: Optional[str]) -> str:
     return _UPLOAD_EXT_MAP.get(ext, "")
 
 
-@router.get("/debug/config")
+@router.get("/debug/config", dependencies=[Depends(require_platform_config_admin)])
 def debug_config(active_pipeline: Any = Depends(get_pipeline)):
     """Diagnostic endpoint to check OSS and path configuration."""
     uploader = _runtime_uploader(active_pipeline)
@@ -1535,14 +1550,17 @@ class UpdateAssetAttributesRequest(BaseModel):
 
 
 @router.get("/runtime/environment")
-def runtime_environment(active_pipeline: Any = Depends(get_pipeline)):
+def runtime_environment(request: Request, active_pipeline: Any = Depends(get_pipeline)):
     identity = getattr(active_pipeline, "storage_identity", None)
     if not isinstance(identity, dict):
         raise StorageError("Storage identity is not initialized")
     from ...utils.storage_identity import validate_storage_identity
 
     return JSONResponse(
-        content=validate_storage_identity(identity),
+        content={
+            **validate_storage_identity(identity),
+            "platform_enabled": getattr(request.app.state, "platform_service", None) is not None,
+        },
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
@@ -1574,7 +1592,7 @@ def health_check(
     return response
 
 
-@router.get("/diagnose/log_tail")
+@router.get("/diagnose/log_tail", dependencies=[Depends(require_platform_config_admin)])
 def diagnose_log_tail(request: Request, lines: int = 200):
     """Return the last N lines of the app log + an ERROR/Exception
     summary so the Diagnose UI on stuck tasks can show actual log
@@ -3008,7 +3026,7 @@ def remove_user_config_keys(keys: list, *, user_data_dir=None):
         save_user_config({}, user_data_dir=user_data_dir, remove_keys=keys)
 
 
-@router.get("/config/info")
+@router.get("/config/info", dependencies=[Depends(require_platform_config_admin)])
 def get_config_info(request: Request):
     user_data_dir = request.app.state.user_data_dir
     """Returns information about the current config storage mode."""
@@ -3021,7 +3039,7 @@ def get_config_info(request: Request):
     }
 
 
-@router.post("/config/env")
+@router.post("/config/env", dependencies=[Depends(require_platform_config_admin)])
 def update_env_config(config: EnvConfig, request: Request):
     user_data_dir = request.app.state.user_data_dir
     """Updates environment configuration and saves to config file."""
@@ -3098,7 +3116,7 @@ class TestKeyRequest(BaseModel):
     base_url: Optional[str] = None
 
 
-@router.post("/config/test-key")
+@router.post("/config/test-key", dependencies=[Depends(require_platform_config_admin)])
 def test_api_key(payload: TestKeyRequest, request: Request):
     """Test validity of a provider API key against the provider's API.
 
@@ -7076,7 +7094,7 @@ def _check_mulerun_cli_status(request: Request) -> bool:
     return _mulerun_login_session(request).status()
 
 
-@router.post("/config/mulerun-login")
+@router.post("/config/mulerun-login", dependencies=[Depends(require_platform_config_admin)])
 def trigger_mulerun_login(request: Request):
     """Open OAuth using only the current application's owned CLI profile."""
     if shutil.which("mulerun") is None:
@@ -7092,7 +7110,7 @@ def trigger_mulerun_login(request: Request):
         raise HTTPException(status_code=503, detail="无法启动当前环境的 MuleRun 登录，请重试") from None
 
 
-@router.post("/config/mulerun-login/cancel")
+@router.post("/config/mulerun-login/cancel", dependencies=[Depends(require_platform_config_admin)])
 def cancel_mulerun_login(request: Request):
     """Cancel any active CLI login subprocess without closing the session permanently."""
     session = _mulerun_login_session(request)
@@ -7129,7 +7147,7 @@ def _mask_secret(value: Optional[str]) -> str:
     return _MASK_CHAR * 8 + v[-4:]
 
 
-@router.get("/config/env")
+@router.get("/config/env", dependencies=[Depends(require_platform_config_admin)])
 def get_env_config(request: Request):
     """Get current environment configuration.
 
