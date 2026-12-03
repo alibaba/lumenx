@@ -4,6 +4,7 @@ const TOKEN_KEY = "lumenx_platform_token";
 
 export type PlatformUser = { id: string; username: string; email?: string | null; role: string };
 export type PlatformSession = { access_token: string; expires_at: string; user: PlatformUser };
+export type ComputeCenterSettings = { endpoint: string; credits_per_yuan: number; key_configured: boolean };
 export type PlatformSkillManifest = { name: string; version: string; title: string; description: string; category: "story" | "shot" | "review" | "sequence"; prompt_template: string; expected_tools: string[]; content_hash: string };
 export type PlatformSkillVersion = { id: string; name: string; version: string; scope: string; owner_id?: string | null; project_id?: string | null; parent_version?: string | null; content_hash: string; status: string; created_at: string };
 export type AdminUser = {
@@ -307,7 +308,8 @@ export const platformApi = {
   reviewTask: (taskId: string, payload: { approved: boolean; feedback?: string }) => request<{ task_id: string; status: string; feedback: string }>(`/tasks/${taskId}/review`, { method: "POST", body: JSON.stringify(payload) }),
   wallet: () => request<{ user_id: string; simulated_balance_cents: number }>("/settlement/wallet"),
   transactions: () => request<Array<{ entry_id: string; transaction_id: string; amount_cents: number; direction: string; reference_type: string; reference_id: string; created_at: string }>>("/settlement/transactions"),
-  convertCredits: (amountCents: number) => request<{ converted_cents: number; granted_credits: number; available_credits: number; simulated_balance_cents: number }>("/settlement/convert-credits", { method: "POST", body: JSON.stringify({ amount_cents: amountCents }) }),
+  creditExchangeRate: () => request<{ credits_per_yuan: number }>("/settlement/credit-exchange-rate"),
+  convertCredits: (amountCents: number, expectedRate?: number) => request<{ converted_cents: number; granted_credits: number; available_credits: number; simulated_balance_cents: number }>("/settlement/convert-credits", { method: "POST", body: JSON.stringify({ amount_cents: amountCents, expected_credits_per_yuan: expectedRate }) }),
   withdraw: (payload: { amount_cents: number; payout_channel: string; account_info: string }) => request<{ withdrawal_id: string; amount_cents: number; payout_channel: string; simulated_balance_cents: number; status: string }>("/settlement/withdraw", { method: "POST", body: JSON.stringify(payload) }),
 
   certification: () => request<PlatformCertification | null>("/certifications/status"),
@@ -354,6 +356,11 @@ export const platformApi = {
   adminOverview: () => request<AdminOverview>("/admin/overview"),
   authConfig: () => request<{ registration_invite_required: boolean }>("/auth/config"),
   adminSettings: () => request<{ registration_invite_required: boolean }>("/admin/settings"),
+  adminComputeCenter: () => request<ComputeCenterSettings>("/admin/compute-center"),
+  saveAdminComputeCenter: (payload: { endpoint: string; credits_per_yuan: number; api_key?: string }) =>
+    request<ComputeCenterSettings>("/admin/compute-center", { method: "PUT", body: JSON.stringify(payload) }),
+  adminGrantCredits: (payload: { user_id: string; amount_credits: number; reason: string; idempotency_key: string }) =>
+    request<{ amount_credits: number }>("/admin/credits/grants", { method: "POST", body: JSON.stringify(payload) }),
   adminUpdateRegistrationInvite: (required: boolean) => request<{ registration_invite_required: boolean }>("/admin/settings/registration-invite", { method: "POST", body: JSON.stringify({ required }) }),
   adminUsers: (params: { query?: string; role?: string; active?: string } = {}) => request<{ items: AdminUser[]; total: number; limit: number; offset: number }>(`/admin/users?${new URLSearchParams(params).toString()}`),
   adminUpdateUser: (id: string, payload: { role?: string; is_active?: boolean }) => request<AdminUser>(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),

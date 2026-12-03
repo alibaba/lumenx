@@ -6,10 +6,11 @@ entries for business-flow testing.
 """
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from .service import PlatformError, PlatformService
 from .contracts import TaskStatus
@@ -90,7 +91,27 @@ class TaskIn(BaseModel):
     level_tier: str = "standard"
 class DeliveryIn(ArtifactIn): delivery_note: str = ""
 class ReviewIn(BaseModel): approved: bool; feedback: str = ""
-class ConvertCreditsIn(BaseModel): amount_cents: int = Field(gt=0)
+class ConvertCreditsIn(BaseModel):
+    amount_cents: int = Field(gt=0, le=2**53 - 1)
+    expected_credits_per_yuan: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class ComputeCenterSettingsIn(BaseModel):
+    endpoint: str = Field(max_length=2048)
+    credits_per_yuan: int = Field(ge=1, le=1_000_000)
+    api_key: SecretStr | None = Field(default=None, max_length=4096)
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        parts = urlsplit(value)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.query or parts.fragment or any(char.isspace() for char in value)):
+            raise ValueError("Use an HTTPS endpoint without credentials, query or fragment")
+        return value.rstrip("/")
 class WithdrawalIn(BaseModel): amount_cents: int = Field(gt=0); payout_channel: str = Field(default="alipay"); account_info: str = Field(min_length=2, max_length=120)
 class ExamIn(BaseModel): prompt: str; version: str
 class CourseIn(BaseModel): title: str; description: str = ""; video_url: str = ""
@@ -213,6 +234,24 @@ def get_admin_settings(user=Depends(admin_user), svc: PlatformService = Depends(
 @router.post("/admin/settings/registration-invite")
 def update_registration_invite_setting(body: RegistrationInviteSettingIn, user=Depends(admin_user), svc: PlatformService = Depends(service)):
     return handle(lambda: {"registration_invite_required": svc.set_registration_invite_required(user, body.required)})
+
+@router.get("/admin/compute-center")
+def get_compute_center(user=Depends(admin_user), svc: PlatformService = Depends(service)):
+    return handle(lambda: svc.compute_center_settings(user))
+
+@router.put("/admin/compute-center")
+def save_compute_center(body: ComputeCenterSettingsIn, user=Depends(admin_user), svc: PlatformService = Depends(service)):
+    key = body.api_key.get_secret_value().strip() if body.api_key is not None else None
+    if key and not body.endpoint:
+        raise HTTPException(422, "配置算力中心密钥前，请填写服务地址。")
+    return handle(lambda: svc.set_compute_center_settings(user, body.endpoint, body.credits_per_yuan, key))
+
+@router.post("/admin/credits/grants")
+def admin_credit_grant(body: CreditGrantIn, user=Depends(admin_user), svc: PlatformService = Depends(service)):
+    reason = body.reason.strip()
+    if not reason or body.amount_credits > 1_000_000_000:
+        raise HTTPException(422, "请填写发放原因及有效积分数量。")
+    return handle(lambda: svc.grant_credits(user, body.user_id, body.amount_credits, reason, body.idempotency_key))
 
 @router.post("/auth/register")
 def register(request: Request, body: RegisterIn, svc: PlatformService = Depends(service)):
@@ -562,7 +601,11 @@ def transactions(user=Depends(current_user), svc: PlatformService = Depends(serv
 
 @router.post("/settlement/convert-credits")
 def convert_credits(body: ConvertCreditsIn, user=Depends(current_user), svc: PlatformService = Depends(service)):
-    return handle(lambda: svc.convert_wallet_credits(user, body.amount_cents))
+    return handle(lambda: svc.convert_wallet_credits(user, body.amount_cents, body.expected_credits_per_yuan))
+
+@router.get("/settlement/credit-exchange-rate")
+def credit_exchange_rate(user=Depends(current_user), svc: PlatformService = Depends(service)):
+    return {"credits_per_yuan": svc.wallet_exchange_rate()}
 
 @router.post("/settlement/withdraw")
 def withdraw(body: WithdrawalIn, user=Depends(current_user), svc: PlatformService = Depends(service)):

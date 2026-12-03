@@ -41,6 +41,23 @@ export default function WalletSettings() {
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertYuan, setConvertYuan] = useState<number>(100);
   const [converting, setConverting] = useState(false);
+  const [exchangeRate, setExchangeRate] = useState<number | null>(null);
+  const [loadingRate, setLoadingRate] = useState(false);
+  const conversionCents = Math.round(convertYuan * 100);
+  const estimatedCredits = exchangeRate === null ? 0 : Math.floor(conversionCents * exchangeRate / 100);
+
+  const loadExchangeRate = async () => {
+    setExchangeRate(null);
+    setLoadingRate(true);
+    try {
+      const rate = await platformApi.creditExchangeRate();
+      setExchangeRate(rate.credits_per_yuan);
+    } catch {
+      setExchangeRate(null);
+    } finally {
+      setLoadingRate(false);
+    }
+  };
 
   // 提现弹窗状态
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
@@ -75,20 +92,20 @@ export default function WalletSettings() {
   // 兑换算力
   const handleConvertCredits = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (convertYuan <= 0) return;
+    if (converting || exchangeRate === null || !Number.isSafeInteger(conversionCents) || estimatedCredits < 1 || conversionCents > balanceCents) return;
     setConverting(true);
     setMessage(null);
     setError(null);
     try {
-      const amountCents = Math.round(convertYuan * 100);
-      const res = await platformApi.convertCredits(amountCents);
+      const res = await platformApi.convertCredits(conversionCents, exchangeRate);
       setMessage(
-        `兑换成功！已将 ¥${convertYuan} 商单收益兑换为 ${res.granted_credits.toLocaleString()} 点平台算力（已包含 20% 创作者激励补贴）。`
+        `兑换成功！¥${(res.converted_cents / 100).toFixed(2)} 商单收益已兑换为 ${res.granted_credits.toLocaleString()} 算力积分。`
       );
       setShowConvertModal(false);
       await loadWalletData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "兑换算力失败，请检查余额是否充足");
+      await loadExchangeRate();
     } finally {
       setConverting(false);
     }
@@ -146,7 +163,7 @@ export default function WalletSettings() {
                 </span>
               </div>
               <p className="text-xs text-text-secondary mt-1.5 leading-relaxed max-w-2xl">
-                所有通过商业任务广场承接并经验收合格的商单赏金，均自动进入平台收益账户。支持自主申请收益提现或直接兑换平台算力（享 20% 补贴）。
+                所有通过商业任务广场承接并经验收合格的商单赏金，均自动进入平台收益账户。支持申请提现或兑换算力积分。
               </p>
             </div>
           </div>
@@ -170,10 +187,10 @@ export default function WalletSettings() {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setShowConvertModal(true)}
+              onClick={() => { setError(null); setShowConvertModal(true); void loadExchangeRate(); }}
               className="bg-primary text-white text-xs font-semibold px-4 py-2 rounded-xl hover:bg-primary-hover transition-opacity flex items-center gap-1.5 shadow-sm cursor-pointer"
             >
-              <Cpu size={14} /> 收益兑换算力 (+20%补贴)
+              <Cpu size={14} /> 收益兑换算力
             </button>
             <button
               type="button"
@@ -302,9 +319,10 @@ export default function WalletSettings() {
               </button>
             </div>
             <p className="text-xs text-text-secondary">
-              商单收益可直接兑换为全平台通用的 GPU 渲染与模型生成算力。
-              平台特别为创作者提供 <span className="text-primary font-bold">+20% 充值补贴</span>，1元 = 120算力点！
+              {loadingRate ? "正在读取兑换比例…" : exchangeRate === null ? "暂时无法读取兑换比例。" : `每 1 元商单收益可兑换 ${exchangeRate.toLocaleString()} 算力积分。`}
             </p>
+            {!loadingRate && exchangeRate === null && <button type="button" className="glass-button" onClick={() => void loadExchangeRate()}>重新读取比例</button>}
+            {error && <p role="alert" className="text-sm text-status-failed-fg">{error}</p>}
             <form onSubmit={handleConvertCredits} className="space-y-4 text-xs">
               <div>
                 <label className="text-text-muted block mb-1">兑换金额 (元，当前可用余额 ¥{balanceYuan})</label>
@@ -319,17 +337,9 @@ export default function WalletSettings() {
                 />
               </div>
               <div className="bg-surface-inset p-3 rounded-xl border border-glass-border text-xs space-y-1">
-                <div className="flex items-center justify-between text-text-muted">
-                  <span>基础算力点数：</span>
-                  <span className="font-mono">{convertYuan * 100} 点</span>
-                </div>
-                <div className="flex items-center justify-between text-primary font-semibold">
-                  <span>创作者补贴加成 (+20%)：</span>
-                  <span className="font-mono">+{convertYuan * 20} 点</span>
-                </div>
                 <div className="border-t border-glass-border pt-1 flex items-center justify-between font-bold text-foreground">
-                  <span>预计实际到账算力：</span>
-                  <span className="font-mono text-emerald-400 text-sm">{convertYuan * 120} 点</span>
+                  <span>预计到账</span>
+                  <span className="font-mono text-emerald-400 text-sm">{exchangeRate === null ? "—" : `${estimatedCredits.toLocaleString()} 积分`}</span>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -342,7 +352,7 @@ export default function WalletSettings() {
                 </button>
                 <button
                   type="submit"
-                  disabled={converting || convertYuan <= 0 || convertYuan > balanceCents / 100}
+                  disabled={converting || exchangeRate === null || estimatedCredits < 1 || conversionCents > balanceCents}
                   className="bg-primary text-white font-semibold px-5 py-2 rounded-xl hover:bg-primary-hover transition-opacity flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {converting ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}

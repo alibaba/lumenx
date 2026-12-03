@@ -194,10 +194,12 @@ function Section({
 
 export default function SettingsPage({
   embeddedApikeysOnly = false,
+  embeddedCategory,
   showApikeysTab = false,
   hideGlobalConfig = false,
 }: {
   embeddedApikeysOnly?: boolean;
+  embeddedCategory?: "apikeys" | "storage";
   showApikeysTab?: boolean;
   hideGlobalConfig?: boolean;
 } = {}) {
@@ -1479,6 +1481,8 @@ export default function SettingsPage({
   );
 
   const renderActive = () => {
+    if (embeddedCategory === "apikeys") return renderApiKeys();
+    if (embeddedCategory === "storage") return renderStorage();
     if (hideGlobalConfig && (active === "apikeys" || active === "storage")) return renderGeneral();
     switch (active) {
       case "general":
@@ -1513,6 +1517,8 @@ export default function SettingsPage({
     ...(!hideGlobalConfig && showApikeysTab ? [{ id: "apikeys" as const, label: t("eyebrowApikeys") }] : []),
     ...(!hideGlobalConfig ? [{ id: "storage" as const, label: t("tabStorage") }] : []),
   ];
+
+  if (embeddedCategory) return renderActive();
 
   if (embeddedApikeysOnly) {
     return (

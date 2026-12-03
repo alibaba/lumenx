@@ -25,9 +25,11 @@ import {
   type AdminUser,
   type AdminAgentItem,
 } from "@/lib/platformApi";
+import SettingsPage from "@/components/settings/SettingsPage";
+import AdminComputeCenter from "./AdminComputeCenter";
 import { usePlatformStore } from "@/store/platformStore";
 
-type Section = "overview" | "users" | "agents" | "invites" | "audit";
+type Section = "overview" | "users" | "agents" | "invites" | "audit" | "keys" | "providers" | "storage";
 type AuditEvent = { id: string; actor_id: string | null; event_type: string; entity_type: string; entity_id: string | null; created_at: string };
 type Invite = { id: string; code: string; max_uses: number; used_count: number; expires_at?: string | null; created_at: string; student_note?: string | null; batch_title?: string | null };
 
@@ -57,6 +59,9 @@ const navItems: Array<{ id: Section; label: string; icon: LucideIcon }> = [
   { id: "users", label: "用户与权限", icon: Users },
   { id: "agents", label: "渠道代理管理", icon: Building2 },
   { id: "invites", label: "邀请码管理", icon: KeyRound },
+  { id: "keys", label: "系统全局密钥（管理员）", icon: ShieldCheck },
+  { id: "providers", label: "供应商凭证", icon: KeyRound },
+  { id: "storage", label: "共享存储", icon: ShieldCheck },
   { id: "audit", label: "审计日志", icon: ClipboardList },
 ];
 
@@ -301,6 +306,9 @@ export default function AdminConsole() {
           </header>
 
           <div className="max-w-7xl mx-auto space-y-6">
+            {section === "keys" && <AdminComputeCenter />}
+            {section === "providers" && <SettingsPage key="providers" embeddedCategory="apikeys" />}
+            {section === "storage" && <SettingsPage key="storage" embeddedCategory="storage" />}
             {section === "overview" && (
               <>
                 <div className="grid md:grid-cols-4 gap-4">

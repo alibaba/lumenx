@@ -66,12 +66,13 @@ export default function PlatformPortal() {
       const match = window.location.hash.match(/^#\/platform\?section=([^&]+)/);
       if (match && match[1] === "apikeys") {
         setSection("compute");
-        setComputeSubTab("apikeys");
+        setComputeSubTab("providers");
       } else if (match && match[1] === "xiangongyun") {
         setSection("compute");
         setComputeSubTab("xiangongyun");
       } else if (match && sections.some(item => item.id === match[1])) {
         setSection(match[1] as Section);
+        if (match[1] === "compute") setComputeSubTab("byok");
       } else if (window.location.hash === "#/tasks" || !window.location.hash || window.location.hash === "#/" || window.location.hash === "#") {
         setSection("tasks");
       } else if (window.location.hash === "#/academy" || window.location.hash === "#/courses") {
@@ -84,7 +85,7 @@ export default function PlatformPortal() {
         setSection("users");
       } else if (window.location.hash === "#/apikeys" || window.location.hash === "#/api-key" || window.location.hash === "#/apikey") {
         setSection("compute");
-        setComputeSubTab("apikeys");
+        setComputeSubTab("providers");
       } else if (window.location.hash.startsWith("#/platform")) {
         setSection("tasks");
       }

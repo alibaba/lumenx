@@ -5,8 +5,9 @@ import { Cpu, KeyRound, ShieldCheck } from "lucide-react";
 import ComputeSettings from "@/components/platform/ComputeSettings";
 import XiangongyunSettings from "@/components/platform/XiangongyunSettings";
 import SettingsPage from "@/components/settings/SettingsPage";
+import AdminComputeCenter from "./AdminComputeCenter";
 
-export type ComputeSubTab = "byok" | "xiangongyun" | "apikeys";
+export type ComputeSubTab = "byok" | "xiangongyun" | "providers" | "platform-config";
 
 interface ComputeHubProps {
   initialTab?: ComputeSubTab;
@@ -14,14 +15,10 @@ interface ComputeHubProps {
 }
 
 export default function ComputeHub({ initialTab = "byok", isAdmin = false }: ComputeHubProps) {
-  const resolveTab = (tab: ComputeSubTab): ComputeSubTab =>
-    tab === "apikeys" && !isAdmin ? "byok" : tab;
+  const [selectedTab, setActiveTab] = useState<ComputeSubTab>(initialTab);
+  const activeTab = !isAdmin && (selectedTab === "providers" || selectedTab === "platform-config") ? "byok" : selectedTab;
 
-  const [activeTab, setActiveTab] = useState<ComputeSubTab>(() => resolveTab(initialTab));
-
-  useEffect(() => {
-    setActiveTab(resolveTab(initialTab));
-  }, [initialTab, isAdmin]);
+  useEffect(() => setActiveTab(initialTab), [initialTab]);
 
   const tabs: Array<{ id: ComputeSubTab; label: string; desc: string; icon: typeof KeyRound }> = [
     {
@@ -36,17 +33,13 @@ export default function ComputeHub({ initialTab = "byok", isAdmin = false }: Com
       desc: "仙宫云账号绑定与实例调度策略",
       icon: Cpu,
     },
-    ...(isAdmin
-      ? [
-          {
-            id: "apikeys" as const,
-            label: "系统全局密钥（管理员）",
-            desc: "服务端 .env 全局默认密钥与 OSS 配置",
-            icon: ShieldCheck,
-          },
-        ]
-      : []),
   ];
+  if (isAdmin) {
+    tabs.push(
+      { id: "providers", label: "供应商凭证", desc: "管理平台的模型供应商凭证", icon: KeyRound },
+      { id: "platform-config", label: "系统全局密钥（管理员）", desc: "算力中心、用户积分与兑换比例", icon: ShieldCheck },
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -83,10 +76,11 @@ export default function ComputeHub({ initialTab = "byok", isAdmin = false }: Com
       {/* Active panel */}
       <div>
         {activeTab === "byok" && (
-          <ComputeSettings onOpenGlobalKeys={isAdmin ? () => setActiveTab("apikeys") : undefined} />
+          <ComputeSettings />
         )}
         {activeTab === "xiangongyun" && <XiangongyunSettings />}
-        {activeTab === "apikeys" && isAdmin && <SettingsPage embeddedApikeysOnly />}
+        {activeTab === "providers" && <SettingsPage embeddedCategory="apikeys" />}
+        {activeTab === "platform-config" && <AdminComputeCenter />}
       </div>
     </div>
   );

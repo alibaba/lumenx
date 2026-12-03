@@ -72,6 +72,8 @@ draft -> published -> claimed -> in_progress -> delivered
 
 Gate 4 之前仅实现 `ledger_accounts`、`ledger_entries`、`payout_requests`、`payout_attempts`、`reconciliation_batches` 和 `audit_events` 的模拟模式。`ledger_entries` append-only，金额用整数分，借贷总额必须平衡；钱包余额只能从账本重建。支付回调只接受带幂等键的模拟事件，未知状态进入人工复核队列，不自动重复支付。
 
+管理员通过 `/api/platform/admin/compute-center` 保存算力中心 HTTPS 地址、加密密钥和兑换比例。读取只返回密钥配置状态，地址变更时清除原地址的密钥。已有钱包默认按每元 120 算力积分换算，按分计算并向下取整。钱包确认时提交看到的比例，比例过期返回 `exchange_rate_changed`，两本账均不写入。管理员发放积分使用 `/api/platform/admin/credits/grants`，记录对象、金额、原因和操作人，并按幂等键去重。
+
 ## 8. Skill 版本与用户覆盖合同
 
 Skill 是产品配置和受控工具能力的组合，不是可执行脚本上传。系统 Skill、工作区 Skill、用户 Skill、项目 Skill 和会话草稿必须使用独立作用域保存，并通过 `parent_version` 建立来源关系。

@@ -272,6 +272,43 @@ class PlatformService:
             self._audit(c, actor.get("id"), "settings.registration_invite_required_updated", "system_settings", "registration_invite_required", {"required": required})
         return bool(required)
 
+    @staticmethod
+    def _compute_center_settings(connection: sqlite3.Connection) -> dict[str, Any]:
+        row = connection.execute("SELECT value FROM platform_system_settings WHERE key='compute_center'").fetchone()
+        return json.loads(row[0]) if row else {"endpoint": "", "credits_per_yuan": 120, "encrypted_key": ""}
+
+    def compute_center_settings(self, actor: dict[str, Any]) -> dict[str, Any]:
+        self._require_admin(actor)
+        with connect(self.path) as connection:
+            settings = self._compute_center_settings(connection)
+        return {"endpoint": settings["endpoint"], "credits_per_yuan": settings["credits_per_yuan"], "key_configured": bool(settings["encrypted_key"])}
+
+    def set_compute_center_settings(self, actor: dict[str, Any], endpoint: str, credits_per_yuan: int, api_key: str | None) -> dict[str, Any]:
+        self._require_admin(actor)
+        with connect(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self._compute_center_settings(connection)
+            encrypted_key = previous["encrypted_key"] if endpoint == previous["endpoint"] else ""
+            if api_key:
+                nonce = secrets.token_bytes(12)
+                ciphertext = self._credentials_cipher().encrypt(nonce, api_key.encode(), f"compute-center:{endpoint}".encode())
+                encrypted_key = base64.urlsafe_b64encode(nonce + ciphertext).decode()
+            elif api_key == "":
+                encrypted_key = ""
+            settings = {"endpoint": endpoint, "credits_per_yuan": credits_per_yuan, "encrypted_key": encrypted_key}
+            connection.execute(
+                "INSERT INTO platform_system_settings (key,value,description,updated_at) VALUES ('compute_center',?,'Platform compute center and wallet exchange rate',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (json.dumps(settings), now()),
+            )
+            view = {"endpoint": endpoint, "credits_per_yuan": credits_per_yuan, "key_configured": bool(encrypted_key)}
+            self._audit(connection, actor["id"], "settings.compute_center_updated", "system_settings", "compute_center", view)
+        return view
+
+    def wallet_exchange_rate(self) -> int:
+        with connect(self.path) as connection:
+            return self._compute_center_settings(connection)["credits_per_yuan"]
+
     def login(self, username: str, password: str) -> dict[str, Any]:
         with connect(self.path) as c:
             row = c.execute("SELECT id,password_hash,password_salt,role,is_active FROM platform_users WHERE username=?", (username,)).fetchone()
@@ -1154,11 +1191,16 @@ class PlatformService:
         if issuer["role"] not in {"admin", "client"}: raise PlatformError("forbidden", "credit grants require admin or client", 403)
         if amount <= 0: raise PlatformError("invalid_credit_amount", "credit amount must be positive")
         with connect(self.path) as c:
+            c.execute("BEGIN IMMEDIATE")
             if not c.execute("SELECT 1 FROM platform_users WHERE id=? AND is_active=1", (user_id,)).fetchone(): raise PlatformError("user_not_found", "credit recipient not found", 404)
-            existing = c.execute("SELECT id,amount_credits FROM credit_ledger WHERE idempotency_key=?", (idempotency_key,)).fetchone()
-            if existing: return {"id": existing[0], "user_id": user_id, "amount_credits": existing[1], "status": "credited", "idempotent_replay": True}
+            existing = c.execute("SELECT id,user_id,amount_credits,reference_type,metadata_json FROM credit_ledger WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+            if existing:
+                metadata = json.loads(existing[4])
+                if existing[1:4] != (user_id, amount, "grant") or metadata.get("reason") != reason or metadata.get("issuer_id", issuer["id"]) != issuer["id"]:
+                    raise PlatformError("idempotency_key_reused", "积分发放请求与原记录不一致。", 409)
+                return {"id": existing[0], "user_id": user_id, "amount_credits": existing[2], "status": "credited", "idempotent_replay": True}
             entry_id = uid()
-            c.execute("INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)", (entry_id, user_id, amount, "credit", "grant", user_id, idempotency_key, json.dumps({"reason": reason}, ensure_ascii=False), now()))
+            c.execute("INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)", (entry_id, user_id, amount, "credit", "grant", user_id, idempotency_key, json.dumps({"reason": reason, "issuer_id": issuer["id"]}, ensure_ascii=False), now()))
             self._audit(c, issuer["id"], "credits.granted", "user", user_id, {"amount_credits": amount, "reason": reason})
         return {"id": entry_id, "user_id": user_id, "amount_credits": amount, "status": "credited", "idempotent_replay": False}
 
@@ -1530,9 +1572,16 @@ class PlatformService:
             rows = c.execute("SELECT le.id,le.transaction_id,le.amount_cents,le.direction,le.reference_type,le.reference_id,le.created_at FROM ledger_entries le JOIN ledger_accounts la ON la.id=le.account_id WHERE la.user_id=? ORDER BY le.created_at DESC", (actor["id"],)).fetchall()
         return [dict(zip(("entry_id","transaction_id","amount_cents","direction","reference_type","reference_id","created_at"), row)) for row in rows]
 
-    def convert_wallet_credits(self, actor: dict[str, Any], amount_cents: int) -> dict[str, Any]:
+    def convert_wallet_credits(self, actor: dict[str, Any], amount_cents: int, expected_rate: int | None = None) -> dict[str, Any]:
         if amount_cents <= 0: raise PlatformError("invalid_amount", "amount must be positive")
         with connect(self.path) as c:
+            c.execute("BEGIN IMMEDIATE")
+            rate = self._compute_center_settings(c)["credits_per_yuan"]
+            if expected_rate is not None and expected_rate != rate:
+                raise PlatformError("exchange_rate_changed", "兑换比例已更新，请核对新比例后重新提交。", 409)
+            amount_credits = amount_cents * rate // 100
+            if not 0 < amount_credits <= 2**53 - 1:
+                raise PlatformError("invalid_credit_amount", "兑换积分超出有效范围")
             balance = c.execute("SELECT COALESCE(SUM(CASE WHEN direction='credit' THEN amount_cents ELSE -amount_cents END),0) FROM ledger_entries le JOIN ledger_accounts la ON la.id=le.account_id WHERE la.user_id=?", (actor["id"],)).fetchone()[0]
             if balance < amount_cents: raise PlatformError("insufficient_balance", "wallet balance is insufficient")
             account = c.execute("SELECT id FROM ledger_accounts WHERE user_id=?", (actor["id"],)).fetchone()
@@ -1540,8 +1589,7 @@ class PlatformService:
             account_id = account[0]
             tx_id = uid()
             c.execute("INSERT INTO ledger_entries VALUES (?,?,?,?,?,?,?,?,?)", (uid(), tx_id, account_id, amount_cents, "debit", "convert_credits", tx_id, "convert-credits", now()))
-            amount_credits = int((amount_cents / 100) * 100 * 1.2)
-            c.execute("INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)", (uid(), actor["id"], amount_credits, "credit", "wallet_convert", tx_id, f"convert-{tx_id}", json.dumps({"reason": f"商单收益兑换算力(¥{amount_cents/100:.2f}含20%补贴)"}, ensure_ascii=False), now()))
+            c.execute("INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)", (uid(), actor["id"], amount_credits, "credit", "wallet_convert", tx_id, f"convert-{tx_id}", json.dumps({"reason": "商单收益兑换算力", "amount_cents": amount_cents, "credits_per_yuan": rate}, ensure_ascii=False), now()))
             new_credits = c.execute("SELECT COALESCE(SUM(CASE WHEN direction='credit' THEN amount_credits ELSE -amount_credits END),0) FROM credit_ledger WHERE user_id=?", (actor["id"],)).fetchone()[0]
             sim_balance = c.execute("SELECT COALESCE(SUM(CASE WHEN direction='credit' THEN amount_cents ELSE -amount_cents END),0) FROM ledger_entries le JOIN ledger_accounts la ON la.id=le.account_id WHERE la.user_id=?", (actor["id"],)).fetchone()[0]
         return {"converted_cents": amount_cents, "granted_credits": amount_credits, "available_credits": new_credits, "simulated_balance_cents": sim_balance}

@@ -486,3 +486,9 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 入口为 `page.tsx` 和 `WorkspaceSettings.tsx`，由 `runtimeEnvironment.ts` 读取 `comic_gen/api.py` 返回的平台模式。`SettingsPage.tsx` 按部署模式控制全局配置表单，平台后端按管理员角色授权读写。
 - 工作区验证通过设置组件回归 14 项、运行环境回归 8 项、前端类型检查和隔离后端环境与权限回归 47 项。`AppAccessGate.spec.tsx` 的 13 项失败在未修改基线同样复现。
 - 验证覆盖设置深链、登录和退出后的表单切换、单机设置，以及平台配置读写的角色门禁。发布状态为本地验证。
+
+## 2026-12-04 管理员算力与凭证
+
+- 分支 `feature/skill-runtime-production`，基线 `399fec6`。本条随实现提交。
+- 责任范围为平台前端 `ComputeHub`、`PlatformPortal`、`AdminConsole`、`AdminComputeCenter`、`WalletSettings`、嵌入式 `SettingsPage`、`platformApi`，后端平台 `api.py` 和 `service.py`，以及平台数据合同和测试映射。
+- 工作区通过前端设置、权限和兑换回归 15 项及 `npm run typecheck`。仅暂存源码的快照通过前端 14 项和隔离后端 27 项，完整类型检查仍报原基线的分镜测试类型错误。算力中心地址与密钥已可保存，实际算力中心对接属于后续工作。
