@@ -270,33 +270,7 @@ export default function PlatformPortal() {
     return (
       <div className="min-h-full flex flex-col justify-between bg-background">
         <main className="p-6 md:p-10">
-          <div className="max-w-6xl mx-auto space-y-6">
-            <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
-              {accountSections.map(item => {
-                const Icon = item.icon;
-                const isActive = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setSection(item.id);
-                      window.location.hash = `#/platform?section=${item.id}`;
-                    }}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all border ${
-                      isActive
-                        ? "bg-primary text-white border-primary shadow-sm"
-                        : "glass-panel text-text-secondary hover:text-foreground hover:bg-hover-bg border-glass-border"
-                    }`}
-                  >
-                    <Icon size={14} className={isActive ? "text-white" : "text-primary"} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {renderAuthForm()}
-          </div>
+          {renderAuthForm()}
         </main>
         <PlatformFooter />
       </div>

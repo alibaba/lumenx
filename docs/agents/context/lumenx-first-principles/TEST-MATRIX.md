@@ -68,6 +68,8 @@
 
 F21／F43 工作区设置门禁由 [WorkspaceSettings.spec.tsx](../../../../frontend/src/components/settings/WorkspaceSettings.spec.tsx) 覆盖登录、退出、设置深链和单机模式。服务部署模式与全局配置权限由 [test_storage_environment_identity.py](../../../../tests/test_storage_environment_identity.py) 的真实 ASGI 路由回归覆盖。
 
+F43 门户账户导航验收入口为 [PlatformPortal.tsx](../../../../frontend/src/components/platform/PlatformPortal.tsx)。访客打开任一账户子页时只显示登录表单区域，登录后显示账户标签，退出后隐藏。
+
 ## 收集与运行
 
 后端先由 `scripts/run_tests_isolated.py` 创建临时 HOME/数据根、限制环境和网络，再导入应用。默认测试目录之外的两份 shared-asset 测试显式列入：

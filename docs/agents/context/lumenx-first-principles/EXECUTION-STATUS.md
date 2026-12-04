@@ -492,3 +492,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 分支 `feature/skill-runtime-production`，基线 `399fec6`。本条随实现提交。
 - 责任范围为平台前端 `ComputeHub`、`PlatformPortal`、`AdminConsole`、`AdminComputeCenter`、`WalletSettings`、嵌入式 `SettingsPage`、`platformApi`，后端平台 `api.py` 和 `service.py`，以及平台数据合同和测试映射。
 - 工作区通过前端设置、权限和兑换回归 15 项及 `npm run typecheck`。仅暂存源码的快照通过前端 14 项和隔离后端 27 项，完整类型检查仍报原基线的分镜测试类型错误。算力中心地址与密钥已可保存，实际算力中心对接属于后续工作。
+
+## 个人中心访客导航
+
+- 分支 `feature/skill-runtime-production`，发布源码基于 `a5cdeb9` 与本次提交的 `PlatformPortal.tsx`。本次提交同时更新产品契约、测试映射与台账。
+- 访客打开账户子页时显示登录表单。个人中心、收益与钱包、算力与凭证、视频 Skill 和渠道代理标签在登录后显示。
+- 2026-12-04 部署至影伴生产。静态产物由上述源码构建，三个后端文件合入生产现有版本并保留热修复。重启 `lumenx.service`，本次发布无需数据库迁移。
+- 发布验证通过前端定向回归 17 项、生产 Python 文件语法编译、HTTPS `/health` 和 `/runtime/environment`（200）、匿名访问 `/config/env` 和 `/api/platform/admin/compute-center`（401）。线上首页及其引用的 14 个 JS 文件与构建产物一致。Orca 浏览器核验访客打开钱包深链仅见登录表单，打开工作区设置深链显示登录提示。管理员线上登录与保存、真实算力中心对接未验收。
+- 回滚副本保存在生产服务器 `/www/server/lumenx-portal-release-20261203T235636Z-X6QORZ` 的 `backend-before/` 和 `static-before/`。
