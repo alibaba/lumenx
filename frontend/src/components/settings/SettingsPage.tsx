@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
-import { Save, Loader2, ChevronDown, ChevronRight, FolderOpen, WifiOff, Copy, Check } from "lucide-react";
+import { Save, Loader2, ChevronDown, ChevronRight, FolderOpen, WifiOff, Copy, Check, ExternalLink, X } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { isLocalDeployment } from "@/lib/transport";
 import { api, type EnvConfigPayload, type ProviderMode, API_URL } from "@/lib/api";
 import {
   environmentLocalStorageKey,
@@ -25,9 +26,7 @@ import { toast } from "@/store/toastStore";
 import { rovingKeyDown } from "@/lib/a11y";
 import { Image as ImageIcon, Video, Layout, User, Building, Box } from "lucide-react";
 import GroupedModelGrid from "@/components/common/GroupedModelGrid";
-import LumenXBranding from "@/components/layout/LumenXBranding";
-import UpdateChecker from "./UpdateChecker";
-type SettingsCategory = "general" | "models" | "prompts" | "apikeys" | "storage" | "about";
+type SettingsCategory = "general" | "models" | "prompts" | "apikeys" | "storage";
 import {
   FormRow,
   FieldLabel,
@@ -56,6 +55,7 @@ type EnvConfig = EnvConfigPayload & {
   KLING_SECRET_KEY: string;
   VIDU_API_KEY: string;
   MULEROUTER_API_KEY: string;
+  MINIMAX_API_KEY: string;
   MULERUN_CLI_LOGGED_IN?: boolean;
   endpoint_overrides: Record<string, string>;
 };
@@ -65,6 +65,7 @@ const ENDPOINT_PROVIDERS = [
   { key: "KLING_BASE_URL", label: "Kling", placeholder: "https://api-beijing.klingai.com/v1" },
   { key: "VIDU_BASE_URL", label: "Vidu", placeholder: "https://api.vidu.cn/ent/v2" },
   { key: "MULEROUTER_BASE_URL", label: "MuleRouter", placeholder: "https://api.mulerouter.ai" },
+  { key: "MINIMAX_BASE_URL", label: "MiniMax", placeholder: "https://api.minimaxi.chat" },
 ];
 
 const DEFAULT_CONFIG: EnvConfig = {
@@ -82,6 +83,7 @@ const DEFAULT_CONFIG: EnvConfig = {
   KLING_SECRET_KEY: "",
   VIDU_API_KEY: "",
   MULEROUTER_API_KEY: "",
+  MINIMAX_API_KEY: "",
   endpoint_overrides: {},
 };
 
@@ -190,11 +192,40 @@ function Section({
   );
 }
 
-export default function SettingsPage() {
+export default function SettingsPage({
+  embeddedApikeysOnly = false,
+  showApikeysTab = false,
+}: {
+  embeddedApikeysOnly?: boolean;
+  showApikeysTab?: boolean;
+} = {}) {
   const t = useTranslations("settings");
   const { locale, theme, animations, setLocale, setTheme, setAnimations } = useSettingsStore();
 
-  const [active, setActive] = useState<SettingsCategory>("general");
+  const [active, setActive] = useState<SettingsCategory>(() => {
+    if (embeddedApikeysOnly) return "apikeys";
+    if (typeof window !== "undefined") {
+      const hash = window.location.hash;
+      if (hash.includes("tab=apikeys") || hash.includes("category=apikeys")) return "apikeys";
+      if (hash.includes("tab=models")) return "models";
+      if (hash.includes("tab=prompts")) return "prompts";
+      if (hash.includes("tab=storage")) return "storage";
+    }
+    return "general";
+  });
+
+  useEffect(() => {
+    const handleHash = () => {
+      const hash = window.location.hash;
+      if (hash.includes("tab=apikeys") || hash.includes("category=apikeys")) setActive("apikeys");
+      else if (hash.includes("tab=models")) setActive("models");
+      else if (hash.includes("tab=prompts")) setActive("prompts");
+      else if (hash.includes("tab=storage")) setActive("storage");
+      else if (hash.includes("tab=general")) setActive("general");
+    };
+    window.addEventListener("hashchange", handleHash);
+    return () => window.removeEventListener("hashchange", handleHash);
+  }, []);
   const [runtimeEnvironment, setRuntimeEnvironment] = useState(() => getRuntimeEnvironment());
 
   // ── API Config ──
@@ -203,6 +234,18 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [endpointsOpen, setEndpointsOpen] = useState(false);
+  const [isTestingDashscope, setIsTestingDashscope] = useState(false);
+  const [dashscopeTestResult, setDashscopeTestResult] = useState<{
+    success: boolean;
+    message: string;
+    latency_ms?: number;
+  } | null>(null);
+  const [isTestingMinimax, setIsTestingMinimax] = useState(false);
+  const [minimaxTestResult, setMinimaxTestResult] = useState<{
+    success: boolean;
+    message: string;
+    latency_ms?: number;
+  } | null>(null);
 
   // ── Default Model Settings ──
   const [modelSettings, setModelSettings] = useState<FrontendModelSettings>(() =>
@@ -394,18 +437,6 @@ export default function SettingsPage() {
     return !!owner && isCurrentRuntimeEnvironment(owner.key, owner.generation);
   }, []);
 
-  // Self-healing lazy load: auto-run the system check when the About tab
-  // becomes active and we don't yet have a successful result. Driven off a
-  // tab-transition ref so it fires once per entry (no render thrash) and is
-  // not retried endlessly while the result is missing.
-  const prevActiveRef = useRef<SettingsCategory | null>(null);
-  useEffect(() => {
-    const enteredAbout = active === "about" && prevActiveRef.current !== "about";
-    prevActiveRef.current = active;
-    if (active === "about" && !systemChecked && !systemLoading && enteredAbout) {
-      loadSystem();
-    }
-  }, [active, systemChecked, systemLoading, loadSystem]);
 
   const saveConfig = async (validateProviders: boolean) => {
     if (savingGenerationRef.current !== null || !mountedRef.current) return;
@@ -440,13 +471,75 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSaveApiConfig = () => saveConfig(true);
+  const handleSaveApiConfig = () => {
+    if (runtimeEnvironment && isCurrentRuntimeEnvironment(runtimeEnvironment.key, runtimeEnvironment.generation)) {
+      const normalized = normalizeModelSettings(modelSettings, "global_settings");
+      const merged: FrontendModelSettings = {
+        ...normalized,
+        i2i_model: normalized.t2i_model,
+        image_model: normalized.t2i_model,
+      };
+      localStorage.setItem(environmentLocalStorageKey(LS_KEY_MODEL, runtimeEnvironment.key), JSON.stringify(merged));
+    }
+    saveConfig(true);
+  };
   // Storage settings can be saved independently of generation credentials.
   const handleSaveStorage = () => saveConfig(false);
 
   const handleChange = (key: keyof EnvConfig, value: string) => {
     if (!hasCurrentConfigOwner()) return;
+    if (key === "DASHSCOPE_API_KEY") {
+      setDashscopeTestResult(null);
+    }
     setConfig((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleTestDashscopeKey = async () => {
+    setIsTestingDashscope(true);
+    try {
+      const res = await api.testApiKey({
+        provider: "dashscope",
+        api_key: config.DASHSCOPE_API_KEY,
+        base_url: config.endpoint_overrides?.DASHSCOPE_BASE_URL,
+      });
+      setDashscopeTestResult(res);
+      if (res.success) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message.split("\n")[0] || t("testKeyFailed"));
+      }
+    } catch (err: any) {
+      const detail = err.response?.data?.detail || err.message || t("testKeyFailed");
+      const res = { success: false, message: `测试请求失败: ${detail}` };
+      setDashscopeTestResult(res);
+      toast.error(res.message);
+    } finally {
+      setIsTestingDashscope(false);
+    }
+  };
+
+  const handleTestMinimaxKey = async () => {
+    setIsTestingMinimax(true);
+    try {
+      const res = await api.testApiKey({
+        provider: "minimax",
+        api_key: config.MINIMAX_API_KEY,
+        base_url: config.endpoint_overrides?.MINIMAX_BASE_URL,
+      });
+      setMinimaxTestResult(res);
+      if (res.success) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message.split("\n")[0] || t("testKeyFailed"));
+      }
+    } catch (err: any) {
+      const detail = err.response?.data?.detail || err.message || t("testKeyFailed");
+      const res = { success: false, message: `测试请求失败: ${detail}` };
+      setMinimaxTestResult(res);
+      toast.error(res.message);
+    } finally {
+      setIsTestingMinimax(false);
+    }
   };
 
   const handleEndpointChange = (envKey: string, value: string) => {
@@ -530,6 +623,8 @@ export default function SettingsPage() {
     mulerunLoginGenerationRef.current += 1;
     clearMulerunLoginTimers();
     setMulerunLoginRunning(false);
+    void api.cancelMulerunLogin().catch(() => {});
+    toast.info("已取消 MuleRun 登录等待");
   }, [clearMulerunLoginTimers, setMulerunLoginRunning]);
 
   const getErrorDetail = (error: unknown): string | null => {
@@ -540,9 +635,13 @@ export default function SettingsPage() {
 
   const startMulerunLogin = useCallback(async () => {
     if (mulerunLoginActiveRef.current) return;
+    if (!isLocalDeployment()) {
+      toast.warning("网页端无需启动 CLI 登录，请直接在下方填写 MULEROUTER_API_KEY");
+      return;
+    }
     const environment = getRuntimeEnvironment();
     if (!environment) {
-      toast.error(t("loginFailed"));
+      toast.error("当前运行环境未就绪，无法发起 MuleRun 登录");
       return;
     }
 
@@ -557,10 +656,13 @@ export default function SettingsPage() {
     );
 
     try {
-      await api.triggerMulerunLogin();
+      const res = await api.triggerMulerunLogin();
       if (!stillCurrent()) {
         finishMulerunLogin(generation);
         return;
+      }
+      if (res?.message) {
+        toast.info(res.message);
       }
 
       let pollInFlight = false;
@@ -597,10 +699,10 @@ export default function SettingsPage() {
           return;
         }
         finishMulerunLogin(generation);
-        toast.error(t("loginFailed"));
+        toast.error("MuleRun 登录等待超时。网页端请直接在下方填写 MULEROUTER_API_KEY，免装 CLI 即可调用");
       }, 120000);
     } catch (error: unknown) {
-      if (stillCurrent()) toast.error(getErrorDetail(error) || t("loginFailed"));
+      if (stillCurrent()) toast.error(getErrorDetail(error) || "MuleRun 登录启动失败，网页端建议直接在下方配置 API Key");
       finishMulerunLogin(generation);
     }
   }, [clearMulerunLoginTimers, finishMulerunLogin, setMulerunLoginRunning, t]);
@@ -885,6 +987,50 @@ export default function SettingsPage() {
       ) : (
         <div className="space-y-1">
           <FormRow label={t("dashscopeKeyLabel")} hint={t("dashscopeKeyHint")}>
+            <div className="mb-3.5 p-3.5 rounded-xl bg-surface-inset/80 border border-glass-border space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="font-medium text-foreground flex items-center gap-1.5">
+                  <span className="text-primary font-bold">💡 使用与获取指南</span>
+                  <span className="text-text-muted text-[0.6875rem]">（驱动通义千问剧本分析、智能分镜、对白润色与万相生图）</span>
+                </div>
+                <a
+                  href="https://bailian.console.aliyun.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-primary text-white text-[0.6875rem] font-medium hover:bg-primary-hover transition-colors flex items-center gap-1"
+                >
+                  <span>前往百炼获取 Key</span>
+                  <ExternalLink size={11} />
+                </a>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1 border-t border-glass-border/60">
+                <div className="p-2.5 rounded-lg bg-background/50 border border-glass-border/40 flex flex-col justify-between">
+                  <div className="text-[0.6875rem] font-medium text-text-muted">① 登录百炼控制台</div>
+                  <div className="text-xs text-text-secondary mt-1">
+                    访问阿里云百炼大模型服务平台，新用户可免费申领免费算力 Token 额度。
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-background/50 border border-glass-border/40 flex flex-col justify-between">
+                  <div className="text-[0.6875rem] font-medium text-text-muted">② 创建并复制 Key</div>
+                  <div className="text-xs text-text-secondary mt-1">
+                    点击右上角个人头像 ➔ <strong>API-KEY</strong> ➔ 创建新的密钥并点击复制。
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-background/50 border border-glass-border/40 flex flex-col justify-between">
+                  <div className="text-[0.6875rem] font-medium text-text-muted">③ 填入并保存</div>
+                  <div className="text-xs text-text-secondary mt-1">
+                    粘贴在下方输入框（格式为 <code className="text-primary font-mono text-[0.6875rem]">sk-32位字符</code>），点击页面右下角保存配置。
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-1 text-[0.6875rem] text-text-muted leading-relaxed space-y-1">
+                <div>⚠️ <strong>防坑提示</strong>：阿里云 RAM 访问控制的 <code className="text-text-secondary font-mono">AccessKeyId/Secret</code> 是云存储(OSS)密钥，<strong>不是</strong>大模型 API-KEY，请勿填错。</div>
+                <div>💡 <strong>使用第三方代理/仙宫云 Key？</strong>：若 Key 形如 <code className="text-text-secondary font-mono">sk-ws-...</code>，必须在下方【高级 · API 端点】中填入对应的接口 Base URL，否则直连阿里云官方必然报错 401。</div>
+              </div>
+            </div>
+
             <FieldLabel>DASHSCOPE_API_KEY</FieldLabel>
             <KeyField
               value={config.DASHSCOPE_API_KEY}
@@ -895,6 +1041,9 @@ export default function SettingsPage() {
                   ? { kind: "ok", text: t("filled") }
                   : { kind: "warn", text: t("notConfiguredUnavailable") }
               }
+              onTest={handleTestDashscopeKey}
+              isTesting={isTestingDashscope}
+              testResult={dashscopeTestResult}
             />
           </FormRow>
 
@@ -939,32 +1088,74 @@ export default function SettingsPage() {
           </FormRow>
 
           <FormRow label={t("mulerunLabel")} hint={t("mulerunHint")}>
-            {!config.MULEROUTER_API_KEY && !config.MULERUN_CLI_LOGGED_IN && (
-              <button
-                type="button"
-                onClick={startMulerunLogin}
-                disabled={mulerunLoginActive}
-                className="w-full py-2.5 rounded-lg bg-primary text-on-accent text-sm font-medium hover:bg-primary-hover transition-colors mb-3 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {t("mulerunLogin")}
-              </button>
-            )}
-            {!config.MULEROUTER_API_KEY && config.MULERUN_CLI_LOGGED_IN && (
-              <div className="flex items-center gap-3 mb-3">
-                <div className="flex items-center gap-2 text-sm text-emerald-400">
-                  <Check size={16} />
-                  {t("mulerunLoggedIn")}
+            <div className="mb-3 p-3 rounded-lg bg-surface-inset border border-glass-border text-xs text-text-secondary leading-relaxed">
+              💡 推荐直接在下方填入 <strong className="text-foreground">MULEROUTER_API_KEY</strong>（支持 Bearer Token 或 MuleRouter 凭证），免装 CLI 即可调用 Seedance 2.0 视频生成与 GPT-Image-2 图像模型。
+            </div>
+
+            {mulerunLoginActive ? (
+              <div className="flex items-center gap-2 mb-3">
+                <div className="flex-1 py-2 px-3 rounded-lg bg-primary/15 border border-primary/30 text-primary text-xs font-medium flex items-center justify-center gap-2">
+                  <Loader2 size={14} className="animate-spin shrink-0 text-primary" />
+                  <span>正在等待 MuleRun 登录授权...</span>
                 </div>
                 <button
                   type="button"
-                  onClick={startMulerunLogin}
-                  disabled={mulerunLoginActive}
-                  className="text-xs text-text-secondary hover:text-foreground transition-colors underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                  onClick={cancelMulerunLogin}
+                  className="px-3 py-2 rounded-lg border border-glass-border bg-surface-inset hover:bg-hover-bg text-xs text-text-secondary hover:text-foreground transition-colors shrink-0 flex items-center gap-1 cursor-pointer"
                 >
-                  {t("reLogin")}
+                  <X size={14} />
+                  <span>取消等待</span>
                 </button>
               </div>
+            ) : !isLocalDeployment() ? (
+              <div className="mb-3 p-3 rounded-lg bg-primary/5 border border-primary/20 text-xs text-text-secondary flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="font-medium text-foreground">网页直连模式（免安装 CLI）</div>
+                  <div className="text-[0.6875rem] text-text-muted">
+                    云端运行无需在服务器执行命令行登录，直接填入 Key 即可完成对接。
+                  </div>
+                </div>
+                <a
+                  href="https://mulerouter.ai"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 px-3 py-1.5 rounded-md bg-primary text-white text-xs font-medium hover:bg-primary-hover transition-colors flex items-center gap-1"
+                >
+                  <span>获取 Key</span>
+                  <ExternalLink size={12} />
+                </a>
+              </div>
+            ) : (
+              <>
+                {!config.MULEROUTER_API_KEY && !config.MULERUN_CLI_LOGGED_IN && (
+                  <button
+                    type="button"
+                    onClick={startMulerunLogin}
+                    disabled={mulerunLoginActive}
+                    className="w-full py-2.5 rounded-lg bg-primary text-on-accent text-sm font-medium hover:bg-primary-hover transition-colors mb-3 disabled:cursor-not-allowed disabled:opacity-60 flex items-center justify-center gap-2"
+                  >
+                    {t("mulerunLogin")}
+                  </button>
+                )}
+                {!config.MULEROUTER_API_KEY && config.MULERUN_CLI_LOGGED_IN && (
+                  <div className="flex items-center gap-3 mb-3">
+                    <div className="flex items-center gap-2 text-sm text-emerald-400">
+                      <Check size={16} />
+                      {t("mulerunLoggedIn")}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={startMulerunLogin}
+                      disabled={mulerunLoginActive}
+                      className="text-xs text-text-secondary hover:text-foreground transition-colors underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {t("reLogin")}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
+
             <FieldLabel>MULEROUTER_API_KEY</FieldLabel>
             <KeyField
               value={config.MULEROUTER_API_KEY}
@@ -1003,6 +1194,132 @@ export default function SettingsPage() {
                 <p className="text-[0.6875rem] text-text-muted mt-1">{t("mulerunKeyHint")}</p>
               </div>
             </details>
+          </FormRow>
+
+          <FormRow label="MiniMax 开放平台" hint="配置 MiniMax API Key，支持 H3-Image 旗舰图像大模型与超低成本 Image-01。全面兼容 M Plan Explore 订阅套餐 (sk-cp-...) 与按量付费 Key">
+            <FieldLabel>MINIMAX_API_KEY</FieldLabel>
+            <KeyField
+              value={config.MINIMAX_API_KEY}
+              onChange={(v) => setConfig((c) => ({ ...c, MINIMAX_API_KEY: v }))}
+              placeholder="如: sk-cp-... (M Plan订阅) 或 sk-..."
+              status={
+                config.MINIMAX_API_KEY?.trim()
+                  ? { kind: "ok", text: t("filled") }
+                  : { kind: "warn", text: t("notConfiguredUnavailable") }
+              }
+              onTest={handleTestMinimaxKey}
+              isTesting={isTestingMinimax}
+              testResult={minimaxTestResult}
+            />
+            <p className="text-[0.6875rem] text-text-muted mt-1.5">
+              🛡️ 支持 MiniMax M Plan Explore 订阅套餐（以 <code className="text-primary font-mono font-semibold">sk-cp-</code> 开头的订阅 Key）与按量付费 Key，系统会自动识别并适配官方端点。
+            </p>
+
+            {/* MiniMax 模型选择与默认生图模型设置 */}
+            <div className="mt-4 pt-3.5 border-t border-glass-border space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <FieldLabel>MiniMax 生图模型设置</FieldLabel>
+                {modelSettings.t2i_model?.startsWith("minimax") ? (
+                  <span className="text-[0.6875rem] px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold flex items-center gap-1">
+                    ✓ 当前已启用为全局默认生图模型
+                  </span>
+                ) : (
+                  <span className="text-[0.6875rem] text-text-muted">
+                    当前默认生图模型: <code className="text-foreground font-mono">{modelSettings.t2i_model || "未指定"}</code>
+                  </span>
+                )}
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-2.5">
+                {[
+                  {
+                    id: "minimax/h3-image",
+                    name: "MiniMax H3-Image",
+                    tag: "推荐 · 原生4K",
+                    desc: "DiT 33.1B 旗舰架构，支持最多 16 张多图参考，细节与质感顶级",
+                  },
+                  {
+                    id: "minimax/h3-image-highspeed",
+                    name: "H3-Image Highspeed",
+                    tag: "高速版",
+                    desc: "出图速度翻倍，适合批量分镜探索与高效率抽卡",
+                  },
+                  {
+                    id: "minimax/image-01",
+                    name: "MiniMax Image-01",
+                    tag: "¥0.025/张",
+                    desc: "轻量超低成本文生图模型，极致控制生成预算",
+                  },
+                ].map((item) => {
+                  const isSelected = modelSettings.t2i_model === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const updated: FrontendModelSettings = {
+                          ...modelSettings,
+                          t2i_model: item.id,
+                          i2i_model: item.id,
+                          image_model: item.id,
+                        };
+                        setModelSettings(updated);
+                        if (runtimeEnvironment && isCurrentRuntimeEnvironment(runtimeEnvironment.key, runtimeEnvironment.generation)) {
+                          localStorage.setItem(environmentLocalStorageKey(LS_KEY_MODEL, runtimeEnvironment.key), JSON.stringify(updated));
+                        }
+                        toast.success(`已将系统默认生图模型设为: ${item.name}`);
+                      }}
+                      className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                        isSelected
+                          ? "border-primary bg-primary/10 shadow-sm"
+                          : "border-glass-border hover:border-primary/40 bg-surface/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span className="text-xs font-bold text-foreground truncate">{item.name}</span>
+                        <span className="text-[0.625rem] px-1.5 py-0.5 rounded bg-primary/20 text-primary font-medium shrink-0">
+                          {item.tag}
+                        </span>
+                      </div>
+                      <p className="text-[0.6875rem] text-text-muted line-clamp-2 leading-relaxed">
+                        {item.desc}
+                      </p>
+                      {isSelected ? (
+                        <div className="mt-2 text-[0.625rem] text-primary font-semibold flex items-center gap-1">
+                          ● 当前默认生效
+                        </div>
+                      ) : (
+                        <div className="mt-2 text-[0.625rem] text-text-muted hover:text-primary transition-colors">
+                          点击设为默认模型 →
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-3 text-xs text-text-muted space-y-1">
+              <div>
+                可前往{" "}
+                <a
+                  href="https://platform.minimaxi.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary hover:underline"
+                >
+                  MiniMax 开放平台控制台
+                </a>{" "}
+                获取 API 密钥。单张低至 ¥0.025。
+              </div>
+              <div className="text-[0.6875rem] text-primary/80">
+                💡 <strong>多用户隔离提示</strong>：此处为系统全局兜底密钥。若创作者需单独使用自己的个人 MiniMax Key，请前往【
+                <a href="#/platform?section=compute" className="underline hover:text-primary font-medium">
+                  个人中心 → 算力与凭证
+                </a>
+                】添加自备凭证 (BYOK)，系统将按用户会话严格物理隔离执行与计费。
+              </div>
+            </div>
           </FormRow>
 
           <FormRow label={t("advancedEndpointsLabel")} hint={t("advancedEndpointsHint")}>
@@ -1159,81 +1476,6 @@ export default function SettingsPage() {
     </Section>
   );
 
-  const renderAbout = () => {
-    const ff = system?.ffmpeg;
-    const aboutRows: { k: string; v: string; tone?: "ok" | "warn" }[] = [
-      { k: t("aboutAppVersion"), v: `LumenX Studio ${APP_VERSION}` },
-      { k: t("aboutBackendApi"), v: API_URL },
-      { k: t("aboutDataDir"), v: dataDir || "—" },
-      { k: t("logDirLabel"), v: logDir || "—" },
-    ];
-    return (
-      <Section id="about" title={t("secAboutTitle")}>
-        {/* Line B brand signature block — teal-glow logo, serif name, amber tagline */}
-        <div className="flex flex-col items-start gap-3 pb-6 mb-6 border-b border-glass-border">
-          <LumenXBranding size="md" showSlogan={false} />
-          <p className="font-display atelier-display text-base italic text-accent leading-snug">
-            “Render Noise into Narrative”
-          </p>
-          <div className="font-mono text-[0.625rem] tracking-[0.08em] text-text-muted uppercase">
-            VERSION {APP_VERSION.replace(/^v/, "")} · BUILD 20260613
-          </div>
-          <p className="text-[0.78125rem] text-text-secondary leading-relaxed max-w-md">
-            {t("aboutTagline")}
-          </p>
-        </div>
-
-        {/* Check for updates — compares APP_VERSION against latest GitHub release */}
-        <div className="mb-6">
-          <UpdateChecker />
-        </div>
-
-        {/* Technical info table */}
-        <div className="font-mono text-[0.59375rem] uppercase tracking-[0.1em] text-text-muted mb-3">
-          {t("aboutTechInfo")}
-        </div>
-        <div className="space-y-0">
-          {aboutRows.map((r) => (
-            <div key={r.k} className="flex justify-between items-center py-2.5 border-b border-glass-border last:border-b-0 text-[0.78125rem] gap-3">
-              <span className="text-text-secondary shrink-0">{r.k}</span>
-              <span className="font-mono text-[0.71875rem] text-foreground truncate text-right">{r.v}</span>
-            </div>
-          ))}
-          {/* FFmpeg row with live detection */}
-          <div className="flex justify-between items-center py-2.5 border-b border-glass-border last:border-b-0 text-[0.78125rem] gap-3">
-            <span className="text-text-secondary shrink-0">FFmpeg</span>
-            <span className="font-mono text-[0.71875rem] text-right truncate">
-              {systemLoading ? (
-                <span className="inline-flex items-center gap-1.5 text-text-muted">
-                  <Loader2 size={12} className="animate-spin" /> {t("ffmpegChecking")}
-                </span>
-              ) : ff ? (
-                ff.available ? (
-                  <span className="text-emerald-400" title={ff.message}>{t("ffmpegAvailable")}</span>
-                ) : (
-                  <span className="text-amber-400" title={ff.message}>{t("ffmpegMissing")}</span>
-                )
-              ) : (
-                <span className="text-text-muted">{t("ffmpegUnknown")}</span>
-              )}
-            </span>
-          </div>
-        </div>
-        <div className="flex justify-end pt-4">
-          <button
-            type="button"
-            onClick={loadSystem}
-            disabled={systemLoading}
-            className="flex items-center gap-2 px-3 py-1.5 text-xs rounded-md border border-glass-border bg-surface text-text-secondary hover:text-foreground transition-colors disabled:opacity-50"
-          >
-            {systemLoading ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
-            {t("recheck")}
-          </button>
-        </div>
-      </Section>
-    );
-  };
-
   const renderActive = () => {
     switch (active) {
       case "general":
@@ -1246,8 +1488,6 @@ export default function SettingsPage() {
         return renderApiKeys();
       case "storage":
         return renderStorage();
-      case "about":
-        return renderAbout();
       default:
         return null;
     }
@@ -1259,18 +1499,25 @@ export default function SettingsPage() {
     prompts: t("eyebrowPrompts"),
     apikeys: t("eyebrowApikeys"),
     storage: t("eyebrowStorage"),
-    about: t("eyebrowAbout"),
   };
 
   // 横向 Tab 短标签（取代竖向 SettingsSidebar；与全局品牌侧栏轴向正交，不再撞脸）。
+  // API 密钥已统一合并至「算力与凭证中心」；仅在 embeddedApikeysOnly 时单独渲染。
   const TABS: { id: SettingsCategory; label: string }[] = [
     { id: "general", label: t("tabGeneral") },
     { id: "models", label: t("tabModels") },
     { id: "prompts", label: t("eyebrowPrompts") },
-    { id: "apikeys", label: t("eyebrowApikeys") },
+    ...(showApikeysTab ? [{ id: "apikeys" as const, label: t("eyebrowApikeys") }] : []),
     { id: "storage", label: t("tabStorage") },
-    { id: "about", label: t("eyebrowAbout") },
   ];
+
+  if (embeddedApikeysOnly) {
+    return (
+      <div className="flex flex-col gap-6">
+        {renderActive()}
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-full flex flex-col">

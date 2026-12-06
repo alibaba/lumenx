@@ -1,7 +1,7 @@
 from typing import List, Optional, Dict, Any, Union, Literal
 from enum import Enum
 import time
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from ...utils.model_catalog import get_default_model_settings
 from ...utils.request_identity import REQUEST_IDENTITY_CONTRACT_VERSION, validate_client_request_id
@@ -661,6 +661,11 @@ class UnknownDubSource(BaseModel):
 class StoryboardFrame(BaseModel):
     id: str = Field(..., description="Unique identifier for the frame")
     scene_id: str = Field(..., description="Reference to the Scene ID")
+    shot_type: Literal[
+        "consistency_long", "action_hard", "emotion_closeup", "dialogue_av", "hero_cover", "filler"
+    ] = Field("consistency_long", description="Compute routing shot type")
+    urgency: Literal["high", "low"] = Field("low", description="Compute routing urgency")
+    stage: Literal["draft", "final", "post"] = Field("draft", description="Compute routing stage")
     character_ids: List[str] = Field(default_factory=list, description="List of Character IDs present in the frame")
     prop_ids: List[str] = Field(default_factory=list, description="List of Prop IDs present in the frame")
     
@@ -776,6 +781,17 @@ class StoryboardFrame(BaseModel):
         description="Task ID of the chosen final take for this frame (singular). Set in Assembly stage; read by Storyboard.",
     )
 
+    @model_serializer(mode="wrap")
+    def _serialize_compute_route_tags(self, handler):
+        data = handler(self)
+        if data.get("shot_type") == "consistency_long":
+            data.pop("shot_type", None)
+        if data.get("urgency") == "low":
+            data.pop("urgency", None)
+        if data.get("stage") == "draft":
+            data.pop("stage", None)
+        return data
+
     def clear_image_request_for_copy(self) -> None:
         """Keep copied media, without inheriting a worker or unqueryable state."""
         if self.image_request_id is None:
@@ -854,6 +870,7 @@ class PromptConfig(BaseModel):
 
 class Script(BaseModel):
     id: str = Field(..., description="Unique identifier for the script project")
+    owner_user_id: Optional[str] = Field(None, description="Platform user ID of the owner")
     asset_image_request_scope_id: Optional[AssetImageServerId] = Field(
         None, description="Dormant server scope incarnation; only assigned at future admission",
     )
@@ -883,6 +900,14 @@ class Script(BaseModel):
     
     # Model Settings for each generation stage
     model_settings: ModelSettings = Field(default_factory=ModelSettings, description="Model selection for T2I/I2I/I2V")
+
+    # Optional project-level ceiling for route admission estimates.  Omit the
+    # field from legacy snapshots when unset so older project JSON remains
+    # byte/shape compatible; an explicit value is persisted and enforced by
+    # the Studio admission endpoint.
+    compute_budget_cny: Optional[float] = Field(
+        None, ge=0, description="Optional project-level compute admission budget in CNY",
+    )
 
     # Custom prompt configuration for polish stages
     prompt_config: PromptConfig = Field(default_factory=PromptConfig, description="Custom system prompts for polish stages")
@@ -917,6 +942,13 @@ class Script(BaseModel):
     # Series association
     series_id: Optional[str] = Field(None, description="ID of the parent Series, None for standalone projects")
     episode_number: Optional[int] = Field(None, description="Episode number within the Series")
+
+    @model_serializer(mode="wrap")
+    def _serialize_optional_compute_budget(self, handler):
+        data = handler(self)
+        if self.compute_budget_cny is None:
+            data.pop("compute_budget_cny", None)
+        return data
 
     # R2V v2 Phase 3 — "Previously on..." panel cache.
     # Generated AI summary of the PREVIOUS episode's script (qwen3.6-plus),
@@ -1010,6 +1042,7 @@ class Script(BaseModel):
 class Series(BaseModel):
     """A Series groups multiple Episodes with shared assets and configuration."""
     id: str = Field(..., description="Unique identifier for the series")
+    owner_user_id: Optional[str] = Field(None, description="Platform user ID of the owner")
     asset_image_request_scope_id: Optional[AssetImageServerId] = Field(
         None, description="Dormant server scope incarnation; only assigned at future admission",
     )
@@ -1047,6 +1080,9 @@ class Series(BaseModel):
     # Per Q16.1: series-level scope. Any character in this series can pick
     # from this pool via VoicePickerModal's 我的复刻 / 我的设计 tabs.
     custom_voices: List["CustomVoice"] = Field(default_factory=list, description="User-created custom voices (clones + designs)")
+
+    # Content production mode: 'linear' (普通线性短剧) or 'interactive' (互动短剧/影游)
+    production_mode: str = Field("linear", description="Production mode: 'linear' (普通线性剧) or 'interactive' (互动剧/影游)")
 
     # R2V v2 Phase 6 — content source mode. Orthogonal to workflow_mode.
     # 'scripted'  = traditional flow (Script step parses entities first)

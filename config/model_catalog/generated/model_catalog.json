@@ -8,6 +8,9 @@
       "happyhorse-1.1-t2v": "happyhorse/happyhorse-1.1-t2v#t2v",
       "kling-v3-i2v": "kling/kling-v3-video#i2v",
       "kling-v3-r2v": "kling/kling-v3-video#r2v",
+      "minimax/h3-image": "minimax/minimax/h3-image#image",
+      "minimax/h3-image-highspeed": "minimax/minimax/h3-image-highspeed#image",
+      "minimax/image-01": "minimax/minimax/image-01#image",
       "pixverse-c1-i2v": "pixverse/pixverse-c1-video#i2v",
       "pixverse-c1-r2v": "pixverse/pixverse-c1-video#r2v",
       "pixverse-v4-i2v": "pixverse/pixverse-v4-i2v#i2v",
@@ -41,7 +44,10 @@
       "wan2.7-t2v": "wan/wan2.7-video#t2v",
       "wan2.7-videoedit": "wan/wan2.7-video#v2v",
       "wan3.0-video": "wan/wan3.0-video#video",
-      "wan3.0-video-prime": "wan/wan3.0-video-prime#video"
+      "wan3.0-video-prime": "wan/wan3.0-video-prime#video",
+      "xiangongyun-h3-i2v": "xiangongyun/h3-video#i2v",
+      "xiangongyun-h3-r2v": "xiangongyun/h3-video#r2v",
+      "xiangongyun-h3-t2v": "xiangongyun/h3-video#t2v"
     }
   },
   "defaults": {
@@ -198,6 +204,50 @@
         "reference_video_input_mode": {
           "dashscope": "dashscope_temp_file_url",
           "vendor": "kling_vendor_video_url"
+        }
+      }
+    },
+    "minimax": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "display_name": "MiniMax (海螺)",
+      "docs": {
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ]
+      },
+      "family": "minimax",
+      "models": [
+        "minimax/h3-image",
+        "minimax/h3-image-highspeed",
+        "minimax/image-01"
+      ],
+      "provider": "minimax",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2i",
+        "i2i"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
         }
       }
     },
@@ -453,6 +503,53 @@
         },
         "reference_video_input_mode": {
           "dashscope": "dashscope_temp_file_url"
+        }
+      }
+    },
+    "xiangongyun": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "display_name": "仙宫云 (Xiangongyun)",
+      "docs": {
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ]
+      },
+      "family": "xiangongyun",
+      "models": [
+        "xiangongyun-h3-i2v",
+        "xiangongyun-h3-r2v",
+        "xiangongyun-h3-t2v"
+      ],
+      "provider": "xiangongyun",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2v",
+        "i2v",
+        "r2v"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
         }
       }
     }
@@ -762,6 +859,183 @@
         "reference_video_input_mode": {
           "dashscope": "dashscope_temp_file_url",
           "vendor": "kling_vendor_video_url"
+        }
+      }
+    },
+    "minimax/minimax/h3-image": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 旗舰级 4K 高画质图像大模型，支持多图参考 (H3 DiT 33.1B)",
+      "display_name": "MiniMax H3-Image",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "family": "minimax",
+      "id": "minimax/minimax/h3-image",
+      "legacy_model_ids": [
+        "minimax/h3-image"
+      ],
+      "modes": [
+        "minimax/minimax/h3-image#image"
+      ],
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "MiniMax-H3-Image",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2i",
+        "i2i"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      }
+    },
+    "minimax/minimax/h3-image-highspeed": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax H3-Image 高速版，出图速度翻倍，适合批量分镜探索与高性价比抽卡",
+      "display_name": "MiniMax H3-Image Highspeed",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "family": "minimax",
+      "id": "minimax/minimax/h3-image-highspeed",
+      "legacy_model_ids": [
+        "minimax/h3-image-highspeed"
+      ],
+      "modes": [
+        "minimax/minimax/h3-image-highspeed#image"
+      ],
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "MiniMax-H3-Image-Highspeed",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2i",
+        "i2i"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      }
+    },
+    "minimax/minimax/image-01": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 早期轻量超低成本文生图模型 (¥0.025/张)",
+      "display_name": "MiniMax Image-01",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "family": "minimax",
+      "id": "minimax/minimax/image-01",
+      "legacy_model_ids": [
+        "minimax/image-01"
+      ],
+      "modes": [
+        "minimax/minimax/image-01#image"
+      ],
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "image-01",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2i",
+        "i2i"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
         }
       }
     },
@@ -2326,6 +2600,71 @@
           "dashscope": "dashscope_temp_file_url"
         }
       }
+    },
+    "xiangongyun/h3-video": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 MiniMax H3 量化版，支持音画对白生成",
+      "display_name": "仙宫云 H3",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun/h3-video",
+      "legacy_model_ids": [
+        "xiangongyun-h3-i2v",
+        "xiangongyun-h3-r2v",
+        "xiangongyun-h3-t2v"
+      ],
+      "modes": [
+        "xiangongyun/h3-video#i2v",
+        "xiangongyun/h3-video#r2v",
+        "xiangongyun/h3-video#t2v"
+      ],
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "runtime": {
+        "vendor": {
+          "gateway": "xiangongyun"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "supported_modalities": [
+        "t2v",
+        "i2v",
+        "r2v"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      }
     }
   },
   "models": {
@@ -2979,6 +3318,241 @@
           "project_settings",
           "series_settings",
           "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/h3-image": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i",
+        "i2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 旗舰级 4K 高画质图像大模型，支持多图参考 (H3 DiT 33.1B)",
+      "display_name": "MiniMax H3-Image",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/h3-image",
+      "inputs": {},
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "4k",
+          "recommended"
+        ],
+        "order": 88,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/h3-image-highspeed": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i",
+        "i2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax H3-Image 高速版，出图速度翻倍，适合批量分镜探索与高性价比抽卡",
+      "display_name": "MiniMax H3-Image Highspeed",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/h3-image-highspeed",
+      "inputs": {},
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "highspeed",
+          "recommended"
+        ],
+        "order": 87,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/image-01": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 早期轻量超低成本文生图模型 (¥0.025/张)",
+      "display_name": "MiniMax Image-01",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/image-01",
+      "inputs": {},
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "ultra-low-cost"
+        ],
+        "order": 86,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
           "global_settings"
         ]
       }
@@ -6032,6 +6606,303 @@
           "video_sidebar"
         ]
       }
+    },
+    "xiangongyun-h3-i2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "i2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 图生视频 (首帧驱动·音画一体)",
+      "display_name": "仙宫云 H3 I2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun-h3-i2v",
+      "inputs": {
+        "reference_images": {
+          "max": 1,
+          "reference_type": "image"
+        }
+      },
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 95,
+        "recommended": false,
+        "selection_group": "i2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "xiangongyun-h3-r2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "r2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 多参考图角色对白视频生成",
+      "display_name": "仙宫云 H3 R2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun-h3-r2v",
+      "inputs": {
+        "reference_images": {
+          "max": 9,
+          "reference_type": "image"
+        }
+      },
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 75,
+        "recommended": false,
+        "selection_group": "r2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "xiangongyun-h3-t2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "t2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 文生视频 (音画一体)",
+      "display_name": "仙宫云 H3 T2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun-h3-t2v",
+      "inputs": {
+        "media": {
+          "max": 0
+        }
+      },
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 95,
+        "recommended": false,
+        "selection_group": "t2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
+        ]
+      }
     }
   },
   "modes": {
@@ -6749,6 +7620,268 @@
           "project_settings",
           "series_settings",
           "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/minimax/h3-image#image": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i",
+        "i2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 旗舰级 4K 高画质图像大模型，支持多图参考 (H3 DiT 33.1B)",
+      "display_name": "MiniMax H3-Image",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/minimax/h3-image#image",
+      "inputs": {},
+      "legacy_model_id": "minimax/h3-image",
+      "mode": "image",
+      "model_line_id": "minimax/minimax/h3-image",
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "MiniMax-H3-Image",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "4k",
+          "recommended"
+        ],
+        "order": 88,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/minimax/h3-image-highspeed#image": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i",
+        "i2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax H3-Image 高速版，出图速度翻倍，适合批量分镜探索与高性价比抽卡",
+      "display_name": "MiniMax H3-Image Highspeed",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/minimax/h3-image-highspeed#image",
+      "inputs": {},
+      "legacy_model_id": "minimax/h3-image-highspeed",
+      "mode": "image",
+      "model_line_id": "minimax/minimax/h3-image-highspeed",
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "MiniMax-H3-Image-Highspeed",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "highspeed",
+          "recommended"
+        ],
+        "order": 87,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "global_settings"
+        ]
+      }
+    },
+    "minimax/minimax/image-01#image": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2i"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "MINIMAX_API_KEY"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "MiniMax 早期轻量超低成本文生图模型 (¥0.025/张)",
+      "display_name": "MiniMax Image-01",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "minimax/h3-image/2026-11-25"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/minimax-image.md"
+        ]
+      },
+      "duration": null,
+      "family": "minimax",
+      "id": "minimax/minimax/image-01#image",
+      "inputs": {},
+      "legacy_model_id": "minimax/image-01",
+      "mode": "image",
+      "model_line_id": "minimax/minimax/image-01",
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ]
+        },
+        "promptOptimizer": {
+          "default": true
+        }
+      },
+      "provider": "minimax",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "minimax-",
+        "minimax/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "image-01",
+          "gateway": "minimax"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "minimax_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "minimax_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "minimax_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "ultra-low-cost"
+        ],
+        "order": 86,
+        "recommended": false,
+        "selection_group": "image",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
           "global_settings"
         ]
       }
@@ -10057,6 +11190,330 @@
         "selection_group": "video",
         "visible_in": [
           "video_sidebar"
+        ]
+      }
+    },
+    "xiangongyun/h3-video#i2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "i2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 图生视频 (首帧驱动·音画一体)",
+      "display_name": "仙宫云 H3 I2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun/h3-video#i2v",
+      "inputs": {
+        "reference_images": {
+          "max": 1,
+          "reference_type": "image"
+        }
+      },
+      "legacy_model_id": "xiangongyun-h3-i2v",
+      "mode": "i2v",
+      "model_line_id": "xiangongyun/h3-video",
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "xiangongyun-h3-i2v",
+          "gateway": "xiangongyun"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 95,
+        "recommended": false,
+        "selection_group": "i2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "xiangongyun/h3-video#r2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "r2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 多参考图角色对白视频生成",
+      "display_name": "仙宫云 H3 R2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun/h3-video#r2v",
+      "inputs": {
+        "reference_images": {
+          "max": 9,
+          "reference_type": "image"
+        }
+      },
+      "legacy_model_id": "xiangongyun-h3-r2v",
+      "mode": "r2v",
+      "model_line_id": "xiangongyun/h3-video",
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "xiangongyun-h3-r2v",
+          "gateway": "xiangongyun"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 75,
+        "recommended": false,
+        "selection_group": "r2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
+        ]
+      }
+    },
+    "xiangongyun/h3-video#t2v": {
+      "backend_env_key": "XIANGONGYUN_PROVIDER_MODE",
+      "capabilities": [
+        "t2v"
+      ],
+      "credential_sources": {
+        "vendor": [
+          "XIANGONGYUN_ACCESS_TOKEN"
+        ]
+      },
+      "default_backend": "vendor",
+      "description": "仙宫云自部署 H3 文生视频 (音画一体)",
+      "display_name": "仙宫云 H3 T2V",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "xiangongyun/2026-11-24"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/xiangongyun-h3.md"
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "max": 15,
+        "min": 3,
+        "step": 1,
+        "type": "slider"
+      },
+      "family": "xiangongyun",
+      "id": "xiangongyun/h3-video#t2v",
+      "inputs": {
+        "media": {
+          "max": 0
+        }
+      },
+      "legacy_model_id": "xiangongyun-h3-t2v",
+      "mode": "t2v",
+      "model_line_id": "xiangongyun/h3-video",
+      "params": {
+        "aspectRatio": {
+          "default": "16:9",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ]
+        },
+        "audio": {
+          "default": true
+        },
+        "negativePrompt": true,
+        "promptExtend": false,
+        "resolution": {
+          "default": "768p",
+          "options": [
+            "768p",
+            "1080p"
+          ]
+        },
+        "seed": {
+          "max": 2147483647,
+          "min": -1
+        }
+      },
+      "provider": "xiangongyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "h3-",
+        "h3/",
+        "xiangongyun-",
+        "xiangongyun/"
+      ],
+      "runtime": {
+        "vendor": {
+          "api_model_id": "xiangongyun-h3-t2v",
+          "gateway": "xiangongyun"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "vendor"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "vendor": "xiangongyun_vendor_audio_url"
+        },
+        "image_input_mode": {
+          "vendor": "xiangongyun_vendor_image_url"
+        },
+        "reference_video_input_mode": {
+          "vendor": "xiangongyun_vendor_video_url"
+        }
+      },
+      "ui": {
+        "badges": [
+          "new",
+          "self-hosted"
+        ],
+        "order": 95,
+        "recommended": false,
+        "selection_group": "t2v",
+        "visible_in": [
+          "project_settings",
+          "series_settings",
+          "video_sidebar",
+          "global_settings"
         ]
       }
     }

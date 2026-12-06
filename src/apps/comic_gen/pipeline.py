@@ -206,6 +206,7 @@ class ComicGenPipeline:
         self._kling_model = None
         self._vidu_model = None
         self._mulerouter_video_model = None
+        self._xiangongyun_model = None
         self.provider_recovery_runtime = None
         self.provider_runtime_selector = None
         self._provider_credential_store = ProviderCredentialStore(
@@ -884,7 +885,7 @@ class ComicGenPipeline:
         if repaired:
             self._save_data()
 
-    def create_project(self, title: str, text: str, skip_analysis: bool = False, workflow_mode: str = "i2v_legacy", series_id: Optional[str] = None) -> Script:
+    def create_project(self, title: str, text: str, skip_analysis: bool = False, workflow_mode: str = "i2v_legacy", series_id: Optional[str] = None, owner_user_id: Optional[str] = None) -> Script:
         """Step 1: Parse novel and create project.
 
         When `series_id` is provided the new project is bound as the next
@@ -912,9 +913,11 @@ class ComicGenPipeline:
                     raise ValueError("Series not found")
                 existing = self.get_series_episodes(series_id)
                 max_ep = max([ep.episode_number for ep in existing if ep.episode_number] or [0])
+                script.owner_user_id = owner_user_id or series.owner_user_id
                 self.scripts[script.id] = script
                 self.add_episode_to_series(series_id, script.id, episode_number=max_ep + 1)
             else:
+                script.owner_user_id = owner_user_id
                 self.scripts[script.id] = script
                 self._save_data()
         return script
@@ -1052,7 +1055,7 @@ class ComicGenPipeline:
             cached = self._extraction_cache.pop(script_id, None)
             new_script = (
                 cached[2].model_copy(deep=True)
-                if cached and 0 <= time.time() - cached[0] < 300
+                if cached and 0 <= time.time() - cached[0] < 1800
                 and cached[1] == self._extraction_key(snapshot, text) else None
             )
         if new_script is None:
@@ -3272,7 +3275,7 @@ class ComicGenPipeline:
 
             fields = (
                 "image_prompt", "action_description", "visual_description", "dialogue", "camera_angle", "scene_id",
-                "character_ids", "duration", "shot_size", "transition_hint",
+                "character_ids", "duration", "shot_size", "transition_hint", "shot_type", "urgency", "stage",
             )
             patch = {key: kwargs[key] for key in fields if kwargs.get(key) is not None}
             if "dialogue" in patch and frame.dialogue_structured is not None:
@@ -3589,12 +3592,21 @@ class ComicGenPipeline:
                     model = "viduq3-pro-r2v"
                 elif model and model.startswith("seedance"):
                     model = "seedance-2.0-r2v"
+                elif model and (model.startswith("xiangongyun") or model.startswith("h3")):
+                    model = "xiangongyun-h3-r2v"
                 else:
                     model = "wan2.7-r2v"
 
         is_r2v_model = isinstance(model, str) and model.endswith("-r2v")
         if is_r2v_model:
             needs_video_refs = model == "wan2.6-r2v"
+            if not needs_video_refs and not reference_image_urls and reference_video_urls:
+                reference_image_urls = list(reference_video_urls)
+                reference_video_urls = []
+            elif needs_video_refs and not reference_video_urls and reference_image_urls:
+                reference_video_urls = list(reference_image_urls)
+                reference_image_urls = []
+
             refs = (reference_video_urls or []) if needs_video_refs else (reference_image_urls or [])
             if not refs:
                 kind = "video" if needs_video_refs else "image"
@@ -5952,7 +5964,7 @@ class ComicGenPipeline:
                     if self._video_task_runs.get(key) is token:
                         del self._video_task_runs[key]
 
-    def process_video_task(self, script_id: str, task_id: str):
+    def process_video_task(self, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None):
         """Processes a video task with an in-process claim and short-lock commits."""
         key = (script_id, task_id)
         token = object()
@@ -6062,8 +6074,39 @@ class ComicGenPipeline:
                 or model_name_lower.startswith("vidu/vidu")
             )
             use_mulerouter = backend == "mulerouter" and model_name_lower.startswith("seedance")
+            use_xiangongyun = (
+                model_name_lower.startswith("xiangongyun")
+                or model_name_lower.startswith("h3-")
+                or model_name_lower.startswith("h3/")
+                or "xiangongyun" in model_name_lower
+            )
 
-            if use_mulerouter:
+            if use_xiangongyun:
+                if not endpoint and not access_token and self._xiangongyun_model is not None:
+                    active_model = self._xiangongyun_model
+                else:
+                    from ...models.xiangongyun import XiangongyunH3Model
+                    cfg: Dict[str, Any] = {"output_root": str(self.data_dir)}
+                    if endpoint:
+                        cfg["endpoint"] = endpoint
+                    if access_token:
+                        cfg["access_token"] = access_token
+                    active_model = XiangongyunH3Model(cfg, env=video_env)
+                active_model.generate(
+                    prompt=request.prompt,
+                    output_path=output_path,
+                    img_url=img_url,
+                    img_path=img_path,
+                    duration=request.duration,
+                    model=request.model,
+                    resolution=request.resolution,
+                    aspect_ratio=request.ratio or "16:9",
+                    seed=request.seed,
+                    audio=request.generate_audio if request.generate_audio is not None else True,
+                    generation_mode=request.generation_mode,
+                    ref_image_urls=request.reference_image_urls if request.generation_mode == "r2v" else None,
+                )
+            elif use_mulerouter:
                 if video_env is not None:
                     from ...models.mulerouter import MuleRouterVideoModel
                     active_model = MuleRouterVideoModel({"output_root": str(self.data_dir)}, env=video_env)
@@ -6979,6 +7022,26 @@ class ComicGenPipeline:
             self._save_data()
             return self.read_committed_script(script_id)
 
+    def update_compute_budget(
+        self, script_id: str, budget_cny: float | None, *, expected_revision: int,
+    ) -> Script:
+        """Persist the optional project route-admission budget with CAS."""
+
+        if budget_cny is not None and (not isinstance(budget_cny, (int, float)) or isinstance(budget_cny, bool)):
+            raise ValueError("Compute budget must be a number or null")
+        if budget_cny is not None and budget_cny < 0:
+            raise ValueError("Compute budget cannot be negative")
+        with self._save_lock:
+            self.assert_storage_available()
+            script = self.scripts.get(script_id)
+            if script is None:
+                raise ValueError("Script not found")
+            if script.revision != expected_revision:
+                raise StorageConflictError("Project changed; reload before saving the compute budget")
+            script.compute_budget_cny = float(budget_cny) if budget_cny is not None else None
+            self._save_data()
+            return self.read_committed_script(script_id)
+
     def toggle_variant_favorite(self, script_id: str, asset_id: str, asset_type: str, variant_id: str, is_favorited: bool, generation_type: str = None) -> Script:
         return self._change_asset_variant(
             script_id, asset_id, asset_type, variant_id, "favorite", generation_type, is_favorited,
@@ -7334,7 +7397,7 @@ class ComicGenPipeline:
             self._save_data()
             return self._committed_project_asset_response(script_id, asset_type, new_asset.id)
 
-    def create_series(self, title: str, description: str = "", workflow_mode: str = "i2v_legacy", content_mode: str = "scripted", default_generation_mode: str = "r2v") -> Series:
+    def create_series(self, title: str, description: str = "", workflow_mode: str = "i2v_legacy", content_mode: str = "scripted", default_generation_mode: str = "r2v", production_mode: str = "linear", owner_user_id: Optional[str] = None) -> Series:
         """Create a new Series."""
         with self._save_lock:
             series = Series(
@@ -7344,6 +7407,8 @@ class ComicGenPipeline:
                 workflow_mode=workflow_mode,
                 content_mode=content_mode,
                 default_generation_mode=default_generation_mode,
+                production_mode=production_mode or "linear",
+                owner_user_id=owner_user_id,
                 created_at=time.time(),
                 updated_at=time.time(),
             )
@@ -7467,6 +7532,7 @@ class ComicGenPipeline:
             script.default_generation_mode = series.default_generation_mode
             script.series_id = series_id
             script.episode_number = number
+            script.owner_user_id = series.owner_user_id
             receipt = SeriesEpisodeCreationReceipt(
                 series_id=series_id, client_request_id=request.client_request_id,
                 request_fingerprint=fingerprint, episode_id=script.id,
@@ -7933,7 +7999,7 @@ class ComicGenPipeline:
             return result
 
     def create_series_from_import(self, title: str, text: str, episodes_data: List[Dict],
-                                   description: str = "", *, import_id: str = "") -> Dict:
+                                   description: str = "", *, import_id: str = "", owner_user_id: Optional[str] = None) -> Dict:
         """Create a Series with Episodes from import data.
         episodes_data: list of dicts with episode_number, title, start_marker, end_marker."""
         with self._save_lock:
@@ -7951,6 +8017,7 @@ class ComicGenPipeline:
             if not episodes_data:
                 raise ValueError("An import needs at least one episode")
             series = Series(id=str(uuid.uuid4()), title=title, description=description,
+                            owner_user_id=owner_user_id,
                             created_at=time.time(), updated_at=time.time())
             episode_texts = self._split_text_by_markers(text, episodes_data)
             # Create Episode (Script) for each chunk
@@ -7965,6 +8032,7 @@ class ComicGenPipeline:
                 script = self.script_processor.create_draft_script(ep_title, ep_text)
                 script.series_id = series.id
                 script.episode_number = episode_number
+                script.owner_user_id = owner_user_id
                 drafts.append(script)
 
                 series.episode_ids.append(script.id)

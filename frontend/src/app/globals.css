@@ -8,12 +8,11 @@
 /* ─── Theme: 5-preset token system (Tasty Sam) ───
    架构：seed (品牌 DNA) → semantic (语义角色) → component (组件级)。
    命名 100% 对齐组件用的 Tailwind 语义类（bg-surface/text-foreground/...）。
-   默认 :root === atelier-dark。落地选择器用 html.<id>（与 Providers/layout 一致）。
+   默认 :root === atelier-light。落地选择器用 html.<id>（与 Providers/layout 一致）。
    每个 block 额外保留 --foreground-rgb / --background-*-rgb（body 渐变在用，
    tokens.css 未含，故在此补齐）。 */
 
-/* ===== 主题 1 · atelier-dark · Full Atelier（★ 默认）===== */
-:root,
+/* ===== 主题 1 · atelier-dark · Full Atelier ===== */
 html.atelier-dark {
   color-scheme: dark;
 
@@ -251,7 +250,8 @@ html.brand-dark {
   --logo-filter:  none;
 }
 
-/* ===== 主题 4 · atelier-light · 暖亮 Atelier ===== */
+/* ===== 主题 4 · atelier-light · 暖亮 Atelier（★ 默认）===== */
+:root,
 html.atelier-light {
   color-scheme: light;
 
@@ -269,7 +269,7 @@ html.atelier-light {
   --color-bg-input:    #f1ebe1;
   --color-bg-hover:    rgba(36, 31, 26, 0.04);
   --color-glass:       rgba(255, 255, 255, 0.55);
-  --color-overlay:     rgba(36, 31, 26, 0.25);
+  --color-overlay:     rgba(36, 31, 26, 0.45);
 
   --color-border-default: rgba(36, 31, 26, 0.12);
   --color-border-subtle:  rgba(36, 31, 26, 0.07);
@@ -473,7 +473,7 @@ html {
   }
 
   .glass-input {
-    @apply bg-input-bg backdrop-blur-sm border border-glass-border rounded-md px-3 py-2 focus:outline-none transition-colors;
+    @apply bg-input-bg text-foreground placeholder:text-text-muted backdrop-blur-sm border border-glass-border rounded-md px-3 py-2 focus:outline-none transition-colors;
   }
   /* primary/50 alpha can't be resolved inside @apply for a var() color
      (Tailwind 3.4 limitation); express the focus border directly. */

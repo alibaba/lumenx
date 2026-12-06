@@ -29,6 +29,9 @@ type FrameToShotInput = FrameDubLike & {
     shot_size?: string | null;
     camera_angle?: string | null;
     transition_hint?: string | null;
+    shot_type?: ShotNode["shot_type"];
+    urgency?: ShotNode["urgency"];
+    stage?: ShotNode["stage"];
     is_video_pinned?: unknown;
     final_take_id?: string | null;
 };
@@ -222,6 +225,7 @@ export function frameToShotNode(
         selectedSource.kind === "preview" || selectedSource.kind === "applied" || selectedSource.kind === "original";
     let videoTaskId: string | undefined = hasSelectedTaskVideo ? selectedSource.taskId : undefined;
 
+    let videoError: string | undefined;
     if (inFlightTask) {
         videoStatus = inFlightTask.status === "pending" ? "pending" : "processing";
         videoTaskId = inFlightTask.id || undefined;
@@ -233,8 +237,12 @@ export function frameToShotNode(
         videoStatus = "needs_confirmation";
         videoTaskId = needsConfirmationTask.id || undefined;
         videoUrl = needsConfirmationTask.video_url || videoUrl;
-    } else if (frameTasks.some((t: VideoTaskLike) => t.status === "failed")) {
-        videoStatus = "failed";
+    } else {
+        const latestFailed = [...frameTasks].reverse().find((t: VideoTaskLike) => t.status === "failed") as (VideoTaskLike & { error?: string | null }) | undefined;
+        if (latestFailed) {
+            videoStatus = "failed";
+            videoError = typeof latestFailed.error === "string" && latestFailed.error ? latestFailed.error : undefined;
+        }
     }
 
     const imageHistory = Array.isArray(frame.t2i_image_urls) ? frame.t2i_image_urls : [];
@@ -248,6 +256,7 @@ export function frameToShotNode(
         tabMode: (frame.workbench_tab_mode as "t2i_i2v" | "direct_r2v" | undefined) ?? defaultTabMode,
         videoUrl,
         videoStatus,
+        videoError,
         videoTaskId,
         imageUrl: frame.rendered_image_url || frame.image_url || undefined,
         lastFrameUrl: typeof frame.last_frame_url === "string" && frame.last_frame_url ? frame.last_frame_url : undefined,
@@ -262,6 +271,9 @@ export function frameToShotNode(
         shotSize: frame.shot_size ?? null,
         cameraAngle: frame.camera_angle ?? null,
         transitionHint: frame.transition_hint ?? null,
+        shot_type: frame.shot_type,
+        urgency: frame.urgency,
+        stage: frame.stage,
         isVideoPinned: Boolean(frame.is_video_pinned),
         finalTakeId: frame.final_take_id ?? null,
     });

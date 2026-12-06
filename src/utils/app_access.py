@@ -9,10 +9,14 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass, field
-from typing import Iterable
+from typing import Callable, Iterable, Any
 from urllib.parse import urlsplit, urlunsplit
+import re
+import hashlib
+from pathlib import Path
 from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -25,9 +29,10 @@ _MIN_TOKEN_BYTES = 32
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _SAFE_PUBLIC_METHODS = {"GET", "HEAD"}
 _CORS_METHODS = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
-_CORS_HEADERS = "Authorization, Content-Type, Range, X-LumenX-Environment"
+_CORS_HEADERS = "Authorization, Content-Type, Range, X-LumenX-Environment, X-LumenX-Product"
 _EXPOSE_HEADERS = "Content-Disposition, Content-Range, Accept-Ranges"
 _MAX_LOGIN_BODY_BYTES = 4096
+_ACCESS_CODE_RE = re.compile(r"^[A-Z0-9]{10}$")
 
 
 class _BodyTooLarge(Exception):
@@ -38,6 +43,8 @@ class _BodyTooLarge(Exception):
 class AppAccessConfig:
     mode: str = "local"
     token: str | None = field(default=None, repr=False)
+    tokens: tuple[str, ...] = field(default=(), repr=False)
+    access_codes: tuple[str, ...] = field(default=(), repr=False)
     allowed_origins: tuple[str, ...] = ()
     session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
     max_sessions: int = DEFAULT_MAX_SESSIONS
@@ -52,24 +59,75 @@ class AppAccessConfig:
 class AppAccessState:
     config: AppAccessConfig = field(default_factory=AppAccessConfig)
     sessions: dict[str, float] = field(default_factory=dict)
+    used_access_codes: set[str] = field(default_factory=set, repr=False)
+    access_code_store_path: str | None = field(default=None, repr=False)
+    session_access_code_hashes: dict[str, str] = field(default_factory=dict, repr=False)
 
     def configure(self, config: AppAccessConfig) -> None:
         self.config = config
         self.sessions.clear()
+        self.used_access_codes.clear()
+        self.session_access_code_hashes.clear()
+
+    def configure_access_code_store(self, path: str | os.PathLike[str] | None) -> None:
+        self.access_code_store_path = str(path) if path else None
+        if self.access_code_store_path:
+            store = Path(self.access_code_store_path)
+            store.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(store) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS redeemed_access_codes (code_hash TEXT PRIMARY KEY, redeemed_at REAL NOT NULL)"
+                )
+                db.commit()
+
+    def consume_access_code(self, code: str) -> bool:
+        if code not in self.config.access_codes:
+            return False
+        if self.access_code_store_path:
+            digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+            try:
+                with sqlite3.connect(self.access_code_store_path, timeout=10.0) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if db.execute(
+                        "SELECT 1 FROM redeemed_access_codes WHERE code_hash=?",
+                        (digest,),
+                    ).fetchone():
+                        db.rollback()
+                        return False
+                    db.execute(
+                        "INSERT INTO redeemed_access_codes(code_hash, redeemed_at) VALUES (?, ?)",
+                        (digest, time.time()),
+                    )
+                    db.commit()
+                    return True
+            except sqlite3.IntegrityError:
+                return False
+        if code in self.used_access_codes:
+            return False
+        self.used_access_codes.add(code)
+        return True
+
+    def access_code_hash_for_session(self, sid: str | None) -> str | None:
+        if not self.validate_session(sid):
+            return None
+        return self.session_access_code_hashes.get(sid or "")
 
     def cleanup(self, *, now: float | None = None) -> None:
         current = time.time() if now is None else now
         expired = [sid for sid, expires_at in self.sessions.items() if expires_at <= current]
         for sid in expired:
             self.sessions.pop(sid, None)
+            self.session_access_code_hashes.pop(sid, None)
         while len(self.sessions) > self.config.max_sessions:
             oldest = min(self.sessions, key=self.sessions.get)
             self.sessions.pop(oldest, None)
 
-    def create_session(self) -> str:
+    def create_session(self, *, access_code_hash: str | None = None) -> str:
         self.cleanup()
         sid = secrets.token_urlsafe(32)
         self.sessions[sid] = time.time() + self.config.session_ttl_seconds
+        if access_code_hash:
+            self.session_access_code_hashes[sid] = access_code_hash
         self.cleanup()
         return sid
 
@@ -86,6 +144,7 @@ class AppAccessState:
     def revoke_session(self, sid: str | None) -> None:
         if sid:
             self.sessions.pop(sid, None)
+            self.session_access_code_hashes.pop(sid, None)
 
 
 def _constant_time_equal(left: str, right: str) -> bool:
@@ -147,6 +206,34 @@ def _validate_token(mode: str, token: str | None) -> str | None:
     return candidate
 
 
+def _validate_tokens(mode: str, tokens: str | Iterable[str] | None) -> tuple[str, ...]:
+    if tokens is None:
+        return ()
+    raw = tokens.split(",") if isinstance(tokens, str) else list(tokens)
+    validated = []
+    for item in raw:
+        candidate = _validate_token(mode, str(item))
+        if candidate and candidate not in validated:
+            validated.append(candidate)
+    return tuple(validated)
+
+
+def _validate_access_codes(mode: str, codes: str | Iterable[str] | None) -> tuple[str, ...]:
+    if codes is None:
+        return ()
+    if mode != "remote":
+        return ()
+    raw = codes.split(",") if isinstance(codes, str) else list(codes)
+    validated = []
+    for item in raw:
+        candidate = str(item).strip().upper()
+        if not _ACCESS_CODE_RE.fullmatch(candidate):
+            raise ValueError("LUMENX_ACCESS_CODES must contain unique 10-character A-Z/0-9 codes")
+        if candidate not in validated:
+            validated.append(candidate)
+    return tuple(validated)
+
+
 def resolve_app_access_config(
     *,
     mode: str | None = None,
@@ -161,13 +248,23 @@ def resolve_app_access_config(
         resolved_mode,
         token if token is not None else os.getenv("LUMENX_ACCESS_TOKEN"),
     )
+    configured_tokens = _validate_tokens(
+        resolved_mode,
+        os.getenv("LUMENX_ACCESS_TOKENS"),
+    )
+    resolved_tokens = tuple(dict.fromkeys((resolved_token,) + configured_tokens if resolved_token else configured_tokens))
+    resolved_codes = _validate_access_codes(resolved_mode, os.getenv("LUMENX_ACCESS_CODES"))
+    if resolved_mode == "remote" and not resolved_tokens:
+        raise ValueError("LUMENX_ACCESS_TOKEN or LUMENX_ACCESS_TOKENS must contain at least one token")
     env_origins = os.getenv("LUMENX_ACCESS_ALLOWED_ORIGINS")
     resolved_cookie_secure = True if cookie_secure is None else bool(cookie_secure)
     if resolved_mode == "remote" and not resolved_cookie_secure:
         raise ValueError("LUMENX_ACCESS_COOKIE_SECURE must remain true in remote mode")
     return AppAccessConfig(
         mode=resolved_mode,
-        token=resolved_token,
+        token=resolved_tokens[0] if resolved_tokens else None,
+        tokens=resolved_tokens,
+        access_codes=resolved_codes,
         allowed_origins=_split_origins(allowed_origins if allowed_origins is not None else env_origins),
         session_ttl_seconds=_validate_positive_int(
             session_ttl_seconds,
@@ -192,6 +289,7 @@ def configure_app_access(
     session_ttl_seconds: int | None = None,
     max_sessions: int | None = None,
     cookie_secure: bool | None = None,
+    access_code_store_path: str | os.PathLike[str] | None = None,
 ) -> AppAccessConfig:
     config = resolve_app_access_config(
         mode=mode,
@@ -202,6 +300,7 @@ def configure_app_access(
         cookie_secure=cookie_secure,
     )
     state.configure(config)
+    state.configure_access_code_store(access_code_store_path)
     return config
 
 
@@ -322,22 +421,27 @@ def _ok_session(auth_required: bool, authenticated: bool) -> JSONResponse:
     return JSONResponse({"auth_required": auth_required, "authenticated": authenticated})
 
 
-def _mark_scope(scope: Scope, *, authenticated: bool, method: str | None = None) -> None:
+def _mark_scope(scope: Scope, *, authenticated: bool, method: str | None = None, test_access_code_hash: str | None = None) -> None:
     state_obj = scope.setdefault("state", {})
     if isinstance(state_obj, dict):
         state_obj["lumenx_authenticated"] = authenticated
         if method:
             state_obj["lumenx_auth_method"] = method
+        if test_access_code_hash:
+            state_obj["lumenx_test_access_code_hash"] = test_access_code_hash
     else:
         setattr(state_obj, "lumenx_authenticated", authenticated)
         if method:
             setattr(state_obj, "lumenx_auth_method", method)
+        if test_access_code_hash:
+            setattr(state_obj, "lumenx_test_access_code_hash", test_access_code_hash)
 
 
 class LumenXAccessMiddleware:
-    def __init__(self, app: ASGIApp, *, state: AppAccessState) -> None:
+    def __init__(self, app: ASGIApp, *, state: AppAccessState, external_bearer_authenticator: Callable[[str], Any] | None = None) -> None:
         self.app = app
         self.state = state
+        self.external_bearer_authenticator = external_bearer_authenticator
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -362,8 +466,9 @@ class LumenXAccessMiddleware:
 
         fetch_site = headers.get("sec-fetch-site")
         auth = self._authenticate(headers)
+        access_code_hash = self.state.access_code_hash_for_session(_cookies(headers).get(SESSION_COOKIE_NAME)) if auth[1] == "cookie" else None
         if auth[0]:
-            _mark_scope(scope, authenticated=True, method=auth[1])
+            _mark_scope(scope, authenticated=True, method=auth[1], test_access_code_hash=access_code_hash)
         else:
             _mark_scope(scope, authenticated=False)
 
@@ -417,13 +522,21 @@ class LumenXAccessMiddleware:
         await self._call_app(scope, receive, send, origin=origin)
 
     def _authenticate(self, headers: dict[str, str]) -> tuple[bool, str | None]:
-        token = self.state.config.token or ""
+        tokens = self.state.config.tokens or ((self.state.config.token,) if self.state.config.token else ())
         authorization = headers.get("authorization") or ""
         if authorization:
             scheme, _, value = authorization.partition(" ")
-            if scheme.lower() != "bearer" or not value or not _constant_time_equal(value, token):
+            if scheme.lower() != "bearer" or not value:
                 return False, None
-            return True, "bearer"
+            if any(_constant_time_equal(value, expected) for expected in tokens):
+                return True, "bearer"
+            if self.external_bearer_authenticator is not None:
+                try:
+                    self.external_bearer_authenticator(value)
+                    return True, "external-bearer"
+                except Exception:
+                    pass
+            return False, None
         sid = _cookies(headers).get(SESSION_COOKIE_NAME)
         if self.state.validate_session(sid):
             return True, "cookie"
@@ -475,11 +588,20 @@ class LumenXAccessMiddleware:
             await self._send_response(scope, _unauthorized(), send, origin=origin)
             return
         provided = payload.get("token") if isinstance(payload, dict) else None
-        expected = self.state.config.token or ""
-        if not isinstance(provided, str) or not _constant_time_equal(provided, expected):
+        tokens = self.state.config.tokens or ((self.state.config.token,) if self.state.config.token else ())
+        token_ok = isinstance(provided, str) and any(_constant_time_equal(provided, expected) for expected in tokens)
+        code_ok = False
+        access_code_hash = None
+        if isinstance(provided, str):
+            normalized_code = provided.strip().upper()
+            if _ACCESS_CODE_RE.fullmatch(normalized_code):
+                code_ok = self.state.consume_access_code(normalized_code)
+                if code_ok:
+                    access_code_hash = hashlib.sha256(normalized_code.encode("utf-8")).hexdigest()
+        if not token_ok and not code_ok:
             await self._send_response(scope, _unauthorized(), send, origin=origin)
             return
-        sid = self.state.create_session()
+        sid = self.state.create_session(access_code_hash=access_code_hash)
         response = _ok_session(True, True)
         response.set_cookie(
             SESSION_COOKIE_NAME,

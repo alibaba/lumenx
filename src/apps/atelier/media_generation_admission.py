@@ -34,6 +34,7 @@ from .models import (
     AtelierGenerationRequestReceiptMember,
     AtelierMediaGenerationAttempt,
     AtelierProject,
+    MediaCreditBinding,
 )
 from .storage import AtelierStorage
 from .tts_commands import ATELIER_TTS_ENTRYPOINT, TTSCandidateCommand, fingerprint_tts_candidate_request
@@ -63,6 +64,7 @@ class MediaGenerationAdmissionAck(BaseModel):
 
 
 AuthorityProvider = Callable[..., ContextManager[MediaRuntimeAuthority]]
+BillingProvider = Callable[..., MediaCreditBinding]
 
 
 class AtelierMediaGenerationAdmissionService:
@@ -76,12 +78,14 @@ class AtelierMediaGenerationAdmissionService:
         clock: Callable[[], float] = time.time,
         id_factory: Callable[[], str] | None = None,
         server_storage_identity: Callable[[], str] | str = "server-store",
+        billing_provider: BillingProvider | None = None,
     ):
         self.storage = storage
         self._authority_provider = authority_provider
         self._clock = clock
         self._id_factory = id_factory or (lambda: uuid.uuid4().hex)
         self._server_storage_identity = server_storage_identity
+        self._billing_provider = billing_provider
 
     def read_request(self, project_id: str, client_request_id: str) -> MediaGenerationAdmissionAck:
         validate_client_request_id(client_request_id)
@@ -92,6 +96,8 @@ class AtelierMediaGenerationAdmissionService:
         project_id: str,
         node_id: str,
         command: ImageCandidateCommand,
+        *,
+        billing_provider: BillingProvider | None = None,
     ) -> MediaGenerationAdmissionAck:
         batch_size = _image_batch_size(command)
         fingerprint = fingerprint_image_candidate_request(command, node_id=node_id)
@@ -99,6 +105,16 @@ class AtelierMediaGenerationAdmissionService:
         def apply(project: AtelierProject) -> None:
             preview = build_image_generation_preview(project, node_id, command)
             with self._bind_authority(media_kind="image", provider_model_id=expected_image_provider_model_id(preview.intent.model_id, mode=preview.intent.mode), preview=preview) as authority:
+                provider = billing_provider or self._billing_provider
+                billing = None
+                if provider is not None:
+                    billing = provider(
+                        media_kind="image",
+                        model=authority.provider_model_id,
+                        units=batch_size,
+                        generation_id=project.id,
+                        idempotency_key=command.client_request_id,
+                    )
                 self._append_image_admission(
                     project,
                     node_id,
@@ -107,6 +123,7 @@ class AtelierMediaGenerationAdmissionService:
                     preview=preview,
                     batch_size=batch_size,
                     request_fingerprint=fingerprint,
+                    credit_binding=billing,
                 )
 
         project, replayed = self.storage.apply_generation_admission(
@@ -124,6 +141,8 @@ class AtelierMediaGenerationAdmissionService:
         project_id: str,
         node_id: str,
         command: TTSCandidateCommand,
+        *,
+        billing_provider: BillingProvider | None = None,
     ) -> MediaGenerationAdmissionAck:
         fingerprint = fingerprint_tts_candidate_request(command, node_id=node_id)
 
@@ -152,6 +171,7 @@ class AtelierMediaGenerationAdmissionService:
         preview: AtelierImageGenerationPreview,
         batch_size: int,
         request_fingerprint: str,
+        credit_binding: MediaCreditBinding | None = None,
     ) -> None:
         scope = self.storage._media_write_scope()
         ids = [(self._id_factory(), self._id_factory()) for _ in range(batch_size)]
@@ -188,6 +208,7 @@ class AtelierMediaGenerationAdmissionService:
             entrypoint=ATELIER_IMAGE_ENTRYPOINT,
             client_request_id=command.client_request_id,
             request_fingerprint=request_fingerprint,
+            credit_binding=credit_binding,
         )
 
     def _append_tts_admission(
@@ -198,6 +219,7 @@ class AtelierMediaGenerationAdmissionService:
         *,
         authority: MediaRuntimeAuthority,
         request_fingerprint: str,
+        credit_binding: MediaCreditBinding | None = None,
     ) -> None:
         attempt_id, candidate_id = self._id_factory(), self._id_factory()
         prepared = build_tts_media_generation_preparation(
@@ -230,6 +252,7 @@ class AtelierMediaGenerationAdmissionService:
         entrypoint: Literal["atelier.provider_image.v1", "atelier.provider_audio.v1"],
         client_request_id: str,
         request_fingerprint: str,
+        credit_binding: MediaCreditBinding | None = None,
     ) -> None:
         if len(ids) != len(records):
             raise ValueError("Atelier media generation admission identity count mismatch")
@@ -255,6 +278,7 @@ class AtelierMediaGenerationAdmissionService:
                 error_code=None,
                 output_ref=None,
                 provider_execution=record,
+                credit_binding=credit_binding,
                 created_at=now,
                 updated_at=now,
             )
@@ -295,6 +319,7 @@ class AtelierMediaGenerationAdmissionService:
                 base_revision=project.revision,
                 committed_revision=project.revision + 1,
                 created_at=now,
+                media_credit_binding=credit_binding,
             )
         else:
             receipt = AtelierGenerationRequestReceipt(
@@ -309,6 +334,7 @@ class AtelierMediaGenerationAdmissionService:
                 base_revision=project.revision,
                 committed_revision=project.revision + 1,
                 created_at=now,
+                media_credit_binding=credit_binding,
             )
         project.generation_request_receipts.append(receipt)
         project.updated_at = now

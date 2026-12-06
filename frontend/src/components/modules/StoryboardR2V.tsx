@@ -6,7 +6,7 @@ import { Plus, Loader2, Sparkles, PanelBottomOpen, PanelBottomClose } from "luci
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
 import { useTranslations } from "next-intl";
 import { useProjectStore, type Project } from "@/store/projectStore";
-import { API_URL, api, crudApi, type VideoTask, type RefineSSEEvent } from "@/lib/api";
+import { API_URL, api, crudApi, type ComputeRouteAdmissionRequest, type ComputeRoutePreviewRequest, type VideoTask, type RefineSSEEvent } from "@/lib/api";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntimeEnvironment, subscribeRuntimeEnvironment, type RuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { getAssetUrl } from "@/lib/utils";
 import { selectedVariantUrl } from "@/lib/characterImage";
@@ -34,6 +34,7 @@ import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
 import CompareModal from "./storyboard-r2v/shot-panel/CompareModal";
 import TaskQueueButton from "./storyboard-r2v/shot-panel/TaskQueueButton";
 import TaskQueuePanel, { canContinueProviderTask } from "./storyboard-r2v/shot-panel/TaskQueuePanel";
+import XiangongyunBatchBar from "./storyboard-r2v/XiangongyunBatchBar";
 import { GenerationBanner, type BannerState } from "./storyboard-r2v/GenerationBanner";
 import { FrameReadbackError, clearFrameEditFailures, frameEditFailure, frameEditsPending, frameRefiningKey, trackFrameEdit, useFrameCommand } from '@/lib/useFrameCommand';
 import { captureFrameEditRevision, enqueueFrameEdit, releaseFrameEditRevision, sendFrameRevisionEdit, type FrameEditRevision } from '@/lib/frameEditQueue';
@@ -166,6 +167,8 @@ function StoryboardR2VSession() {
     const audioOperation = dialogueAudioOperationKey(projectId ?? "");
     const audioBusy = useProjectStore(state => !!state.runningOps[audioOperation]);
     const command = useFrameCommand(projectId);
+    const [computeBudgetDraft, setComputeBudgetDraft] = useState("");
+    const [computeBudgetSaving, setComputeBudgetSaving] = useState(false);
     const requiresReadback = command.error === 'savedReadFailed' || command.error === 'submitUnconfirmed';
     const { isBusy: isStructureBusy, setError: setCommandError } = command;
     const editSavesRef = useRef(new Set<Promise<unknown>>());
@@ -187,6 +190,11 @@ function StoryboardR2VSession() {
         readSessionVersion.current += 1;
         return () => { readSessionVersion.current += 1; };
     }, [currentProject?.id, currentProject?.readEnvironment]);
+
+    useEffect(() => {
+        const budget = currentProject?.compute_budget_cny;
+        setComputeBudgetDraft(budget == null ? "" : String(budget));
+    }, [currentProject?.id, currentProject?.compute_budget_cny]);
 
     const currentProjectReadGuard = useCallback((expectedProjectId: string, expectedEnvironment = getRuntimeEnvironment()) => {
         const version = readSessionVersion.current;
@@ -370,6 +378,7 @@ function StoryboardR2VSession() {
     // intentionally don't localStorage this — it's transient "I want
     // to peek at queue" UI affordance, not a saved layout preference.
     const [queueOpen, setQueueOpen] = useState(false);
+    const [selectedShotIds, setSelectedShotIds] = useState<string[]>([]);
 
     // Compare-mode selection: a Set of task ids the user shift-clicked
     // in any shot's candidate panel. Multi-shot compare is a future
@@ -686,6 +695,37 @@ function StoryboardR2VSession() {
         lastStructureRevisionRef.current = snapshot.revision;
     }, []);
 
+    const saveComputeBudget = useCallback(async () => {
+        if (!currentProject?.id || computeBudgetSaving) return;
+        const raw = computeBudgetDraft.trim();
+        const budget = raw === "" ? null : Number(raw);
+        if (budget !== null && (!Number.isFinite(budget) || budget < 0)) {
+            toast.error(t("computeBudgetInvalid"));
+            return;
+        }
+        const projectId = currentProject.id;
+        const environment = requireActiveRuntimeEnvironment();
+        const isCurrent = currentProjectReadGuard(projectId, environment);
+        if (!isCurrent()) return;
+        setComputeBudgetSaving(true);
+        try {
+            const saved = await api.updateComputeBudget(projectId, budget, currentProject.revision);
+            if (!isCurrent() || saved?.id !== projectId) throw new ProjectReadbackError("Compute budget save acknowledgement is invalid");
+            await readProjectOnce(projectId, undefined, { isCurrent: snapshot =>
+                isCurrent() && snapshot.compute_budget_cny === budget
+                    && snapshot.revision === saved.revision });
+            toast.success(t("computeBudgetSaved"));
+        } catch (error) {
+            if (isCurrent()) {
+                setComputeBudgetDraft(currentProject.compute_budget_cny == null ? "" : String(currentProject.compute_budget_cny));
+                setCommandError(error instanceof ProjectReadbackError ? "savedReadFailed" : "failedEdits");
+                toast.error(t("computeBudgetSaveFailed"));
+            }
+        } finally {
+            if (isCurrentRuntimeEnvironment(environment.key, environment.generation)) setComputeBudgetSaving(false);
+        }
+    }, [computeBudgetDraft, computeBudgetSaving, currentProject, currentProjectReadGuard, setCommandError, t]);
+
     const handleSmartGenerate = useCallback(async () => {
         if (!currentProject?.id || isStructureBusy()) return;
         const projectId = currentProject.id;
@@ -984,6 +1024,9 @@ function StoryboardR2VSession() {
                 };
             }
             if (field === "transitionHint") return { ...s, transitionHint: typeof value === "string" ? value : null };
+            if (field === "shot_type") return { ...s, shot_type: typeof value === "string" ? value as ShotNode["shot_type"] : undefined };
+            if (field === "urgency") return { ...s, urgency: typeof value === "string" ? value as ShotNode["urgency"] : undefined };
+            if (field === "stage") return { ...s, stage: typeof value === "string" ? value as ShotNode["stage"] : undefined };
             return s;
         }));
         // Debounce 3s persist to backend
@@ -998,6 +1041,9 @@ function StoryboardR2VSession() {
         if (field === "cameraAngle") backendField.camera_angle = typeof value === "string" ? value : undefined;
         if (field === "cameraMovement") backendField.camera_movement_description = typeof value === "string" ? value : undefined;
         if (field === "transitionHint") backendField.transition_hint = typeof value === "string" ? value : undefined;
+        if (field === "shot_type") backendField.shot_type = typeof value === "string" ? value as NonNullable<typeof backendField.shot_type> : undefined;
+        if (field === "urgency") backendField.urgency = typeof value === "string" ? value as NonNullable<typeof backendField.urgency> : undefined;
+        if (field === "stage") backendField.stage = typeof value === "string" ? value as NonNullable<typeof backendField.stage> : undefined;
         // This endpoint currently ignores omitted/null structured fields. Keep
         // the local clear visible as unsaved instead of accepting a no-op ACK
         // and then allowing a structural snapshot to erase the draft.
@@ -1566,10 +1612,43 @@ function StoryboardR2VSession() {
 
         const providerOwner = providerOwnerFor(projectId, frameId, actionEnvironment);
 
+        const attachWan3RouteAdmission = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+            const runtimeModel = typeof input.model === "string" ? input.model : undefined;
+            if (shot.stage !== "final" || !isOrderedStudioProviderVideoModel(runtimeModel)) return input;
+            const frame = currentProject.frames?.find(candidate => candidate.id === frameId) as any;
+            if (!frame) throw new Error("Storyboard frame is no longer available");
+            const shotType = shot.shot_type ?? "consistency_long";
+            const routeRequest: ComputeRoutePreviewRequest = {
+                stage: "final",
+                shot_type: shotType,
+                urgency: shot.urgency ?? "low",
+                duration_sec: Number(input.duration),
+                has_dialogue: Boolean(shot.dialogueStructured?.line || frame.dialogue),
+                has_audio: Boolean(frame.audio_url),
+                closeup_or_hero: shotType === "emotion_closeup" || shotType === "hero_cover",
+                prefer_libtv_promo: false,
+            };
+            if (!Number.isFinite(routeRequest.duration_sec) || routeRequest.duration_sec <= 0) {
+                throw new Error("Invalid route admission duration");
+            }
+            const preview = await api.previewComputeRoute(projectId, frameId, routeRequest);
+            const budgetCny = Math.round(preview.est_cost_cny * effectiveCount * 100) / 100;
+            const admission: ComputeRouteAdmissionRequest = {
+                routing: routeRequest,
+                batch_size: effectiveCount,
+                budget_cny: budgetCny,
+                requested_provider: preview.provider,
+                requested_model: preview.model,
+                requested_resolution: preview.resolution ?? undefined,
+            };
+            await api.admitComputeRoute(projectId, frameId, admission);
+            return { ...input, compute_route: admission };
+        };
+
         const submitProviderInput = async (buildInput: () => Record<string, unknown>) => {
             store.setRunningOp(operation, true);
             try {
-                const input = buildInput();
+                const input = await attachWan3RouteAdmission(buildInput());
                 await withProviderVideoRequestLock(providerOwner, async () => {
                     if (!isCurrent()) return;
                     const lockedPending = readProviderVideoRequest({ owner: providerOwner });
@@ -1916,6 +1995,36 @@ function StoryboardR2VSession() {
     const currentModelName = isR2VWorkflow
         ? (VIDEO_R2V_MODELS.find(m => m.id === videoConfig.r2vModel)?.name ?? videoConfig.r2vModel)
         : (VIDEO_I2V_MODELS.find(m => m.id === videoConfig.model)?.name ?? (isProviderVideoModel(videoConfig.model) ? videoConfig.model : videoConfig.model));
+
+    const activeVideoModelId = isR2VWorkflow ? videoConfig.r2vModel : videoConfig.model;
+    const isXiangongyunModel = Boolean(
+        activeVideoModelId?.includes("xiangongyun") ||
+        activeVideoModelId?.includes("h3") ||
+        currentModelName?.toLowerCase().includes("仙宫云")
+    );
+
+    const handleToggleSelectShot = useCallback((shotId: string) => {
+        setSelectedShotIds((prev) => {
+            if (prev.includes(shotId)) {
+                return prev.filter((id) => id !== shotId);
+            }
+            if (prev.length >= 10) {
+                toast.warning("仙宫云单批次最多支持选择 10 个镜头");
+                return prev;
+            }
+            return [...prev, shotId];
+        });
+    }, []);
+
+    const handleSelectAllShots = useCallback((maxLimit = 10) => {
+        const candidateShots = shots.filter(s => s.videoStatus !== "completed");
+        const targets = candidateShots.length > 0 ? candidateShots : shots;
+        setSelectedShotIds(targets.slice(0, maxLimit).map((s) => s.id));
+    }, [shots]);
+
+    const handleClearSelection = useCallback(() => {
+        setSelectedShotIds([]);
+    }, []);
 
     // ---- Project-level task derivations (drive Queue + Candidates) ----
     // We derive these via useMemo so per-render allocation is cheap and
@@ -2468,6 +2577,32 @@ function StoryboardR2VSession() {
                         {t("addShot")}
                     </motion.button>
                 </div>
+                <div className="ml-auto flex items-center gap-2 rounded-full border border-glass-border bg-glass px-2 py-1">
+                    <label htmlFor="storyboard-compute-budget" className="font-mono text-[11px] text-text-secondary">
+                        {t("computeBudgetLabel")}
+                    </label>
+                    <input
+                        id="storyboard-compute-budget"
+                        aria-label={t("computeBudgetLabel")}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={computeBudgetDraft}
+                        onChange={event => setComputeBudgetDraft(event.target.value)}
+                        placeholder={t("computeBudgetUnset")}
+                        className="w-24 bg-transparent px-1 py-0.5 text-right font-mono text-xs text-foreground outline-none"
+                    />
+                    <span className="font-mono text-[11px] text-text-muted">¥</span>
+                    <button
+                        type="button"
+                        onClick={() => void saveComputeBudget()}
+                        disabled={computeBudgetSaving}
+                        className="rounded-full bg-primary px-2.5 py-1 font-mono text-[11px] font-semibold text-on-accent disabled:opacity-50"
+                    >
+                        {computeBudgetSaving ? t("computeBudgetSaving") : t("computeBudgetSave")}
+                    </button>
+                </div>
                 {shots.length > 1 ? (
                     <div className="ml-auto flex items-center gap-2">
                         <button
@@ -2536,6 +2671,25 @@ function StoryboardR2VSession() {
                         </div>
                     </div>
                 )}
+                {isXiangongyunModel && currentProject && (
+                    <XiangongyunBatchBar
+                        projectId={currentProject.id}
+                        selectedShotIds={selectedShotIds}
+                        onSelectAllShots={handleSelectAllShots}
+                        onClearSelection={handleClearSelection}
+                        totalShotsCount={shots.length}
+                        shots={shots}
+                        currentModel={activeVideoModelId}
+                        duration={videoConfig.duration}
+                        resolution={videoConfig.resolution}
+                        resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
+                        onRefreshProject={() => {
+                            if (currentProject?.id) {
+                                void readProjectOnce(currentProject.id);
+                            }
+                        }}
+                    />
+                )}
                 {shots.map((shot, index) => {
                     const shotTasks = tasksForShot(shot);
                     const shotInFlight = shotTasks.filter(
@@ -2560,6 +2714,9 @@ function StoryboardR2VSession() {
                             characters={characters}
                             scenes={scenes}
                             props={props}
+                            showBatchCheckbox={isXiangongyunModel}
+                            isSelectedForBatch={selectedShotIds.includes(shot.id)}
+                            onToggleSelectForBatch={() => handleToggleSelectShot(shot.id)}
                             onUpdatePrompt={(prompt) => updatePrompt(index, prompt)}
                             onUpdateField={(field, value) => handleUpdateField(index, field, value)}
                             durationEditorConfig={durationEditorCfg}
@@ -2603,6 +2760,21 @@ function StoryboardR2VSession() {
                             inFlightCount={shotInFlight}
                             onRefineFrame={() => handleRefineFrame(shot.id)}
                             onUnpinVideo={() => changeActiveVideo(shot.id, null)}
+                            onPreviewComputeRoute={projectId ? async () => {
+                                const frame = currentProject?.frames?.find((candidate: any) => candidate.id === shot.id);
+                                const shotType = shot.shot_type ?? "consistency_long";
+                                return api.previewComputeRoute(projectId, shot.id, {
+                                    stage: shot.stage ?? "draft",
+                                    shot_type: shotType,
+                                    urgency: shot.urgency ?? "low",
+                                    duration_sec: paramsState.duration,
+                                    has_dialogue: Boolean(shot.dialogueStructured?.line || frame?.dialogue),
+                                    has_audio: Boolean(frame?.audio_url),
+                                    closeup_or_hero: shotType === "emotion_closeup" || shotType === "hero_cover",
+                                    // Promo is opt-in; preview follows the safe direct route by default.
+                                    prefer_libtv_promo: false,
+                                });
+                            } : undefined}
                             onUpdateDialogue={async (text: string) => {
                                 try { await updateInlineDialogue(shot.id, text); }
                                 catch (e) { debugLog.error("Studio", "update dialogue failed", e); }

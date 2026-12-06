@@ -32,6 +32,7 @@ import PreviewImage from "@/components/shared/preview/PreviewImage";
 import PreviewVideo from "@/components/shared/preview/PreviewVideo";
 import { useProjectStore, type Character } from "@/store/projectStore";
 import { selectedVariantUrl } from "@/lib/characterImage";
+import type { ComputeRoutePreview } from "@/lib/api";
 
 type AssetChipReference = {
     id: string;
@@ -66,6 +67,8 @@ export interface ShotNode {
     videoUrl?: string;
     videoTaskId?: string;
     videoStatus?: "pending" | "processing" | "completed" | "failed" | "needs_confirmation";
+    videoError?: string;
+    t2iError?: string;
     /** Issue 16 — final take selection (Z plan). Set in Assembly stage; read
      *  by Storyboard's ShotCard top preview as the canonical "this is the
      *  shipped output". Falls back to latest starred / latest completed /
@@ -101,6 +104,10 @@ export interface ShotNode {
     shotSize?: string | null;
     cameraAngle?: string | null;
     transitionHint?: string | null;
+    /** Compute routing contract tags persisted on the Studio frame. */
+    shot_type?: "consistency_long" | "action_hard" | "emotion_closeup" | "dialogue_av" | "hero_cover" | "filler";
+    urgency?: "high" | "low";
+    stage?: "draft" | "final" | "post";
 
     /** When true, the user has manually pinned an active take. Hero
      *  shows a "Pinned" chip; autoSelectLatestVideo skips this frame on
@@ -166,6 +173,11 @@ interface ShotCardProps {
      *  active take (shot.isVideoPinned=true), the hero shows a "📌 Pinned"
      *  chip; clicking it fires onUnpinVideo to resume auto latest-wins. */
     onUnpinVideo?: () => void;
+    /** Read-only compute route and cost preview; never submits generation. */
+    onPreviewComputeRoute?: () => Promise<ComputeRoutePreview>;
+    showBatchCheckbox?: boolean;
+    isSelectedForBatch?: boolean;
+    onToggleSelectForBatch?: () => void;
 }
 
 export default function ShotCard({
@@ -200,6 +212,10 @@ export default function ShotCard({
     inFlightCount = 0,
     onRefineFrame,
     onUnpinVideo,
+    onPreviewComputeRoute,
+    showBatchCheckbox,
+    isSelectedForBatch,
+    onToggleSelectForBatch,
 }: ShotCardProps) {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const cardRef = useRef<HTMLDivElement>(null);
@@ -209,6 +225,9 @@ export default function ShotCard({
     // discards the modal's draft without touching parent state.
     const [expandOpen, setExpandOpen] = useState(false);
     const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
+    const [computeRoute, setComputeRoute] = useState<ComputeRoutePreview | null>(null);
+    const [computeRouteLoading, setComputeRouteLoading] = useState(false);
+    const [computeRouteError, setComputeRouteError] = useState(false);
     // currentProjectId — needed by PolishPanel to look up the
     // project's PromptConfig override server-side.
     const currentProjectId = useProjectStore((state) => state.currentProject?.id);
@@ -245,6 +264,19 @@ export default function ShotCard({
     //     image, dedup'd by id. No references → empty → text-only.
     const generationBlocked = !!generationBlockedMessage;
     const generationActionable = canGenerate && inFlightCount === 0 && !generationBlocked;
+
+    const previewComputeRoute = async () => {
+        if (!onPreviewComputeRoute || computeRouteLoading) return;
+        setComputeRouteLoading(true);
+        setComputeRouteError(false);
+        try {
+            setComputeRoute(await onPreviewComputeRoute());
+        } catch {
+            setComputeRouteError(true);
+        } finally {
+            setComputeRouteLoading(false);
+        }
+    };
 
     const polishImageUrls = useCallback((): string[] => {
         if (shot.tabMode === "direct_r2v") {
@@ -367,8 +399,13 @@ export default function ShotCard({
             }
             if (shot.videoStatus === "failed") {
                 return (
-                    <div className="w-full aspect-video flex flex-col items-center justify-center gap-2">
+                    <div className="w-full aspect-video flex flex-col items-center justify-center gap-2 px-4 text-center">
                         <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
+                        {shot.videoError ? (
+                            <span className="text-[0.625rem] text-status-failed-fg/80 line-clamp-3 max-w-full" title={shot.videoError}>
+                                {shot.videoError}
+                            </span>
+                        ) : null}
                         <button
                             onClick={onGenerateVideo}
                             className="text-[0.6875rem] text-primary hover:text-primary/80 transition-colors font-medium"
@@ -462,8 +499,13 @@ export default function ShotCard({
         }
         if (shot.videoStatus === "failed") {
             return (
-                <div className="w-full aspect-video flex flex-col items-center justify-center gap-2">
+                <div className="w-full aspect-video flex flex-col items-center justify-center gap-2 px-4 text-center">
                     <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
+                    {shot.videoError ? (
+                        <span className="text-[0.625rem] text-status-failed-fg/80 line-clamp-3 max-w-full" title={shot.videoError}>
+                            {shot.videoError}
+                        </span>
+                    ) : null}
                     <button
                         onClick={onGenerateVideo}
                         className="text-[0.6875rem] text-primary hover:text-primary/80 transition-colors font-medium"
@@ -613,10 +655,20 @@ export default function ShotCard({
             />
 
             {/* Floating card body — mock-aligned glass surface */}
-            <div className="relative overflow-hidden rounded-[20px] border border-glass-border bg-surface shadow-[0_8px_30px_-10px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.05)] transition-all duration-base ease-out-quart group-hover:-translate-y-1 group-hover:shadow-[0_16px_50px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.07)] z-10">
+            <div className={`relative overflow-hidden rounded-[20px] border ${isSelectedForBatch ? "border-emerald-500 shadow-[0_0_24px_rgba(16,185,129,0.22)]" : "border-glass-border"} bg-surface shadow-[0_8px_30px_-10px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.05)] transition-all duration-base ease-out-quart group-hover:-translate-y-1 group-hover:shadow-[0_16px_50px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.07)] z-10`}>
                 {/* Card top — shot no/cap + status badge + tab switcher */}
                 <div className="flex items-center justify-between gap-4 px-5 pt-4 pb-3">
                     <div className="flex items-center gap-3 min-w-0">
+                        {showBatchCheckbox && (
+                            <label className="flex items-center cursor-pointer p-1 -m-1" title="勾选加入仙宫云批量生成">
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(isSelectedForBatch)}
+                                    onChange={() => onToggleSelectForBatch?.()}
+                                    className="w-4 h-4 rounded border-slate-600 text-emerald-500 focus:ring-emerald-400/50 bg-slate-800 cursor-pointer"
+                                />
+                            </label>
+                        )}
                         <div className="font-display text-[1.875rem] font-semibold leading-none text-text-secondary tracking-tight">
                             {String(index + 1).padStart(2, "0")}
                         </div>
@@ -827,6 +879,28 @@ export default function ShotCard({
                                 }
                                 onChange={(v) => onUpdateField("duration", v)}
                             />
+                            <FieldTagChip
+                                field="stage"
+                                value={shot.stage ?? "draft"}
+                                editorConfig={{ type: "preset", presets: ["draft", "final", "post"], allowCustom: false }}
+                                onChange={(v) => onUpdateField("stage", v)}
+                            />
+                            <FieldTagChip
+                                field="shot_type"
+                                value={shot.shot_type ?? "consistency_long"}
+                                editorConfig={{
+                                    type: "preset",
+                                    presets: ["consistency_long", "action_hard", "emotion_closeup", "dialogue_av", "hero_cover", "filler"],
+                                    allowCustom: false,
+                                }}
+                                onChange={(v) => onUpdateField("shot_type", v)}
+                            />
+                            <FieldTagChip
+                                field="urgency"
+                                value={shot.urgency ?? "low"}
+                                editorConfig={{ type: "preset", presets: ["low", "high"], allowCustom: false }}
+                                onChange={(v) => onUpdateField("urgency", v)}
+                            />
                             {/* Shot size: visible when has value */}
                             {shot.shotSize !== undefined && shot.shotSize !== null && (
                                 <FieldTagChip
@@ -1015,6 +1089,18 @@ export default function ShotCard({
                                         {genSummary}
                                     </span>
                                 )}
+                                {onPreviewComputeRoute && (
+                                    <button
+                                        type="button"
+                                        onClick={previewComputeRoute}
+                                        disabled={computeRouteLoading}
+                                        className="inline-flex items-center gap-1 rounded-full border border-glass-border bg-surface-inset px-2.5 py-1.5 font-mono text-[0.625rem] text-text-secondary transition-colors hover:border-primary/45 hover:text-foreground disabled:cursor-wait disabled:opacity-60"
+                                        title={t("computeRoutePreviewHint")}
+                                    >
+                                        {computeRouteLoading ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                                        {t("computeRoutePreview")}
+                                    </button>
+                                )}
                                 <span className="font-mono text-[0.59375rem] uppercase tracking-[0.1em] text-text-muted hidden sm:inline">
                                     {t("countLabel")}
                                 </span>
@@ -1071,6 +1157,20 @@ export default function ShotCard({
                                     )}
                                 </motion.button>
                             </div>
+                            {onPreviewComputeRoute && (computeRoute || computeRouteError) ? (
+                                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-glass-border bg-surface-inset/70 px-3 py-2 font-mono text-[0.625rem] text-text-secondary">
+                                    {computeRouteError ? (
+                                        <span className="text-status-failed-fg">{t("computeRoutePreviewFailed")}</span>
+                                    ) : computeRoute ? (
+                                        <>
+                                            <span className="text-foreground">{computeRoute.provider} · {computeRoute.model}</span>
+                                            {computeRoute.resolution ? <span>{computeRoute.resolution}</span> : null}
+                                            <span className="text-primary">¥{computeRoute.est_cost_cny.toFixed(2)} est.</span>
+                                            <span className="text-text-muted">{t("computeRoutePreviewReadOnly")}</span>
+                                        </>
+                                    ) : null}
+                                </div>
+                            ) : null}
                         </div>
 
                         {/* Disclosure bar — controls attached panel visibility */}

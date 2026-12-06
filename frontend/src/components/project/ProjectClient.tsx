@@ -37,13 +37,13 @@ const CreativeCanvas = dynamic(() => import("@/components/canvas/CreativeCanvas"
 //   - Export → Assembly Export phase tab (PR-3k)
 // Both legacy and unified projects now share the 6-step shape.
 const LEGACY_STEPS = [
-    { id: "script", label: "1. Script", icon: BookOpen },
-    { id: "art_direction", label: "2. Art Direction", icon: Palette },
-    { id: "assets", label: "3. Assets", icon: Users },
-    { id: "storyboard", label: "4. Storyboard", icon: Layout },
-    { id: "motion", label: "5. Motion", icon: Video },
-    { id: "assembly", label: "6. Assembly", icon: Film },
-];
+    { id: "script", labelKey: "stepScript", defaultLabel: "Script", icon: BookOpen },
+    { id: "art_direction", labelKey: "stepArtDirection", defaultLabel: "Art Direction", icon: Palette },
+    { id: "assets", labelKey: "stepAssets", defaultLabel: "Assets", icon: Users },
+    { id: "storyboard", labelKey: "stepStoryboard", defaultLabel: "Storyboard", icon: Layout },
+    { id: "motion", labelKey: "stepMotion", defaultLabel: "Motion", icon: Video },
+    { id: "assembly", labelKey: "stepAssembly", defaultLabel: "Assembly", icon: Film },
+] as const;
 
 // PR-3f (r2v-workflow-v3) — Unified workflow: 5 steps including Cast.
 // Per-shot tabMode toggle (t2i_i2v vs direct_r2v) inside Storyboard
@@ -52,12 +52,12 @@ const LEGACY_STEPS = [
 // Legacy `assets` step is dropped — Cast supersedes ConsistencyVault
 // for unified projects (ConsistencyVault stays only for legacy workflow).
 const UNIFIED_STEPS = [
-    { id: "script", label: "1. Script", icon: BookOpen },
-    { id: "art_direction", label: "2. Art Direction", icon: Palette },
-    { id: "cast", label: "3. Cast", icon: Users },
-    { id: "storyboard_r2v", label: "4. Storyboard", icon: Clapperboard },
-    { id: "assembly", label: "5. Assembly", icon: Film },
-];
+    { id: "script", labelKey: "stepScript", defaultLabel: "Script", icon: BookOpen },
+    { id: "art_direction", labelKey: "stepArtDirection", defaultLabel: "Art Direction", icon: Palette },
+    { id: "cast", labelKey: "stepCast", defaultLabel: "Cast", icon: Users },
+    { id: "storyboard_r2v", labelKey: "stepStoryboard", defaultLabel: "Storyboard", icon: Clapperboard },
+    { id: "assembly", labelKey: "stepAssembly", defaultLabel: "Assembly", icon: Film },
+] as const;
 
 export default function ProjectClient({ id, breadcrumbSegments, initialStep = "script" }: {
     id: string; breadcrumbSegments?: BreadcrumbSegment[]; initialStep?: string;
@@ -102,21 +102,29 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
         // Anything else (i2v_legacy, missing) → legacy 9-step path. Old
         // projects without workflow_mode default to legacy for backward
         // compat (spec §3.2).
-        let base;
+        let stepDefs: ReadonlyArray<{ id: string; labelKey: string; defaultLabel: string; icon: any }>;
         if (currentProject?.workflow_mode !== "r2v") {
-            base = LEGACY_STEPS;
+            stepDefs = LEGACY_STEPS;
         } else if (seriesContentMode === "freeform") {
-            // Phase 6 — freeform mode: skip Script step, episodes start at
-            // Style. Re-number labels accordingly.
-            base = UNIFIED_STEPS
-                .filter(s => s.id !== "script")
-                .map((s, i) => ({ ...s, label: s.label.replace(/^\d+\./, `${i + 1}.`) }));
+            // Phase 6 — freeform mode: skip Script step, episodes start at Style
+            stepDefs = UNIFIED_STEPS.filter(s => s.id !== "script");
         } else {
-            // Scripted unified flow: Cast is always present (per-episode view
-            // of frame-referenced assets). Series-level shared assets are
-            // managed in SeriesDetailPage.
-            base = UNIFIED_STEPS;
+            stepDefs = UNIFIED_STEPS;
         }
+
+        const base = stepDefs.map((s, i) => {
+            let localizedName = s.defaultLabel;
+            try {
+                localizedName = tp(s.labelKey as any) || s.defaultLabel;
+            } catch {
+                localizedName = s.defaultLabel;
+            }
+            return {
+                id: s.id,
+                icon: s.icon,
+                label: `${i + 1}. ${localizedName}`,
+            };
+        });
 
         // Per-step stage status (conservative signals from project state —
         // NOT wizard done-checks; see storyboard-r2v-unified mock). Script
@@ -202,7 +210,7 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
         );
     }
 
-    const segments = breadcrumbSegments || [{ label: "LumenX", hash: "#/" }, { label: currentProject.title }];
+    const segments = breadcrumbSegments || [{ label: "影伴", hash: "#/workspace" }, { label: currentProject.title }];
 
     const settingsActions = (
         <>
@@ -318,12 +326,19 @@ function EntityExtractionConfirm() {
     const confirmExtraction = useProjectStore((s) => s.confirmExtraction);
     const discardExtraction = useProjectStore((s) => s.discardExtraction);
     const [failure, setFailure] = useState<{ sessionId: string; kind: PersistenceFailure } | null>(null);
+    const [isConfirming, setIsConfirming] = useState(false);
 
     const handleConfirm = async () => {
+        if (isConfirming) return;
+        setIsConfirming(true);
         try {
             const acknowledged = await confirmExtraction();
             const environment = getRuntimeEnvironment();
-            if (!acknowledged || !owner || environment?.key !== owner.environment || environment.generation !== owner.generation) return;
+            if (!owner) {
+                discardExtraction();
+                return;
+            }
+            if (!acknowledged || environment?.key !== owner.environment || environment.generation !== owner.generation) return;
             const refreshed = useProjectStore.getState().currentProject;
             if (refreshed?.id !== owner.projectId) return;
             useScriptDraftStore.getState().acknowledgeExtraction(
@@ -342,10 +357,13 @@ function EntityExtractionConfirm() {
             if (kind === 'conflict') useScriptDraftStore.getState().markConflict(scriptDraftKey(owner.projectId));
             const { toast } = await import("@/store/toastStore");
             toast.error(ts("analysisFailedShort"));
+        } finally {
+            setIsConfirming(false);
         }
     };
 
     const handleDiscard = () => {
+        if (isConfirming) return;
         discardExtraction();
         import("@/store/toastStore").then(({ toast }) => toast.info(ts("extractionDiscarded")));
     };
@@ -361,6 +379,7 @@ function EntityExtractionConfirm() {
             }}
             onConfirm={handleConfirm}
             onDiscard={handleDiscard}
+            isConfirming={isConfirming}
             error={failure && failure.sessionId === owner?.sessionId ? tPersistence(failure.kind) : undefined}
             discardLabel={failure?.sessionId === owner?.sessionId && failure?.kind === 'conflict' ? ts('extractionReviewDraft') : undefined}
         />

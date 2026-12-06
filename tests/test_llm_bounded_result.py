@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.apps.comic_gen.llm_adapter import LLMAdapter
+from src.core.compute_billing import bind_compute_billing, reset_compute_billing
 
 
 class FakeCompletionClient:
@@ -51,6 +52,27 @@ def install_openai(monkeypatch, client):
 
 def configured_adapter():
     return LLMAdapter(env={"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "owned-key"})
+
+
+def test_chat_result_reserves_and_settles_platform_credits(monkeypatch):
+    client = FakeCompletionClient(responses=[response(content="ok", model="provider-model", usage={"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7})])
+    install_openai(monkeypatch, client)
+    events = []
+    token = bind_compute_billing({
+        "mode": "platform_credits",
+        "reserve": lambda *args: events.append(("reserve", args)) or {"reservation_id": "res-1"},
+        "settle": lambda *args: events.append(("settle", args)) or {"status": "settled"},
+        "release": lambda *args: events.append(("release", args)),
+    })
+    try:
+        result = configured_adapter().chat_result([{"role": "user", "content": "hello"}], model="requested-model", max_completion_tokens=12, timeout=5)
+    finally:
+        reset_compute_billing(token)
+    assert result.total_tokens == 7
+    assert events[0][0] == "reserve"
+    assert events[1][0] == "settle"
+    assert events[1][1][0] == "res-1"
+    assert events[1][1][-2:] == (3, 4)
 
 
 @pytest.mark.parametrize(
@@ -283,3 +305,23 @@ def test_legacy_chat_fallback_and_string_return_stay_unchanged(monkeypatch):
 
     assert adapter.chat([{"role": "user", "content": "hello"}]) == "legacy-ok"
     assert [request["model"] for request in client.requests] == ["qwen3.7-plus", "qwen3.6-plus"]
+    assert client.requests[0]["extra_body"] == {"enable_thinking": False}
+
+
+def test_chat_passes_enable_thinking_to_dashscope(monkeypatch):
+    client = FakeCompletionClient(responses=[response(content="ok")])
+    install_openai(monkeypatch, client)
+    adapter = LLMAdapter(env={"DASHSCOPE_API_KEY": "dashscope-key"})
+
+    adapter.chat([{"role": "user", "content": "hello"}], enable_thinking=True)
+    assert client.requests[0]["extra_body"] == {"enable_thinking": True}
+
+
+def test_chat_does_not_pass_extra_body_to_openai(monkeypatch):
+    client = FakeCompletionClient(responses=[response(content="ok")])
+    install_openai(monkeypatch, client)
+    adapter = LLMAdapter(env={"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "openai-key"})
+
+    adapter.chat([{"role": "user", "content": "hello"}])
+    assert "extra_body" not in client.requests[0]
+

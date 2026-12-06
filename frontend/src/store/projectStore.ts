@@ -156,6 +156,9 @@ export interface Prop {
 export interface StoryboardFrame {
     id: string;
     scene_id: string;
+    shot_type?: "consistency_long" | "action_hard" | "emotion_closeup" | "dialogue_av" | "hero_cover" | "filler";
+    urgency?: "high" | "low";
+    stage?: "draft" | "final" | "post";
     image_url?: string;
     image_asset?: ImageAsset;
     rendered_image_url?: string;
@@ -280,6 +283,8 @@ export interface Series {
     /** PR-3e — Visual control preference. 'r2v' = 节奏优先 (new shots default
      *  direct_r2v); 'i2v' = 画面优先 (new shots default t2i_i2v). */
     default_generation_mode?: "r2v" | "i2v";
+    /** Production mode: 'linear' (普通线性短剧) or 'interactive' (互动短剧/影游) */
+    production_mode?: "linear" | "interactive";
     episode_ids: string[];
     created_at: number;
     updated_at: number;
@@ -302,6 +307,8 @@ export interface Project {
     style_preset?: string;
     art_direction?: ArtDirection;
     model_settings?: ModelSettings;
+    /** Optional server-enforced route-admission ceiling in CNY. */
+    compute_budget_cny?: number | null;
     prompt_config?: PromptConfig;
     workflow_mode?: "i2v_legacy" | "r2v";
     /** PR-3e — Inherited from series; used by StoryboardR2V addShot to
@@ -1099,4 +1106,23 @@ export function resetProjectStoreHydrationForTests(): void {
         projectStoreHydrated = false;
         projectEnvironmentActivationRequest = 0;
     }
+}
+
+export function resetProjectStoreForUserSwitch(): void {
+    projectSelectionRequest += 1;
+    seriesListRequest += 1;
+    useProjectStore.setState({
+        projects: [],
+        currentProject: null,
+        readWatermarks: {},
+        generatingTasks: [],
+        runningOps: {},
+        currentSeries: null,
+        seriesList: [],
+        pendingExtraction: null,
+        pendingExtractionScript: null,
+        pendingExtractionOwner: null,
+        isAnalyzing: false,
+        isLoading: false,
+    });
 }

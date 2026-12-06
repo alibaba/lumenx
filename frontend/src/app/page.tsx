@@ -4,9 +4,10 @@ import { useState, useEffect, useRef, useId } from "react";
 import { motion } from "framer-motion";
 import {
   Plus, RefreshCw, Library, FileUp, X, ChevronDown, FileText,
-  Zap, Film, Sparkles, Search, Clock, MoreVertical,
+  Zap, Film, Sparkles, Search, Clock, MoreVertical, Gamepad2,
 } from "lucide-react";
-import { useProjectStore, Project } from "@/store/projectStore";
+import { useProjectStore, Project, resetProjectStoreForUserSwitch } from "@/store/projectStore";
+import { resetAtelierStoreForUserSwitch } from "@/store/atelierStore";
 import { toast } from "@/store/toastStore";
 import { useOnline } from "@/lib/useOnline";
 import { rovingKeyDown } from "@/lib/a11y";
@@ -17,7 +18,9 @@ import AppShell from "@/components/layout/AppShell";
 import type { GlobalTab } from "@/components/layout/GlobalSidebar";
 import dynamic from "next/dynamic";
 import { api } from "@/lib/api";
-import { requireActiveRuntimeEnvironment } from "@/lib/runtimeEnvironment";
+import { clearPlatformToken, getPlatformToken, platformApi } from "@/lib/platformApi";
+import { usePlatformStore } from "@/store/platformStore";
+import { getRuntimeEnvironment, requireActiveRuntimeEnvironment, subscribeRuntimeEnvironment, RuntimeEnvironmentError } from "@/lib/runtimeEnvironment";
 import { useTranslations } from "next-intl";
 import TauriMenuListener from "@/components/layout/TauriMenuListener";
 
@@ -30,6 +33,9 @@ const AssetLibraryPage = dynamic(() => import("@/components/library/AssetLibrary
 const PlaygroundPage = dynamic(() => import("@/components/modules/playground/PlaygroundPage"), { ssr: false });
 const ScriptEditorShell = dynamic(() => import("@/components/modules/ScriptEditor/ScriptEditorShell"), { ssr: false });
 const AtelierShell = dynamic(() => import("@/components/atelier/v3/AtelierShell"), { ssr: false });
+const PlatformPortal = dynamic(() => import("@/components/platform/PlatformPortal"), { ssr: false });
+const AdminConsole = dynamic(() => import("@/components/platform/AdminConsole"), { ssr: false });
+const AuthModal = dynamic(() => import("@/components/auth/AuthModal"), { ssr: false });
 
 type CreatedSeriesReceipt = { id: string; revision: number; title: string };
 
@@ -107,6 +113,8 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
   const [contentMode, setContentMode] = useState<"scripted" | "freeform">("scripted");
   // PR-3e — default per-shot generation mode (r2v=节奏优先 / i2v=画面优先)
   const [defaultGenerationMode, setDefaultGenerationMode] = useState<"r2v" | "i2v">("r2v");
+  // Content production mode: 'linear' (普通剧) vs 'interactive' (互动剧/影游)
+  const [productionMode, setProductionMode] = useState<"linear" | "interactive">("linear");
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [runtimeVersion, setRuntimeVersion] = useState(0);
@@ -132,6 +140,21 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
       sessionRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    try {
+      const stored = window.sessionStorage.getItem("active_commercial_task");
+      if (stored) {
+        const task = JSON.parse(stored);
+        if (task.demand_type === "interactive_game" || task.category?.includes("互动")) {
+          setProductionMode("interactive");
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     sessionRef.current += 1;
@@ -160,6 +183,7 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
   const resetForm = () => {
     setTitle("");
     setDescription("");
+    setProductionMode("linear");
     setWorkflowMode("r2v");
     setContentMode("scripted");
     setDefaultGenerationMode("r2v");
@@ -266,6 +290,7 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
         workflow_mode: workflowMode,
         content_mode: contentMode,
         default_generation_mode: defaultGenerationMode,
+        production_mode: productionMode,
       }));
       observeCreatedSeriesReceipt(receipt);
       setSeriesCreateReceipt(receipt);
@@ -284,7 +309,7 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm" onClick={handleClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4 sm:p-6 overflow-y-auto" onClick={handleClose}>
       <motion.div
         ref={dialogRef}
         role="dialog"
@@ -292,17 +317,17 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
         aria-labelledby={titleId}
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="bg-elevated border border-border rounded-2xl p-8 w-full max-w-4xl shadow-2xl"
+        className="bg-elevated border border-border rounded-2xl p-6 sm:p-8 w-full max-w-4xl shadow-2xl max-h-[90vh] flex flex-col my-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center justify-between mb-4 shrink-0">
           <h2 id={titleId} className="text-2xl font-display font-bold text-foreground">{t("newSeries")}</h2>
           <button onClick={handleClose} aria-label={tc("close")} className="p-2 rounded-lg hover:bg-hover-bg transition-colors">
             <X size={20} className="text-text-secondary" />
           </button>
         </div>
 
-        <div className="space-y-4">
+        <div className="space-y-4 flex-1 overflow-y-auto min-h-0 pr-1 -mr-1">
           <div>
             <label className="block text-sm font-medium text-foreground mb-2">{t("seriesTitle")} *</label>
             <input
@@ -312,6 +337,53 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
               placeholder={t("seriesTitlePlaceholder")}
               className="glass-input w-full"
             />
+          </div>
+
+          {/* Production Mode: Linear vs Interactive */}
+          <div>
+            <label className="block text-sm font-medium text-foreground mb-2">{tp("productionMode")}</label>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setProductionMode("linear")}
+                className={`relative p-4 rounded-xl border-2 text-left transition-all ${
+                  productionMode === "linear"
+                    ? "border-primary bg-primary/10"
+                    : "border-border bg-surface hover:border-text-muted"
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1.5">
+                  <Film size={16} className={productionMode === "linear" ? "text-primary" : "text-text-secondary"} />
+                  <span className="font-semibold text-sm text-foreground">{tp("productionLinear")}</span>
+                </div>
+                <p className="text-xs text-text-secondary leading-relaxed">{tp("productionLinearDesc")}</p>
+                {productionMode === "linear" && (
+                  <span className="absolute top-2 right-2 text-[0.625rem] font-medium text-primary bg-primary/20 px-1.5 py-0.5 rounded">
+                    {tc("recommended")}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProductionMode("interactive")}
+                className={`relative p-4 rounded-xl border-2 text-left transition-all ${
+                  productionMode === "interactive"
+                    ? "border-purple-500 bg-purple-500/10"
+                    : "border-border bg-surface hover:border-text-muted"
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1.5">
+                  <Gamepad2 size={16} className={productionMode === "interactive" ? "text-purple-400" : "text-text-secondary"} />
+                  <span className="font-semibold text-sm text-foreground">{tp("productionInteractive")}</span>
+                </div>
+                <p className="text-xs text-text-secondary leading-relaxed">{tp("productionInteractiveDesc")}</p>
+                {productionMode === "interactive" && (
+                  <span className="absolute top-2 right-2 text-[0.625rem] font-medium text-purple-400 bg-purple-500/20 px-1.5 py-0.5 rounded">
+                    分支模式
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Workflow Mode */}
@@ -450,25 +522,24 @@ function CreateSeriesDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
               className="glass-input w-full resize-none"
             />
           </div>
+          {createError && (
+            <div role="alert" className="mt-5 rounded-lg border border-status-failed-border bg-status-failed-bg px-4 py-3 text-sm text-status-failed-fg">
+              <p>{createError}</p>
+              {seriesCreateRuntime.receipt && (
+                <button
+                  type="button"
+                  onClick={retrySeriesReadback}
+                  disabled={isCreating}
+                  className="mt-3 glass-button text-xs disabled:opacity-50"
+                >
+                  {tc("sync")}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {createError && (
-          <div role="alert" className="mt-5 rounded-lg border border-status-failed-border bg-status-failed-bg px-4 py-3 text-sm text-status-failed-fg">
-            <p>{createError}</p>
-            {seriesCreateRuntime.receipt && (
-              <button
-                type="button"
-                onClick={retrySeriesReadback}
-                disabled={isCreating}
-                className="mt-3 glass-button text-xs disabled:opacity-50"
-              >
-                {tc("sync")}
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="flex gap-3 pt-6">
+        <div className="flex gap-3 pt-4 shrink-0 border-t border-border mt-4">
           <button
             onClick={handleClose}
             className="flex-1 glass-button"
@@ -622,7 +693,7 @@ function EpisodeBreadcrumbWrapper({ seriesId, episodeId }: { seriesId: string; e
   }, [seriesId, episodeId]);
 
   const segments = [
-    { label: "LumenX", hash: "#/" },
+    { label: "影伴", hash: "#/" },
     { label: seriesTitle || t("series"), hash: `#/series/${seriesId}` },
     { label: episodeNumber != null ? t("episodeNum", { number: episodeNumber }) : t("episodeLabel") },
   ];
@@ -641,8 +712,9 @@ export default function Home() {
   const [isPackageImportOpen, setIsPackageImportOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [showCreateDropdown, setShowCreateDropdown] = useState(false);
-  const [currentView, setCurrentView] = useState<'home' | 'project' | 'series' | 'series-episode' | 'library' | 'settings' | 'playground' | 'atelier' | 'studio/editor' | 'project-editor'>('home');
-  const [activeTab, setActiveTab] = useState<GlobalTab>("workspace");
+  const [currentView, setCurrentView] = useState<'home' | 'project' | 'series' | 'series-episode' | 'library' | 'settings' | 'playground' | 'atelier' | 'platform' | 'admin' | 'studio/editor' | 'project-editor'>('platform');
+  const [activeTab, setActiveTab] = useState<GlobalTab>("platform");
+  const [platformAccess, setPlatformAccess] = useState<"checking" | "ready">("checking");
   const [wsSearch, setWsSearch] = useState("");
   const online = useOnline();
   const [wsStatus, setWsStatus] = useState<DerivedStatus | "all">("all");
@@ -658,14 +730,97 @@ export default function Home() {
   const captureProjectListSync = useProjectStore((state) => state.captureProjectListSync);
   const syncProjectList = useProjectStore((state) => state.syncProjectList);
   const fetchSeriesList = useProjectStore((state) => state.fetchSeriesList);
+  const platformUser = usePlatformStore((state) => state.user);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalInfo, setAuthModalInfo] = useState<{ title?: string; description?: string; nextAction?: () => void }>({});
   const t = useTranslations("workspace");
   const tc = useTranslations("common");
 
-  // Sync projects and series from backend on mount
+  const requireAuth = (title: string, description: string, nextAction?: () => void) => {
+    if (platformUser) {
+      nextAction?.();
+      return;
+    }
+    setAuthModalInfo({ title, description, nextAction });
+    setAuthModalOpen(true);
+  };
+
+  const shouldSyncWorkspaceData = [
+    "home",
+    "project",
+    "series",
+    "series-episode",
+    "project-editor",
+    "studio/editor",
+  ].includes(currentView);
+
   useEffect(() => {
-    syncProjects();
-    void syncSeries();
+    if (!getPlatformToken()) {
+      setPlatformAccess("ready");
+      return;
+    }
+    let active = true;
+    void usePlatformStore
+      .getState()
+      .initialize()
+      .then(() => {
+        if (active) {
+          setPlatformAccess("ready");
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setPlatformAccess("ready");
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentView]);
+
+  useEffect(() => {
+    const handleUserChanged = () => {
+      resetProjectStoreForUserSwitch();
+      resetAtelierStoreForUserSwitch();
+      if (shouldSyncWorkspaceData && getRuntimeEnvironment()) {
+        void syncProjects();
+        void syncSeries();
+      }
+    };
+    window.addEventListener("lumenx:user_changed", handleUserChanged);
+    return () => window.removeEventListener("lumenx:user_changed", handleUserChanged);
+  }, [shouldSyncWorkspaceData]);
+
+  // Sync projects and series from backend once runtime environment is active
+  useEffect(() => {
+    if (!shouldSyncWorkspaceData) return;
+    let synced = false;
+    const runSync = () => {
+      if (synced) return;
+      synced = true;
+      syncProjects();
+      void syncSeries();
+    };
+
+    if (getRuntimeEnvironment()) {
+      runSync();
+      return;
+    }
+    const unsubscribe = subscribeRuntimeEnvironment(() => {
+      if (getRuntimeEnvironment()) runSync();
+    });
+    return unsubscribe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldSyncWorkspaceData]);
+
+  // Support ?dev_login=admin or ?dev_login=creator for instant automated auth in development & T3 Preview
+  useEffect(() => {
+    if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const devLoginParam = params.get("dev_login");
+      if (devLoginParam) {
+        void usePlatformStore.getState().devLogin?.(devLoginParam === "creator" ? "creator" : "admin");
+      }
+    }
   }, []);
 
   // Hydrate the persisted gallery/list view preference (client-only to avoid
@@ -707,7 +862,12 @@ export default function Home() {
   }, [seriesList, t]);
 
   const syncSeries = async () => {
-    if (!await fetchSeriesList()) toast.error(t("toastProjectsSyncFailed"));
+    try {
+      if (!await fetchSeriesList()) toast.error(t("toastProjectsSyncFailed"));
+    } catch (error) {
+      if (error instanceof RuntimeEnvironmentError) return; // expected when no backend configured
+      toast.error(t("toastProjectsSyncFailed"));
+    }
   };
 
   const syncProjects = async () => {
@@ -718,6 +878,7 @@ export default function Home() {
       if (!Array.isArray(backendProjects)) throw new Error("Invalid project list response");
       syncProjectList(backendProjects, capture);
     } catch (error) {
+      if (error instanceof RuntimeEnvironmentError) return; // expected when no backend configured
       console.error("Failed to sync projects from backend:", error);
       toast.error(t("toastProjectsSyncFailed"), {
         body: error instanceof Error ? error.message : String(error),
@@ -727,8 +888,38 @@ export default function Home() {
     }
   };
 
-  const syncAll = async () => {
-    await Promise.all([syncProjects(), syncSeries()]);
+  const syncAll = async (manual = false) => {
+    setIsSyncing(true);
+    try {
+      await Promise.all([syncProjects(), syncSeries()]);
+      if (manual) {
+        const pCount = useProjectStore.getState().projects.length;
+        const sCount = useProjectStore.getState().seriesList.length;
+        if (pCount > 0 || sCount > 0) {
+          toast.success("云端同步完成", {
+            body: `已获取 ${pCount} 个独立项目，${sCount} 个剧集系列`,
+            autoCloseMs: 3000,
+          });
+        } else {
+          toast.info("云端同步完成", {
+            body: "服务器当前暂无项目记录。点击「创建独立项目」或「创建系列」开始创作吧！",
+            autoCloseMs: 4000,
+          });
+        }
+      }
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handlePlatformLogout = async () => {
+    try {
+      await usePlatformStore.getState().logout();
+    } catch {
+      clearPlatformToken();
+    } finally {
+      window.location.hash = "#/platform";
+    }
   };
 
   // Close dropdown when clicking outside
@@ -743,9 +934,55 @@ export default function Home() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash;
-      if (hash === '#/atelier') {
+      if (/^#\/atelier(?:\?.*)?$/.test(hash)) {
         setCurrentView('atelier');
         setActiveTab('atelier');
+        setProjectId(null);
+        setSeriesId(null);
+        setEpisodeId(null);
+        return;
+      }
+      if (hash === '#/academy' || hash === '#/courses') {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        window.location.hash = '#/platform?section=academy';
+        return;
+      }
+      if (hash === '#/competitions' || hash === '#/events') {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        window.location.hash = '#/platform?section=competitions';
+        return;
+      }
+      if (hash === '#/certification') {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        window.location.hash = '#/platform?section=certification';
+        return;
+      }
+      if (hash === '#/tasks') {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        window.location.hash = '#/platform?section=tasks';
+        return;
+      }
+      if (hash === '#/profile' || hash === '#/users') {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        window.location.hash = '#/platform?section=users';
+        return;
+      }
+      if (/^#\/platform(?:\?section=[^&]+)?$/.test(hash)) {
+        setCurrentView('platform');
+        setActiveTab('platform');
+        setProjectId(null);
+        setSeriesId(null);
+        setEpisodeId(null);
+        return;
+      }
+      if (hash === '#/admin') {
+        setCurrentView('admin');
+        setActiveTab('platform');
         setProjectId(null);
         setSeriesId(null);
         setEpisodeId(null);
@@ -803,7 +1040,7 @@ export default function Home() {
         setEpisodeId(null);
         return;
       }
-      if (hash === '#/settings') {
+      if (hash === '#/settings' || hash.startsWith('#/settings?') || hash.startsWith('#/settings/')) {
         setCurrentView('settings');
         setActiveTab('settings');
         setProjectId(null);
@@ -831,9 +1068,18 @@ export default function Home() {
         history.replaceState(null, '', '#/');
         return;
       }
-      // Default: workspace
-      setCurrentView('home');
-      setActiveTab('workspace');
+      // Explicit workspace view
+      if (hash === '#/workspace') {
+        setCurrentView('home');
+        setActiveTab('workspace');
+        setProjectId(null);
+        setSeriesId(null);
+        setEpisodeId(null);
+        return;
+      }
+      // Default: 任务市场 (PlatformPortal > tasks)
+      setCurrentView('platform');
+      setActiveTab('platform');
       setProjectId(null);
       setSeriesId(null);
       setEpisodeId(null);
@@ -848,13 +1094,55 @@ export default function Home() {
     return <AtelierShell />;
   }
 
+  if (currentView === 'admin') {
+    return <AdminConsole />;
+  }
+
+  if (platformAccess === "checking") {
+    return <div className="min-h-screen bg-background text-foreground flex items-center justify-center">正在验证平台账户…</div>;
+  }
+
   // 项目详情页 — 全屏，无 GlobalSidebar
   if (currentView === 'project' && projectId) {
+    if (!platformUser) {
+      return (
+        <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center p-6 text-center">
+          <h2 className="text-xl font-bold mb-2">查看项目需要登录创作者账号</h2>
+          <p className="text-sm text-text-secondary mb-6">登录后即可查看和编辑该项目的分镜、提示词与视频生成</p>
+          <button
+            type="button"
+            onClick={() => requireAuth("进入项目创作需要登录创作者账号", "登录后即可查看和编辑该项目的分镜、提示词与视频生成", () => {
+              window.location.hash = `#/project/${projectId}`;
+            })}
+            className="bg-primary text-white text-sm font-semibold px-6 py-2.5 rounded-xl shadow-sm hover:bg-primary-hover"
+          >
+            立即登录
+          </button>
+        </div>
+      );
+    }
     return <ProjectClient id={projectId} initialStep={projectStep} />;
   }
 
   // 系列集数编辑 — 全屏，BreadcrumbBar 内嵌在 ProjectClient
   if (currentView === 'series-episode' && seriesId && episodeId) {
+    if (!platformUser) {
+      return (
+        <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center p-6 text-center">
+          <h2 className="text-xl font-bold mb-2">编辑剧集需要登录创作者账号</h2>
+          <p className="text-sm text-text-secondary mb-6">登录后即可编辑该集的分镜剧本与视觉效果</p>
+          <button
+            type="button"
+            onClick={() => requireAuth("编辑剧集需要登录创作者账号", "登录后即可编辑该集的分镜剧本与视觉效果", () => {
+              window.location.hash = `#/series/${seriesId}/episode/${episodeId}`;
+            })}
+            className="bg-primary text-white text-sm font-semibold px-6 py-2.5 rounded-xl shadow-sm hover:bg-primary-hover"
+          >
+            立即登录
+          </button>
+        </div>
+      );
+    }
     return <EpisodeBreadcrumbWrapper seriesId={seriesId} episodeId={episodeId} />;
   }
 
@@ -862,6 +1150,31 @@ export default function Home() {
   if (currentView === 'series' && seriesId) {
     return <SeriesDetailPage seriesId={seriesId} />;
   }
+
+  const handleOpenCreateProject = (series?: { id: string; title: string }) => {
+    requireAuth("开始创作需要登录创作者账号", "登录后即可创建短剧与分镜、进入节点画布并生成 AI 视频", () => {
+      setDialogSeries(series || null);
+      setIsDialogOpen(true);
+    });
+  };
+
+  const handleOpenCreateSeries = () => {
+    requireAuth("创建短剧需要登录创作者账号", "登录后即可创建剧集系列并管理分镜", () => {
+      setIsSeriesDialogOpen(true);
+    });
+  };
+
+  const handleOpenImportFile = () => {
+    requireAuth("导入分镜需要登录创作者账号", "登录后即可上传并智能拆解分镜脚本", () => {
+      setIsImportDialogOpen(true);
+    });
+  };
+
+  const handleOpenImportPackage = () => {
+    requireAuth("导入项目需要登录创作者账号", "登录后即可导入工程文件包并继续创作", () => {
+      setIsPackageImportOpen(true);
+    });
+  };
 
   // Filter standalone projects (not belonging to any series)
   const standaloneProjects = projects.filter((p) => !p.series_id);
@@ -880,6 +1193,9 @@ export default function Home() {
 
   // Determine content based on activeTab
   const renderContent = () => {
+    if (currentView === 'platform') {
+      return <PlatformPortal />;
+    }
     if (currentView === 'library') {
       return <AssetLibraryPage />;
     }
@@ -945,16 +1261,16 @@ export default function Home() {
           </div>
           <div className="flex items-center flex-wrap gap-2.5 md:pb-1">
             <button
-              onClick={syncAll}
+              onClick={() => void syncAll(true)}
               disabled={isSyncing || !online}
               title={!online ? tc("offlineTooltip") : undefined}
               className="glass-button flex items-center gap-2 text-[0.8125rem] font-semibold disabled:opacity-50"
             >
-              <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-              {tc("sync")}
+              <RefreshCw size={14} className={isSyncing ? "animate-spin text-primary" : ""} />
+              {isSyncing ? "同步中…" : tc("sync")}
             </button>
             <button
-              onClick={() => setIsImportDialogOpen(true)}
+              onClick={handleOpenImportFile}
               disabled={!online}
               title={!online ? tc("offlineTooltip") : undefined}
               className="glass-button flex items-center gap-2 text-[0.8125rem] font-semibold disabled:opacity-50"
@@ -963,7 +1279,7 @@ export default function Home() {
               {t("importFile")}
             </button>
             <button
-              onClick={() => setIsPackageImportOpen(true)}
+              onClick={handleOpenImportPackage}
               disabled={!online}
               title={!online ? tc("offlineTooltip") : undefined}
               className="glass-button flex items-center gap-2 text-[0.8125rem] font-semibold disabled:opacity-50"
@@ -989,14 +1305,14 @@ export default function Home() {
                   className="absolute right-0 top-full mt-1 w-48 bg-elevated border border-glass-border rounded-xl shadow-xl z-20 overflow-hidden"
                 >
                   <button
-                    onClick={() => { setIsSeriesDialogOpen(true); setShowCreateDropdown(false); }}
+                    onClick={() => { handleOpenCreateSeries(); setShowCreateDropdown(false); }}
                     className="w-full px-4 py-2.5 text-sm text-left text-foreground hover:bg-hover-bg transition-colors flex items-center gap-2"
                   >
                     <Library size={16} className="text-primary" />
                     {t("newSeries")}
                   </button>
                   <button
-                    onClick={() => { setIsDialogOpen(true); setShowCreateDropdown(false); }}
+                    onClick={() => { handleOpenCreateProject(); setShowCreateDropdown(false); }}
                     className="w-full px-4 py-2.5 text-sm text-left text-foreground hover:bg-hover-bg transition-colors flex items-center gap-2"
                   >
                     <FileText size={16} className="text-text-muted" />
@@ -1094,14 +1410,14 @@ export default function Home() {
                   </p>
                   <div className="flex gap-3 mt-2">
                     <button
-                      onClick={() => setIsSeriesDialogOpen(true)}
+                      onClick={handleOpenCreateSeries}
                       className="bg-primary hover:bg-primary/90 text-on-accent px-5 py-2.5 rounded-[10px] font-semibold flex items-center gap-2 transition-all text-[0.8125rem] shadow-[var(--glow-primary)]"
                     >
                       <Plus size={14} />
                       {t("createSeries")}
                     </button>
                     <button
-                      onClick={() => setIsDialogOpen(true)}
+                      onClick={() => handleOpenCreateProject()}
                       className="glass-button flex items-center gap-2 text-[0.8125rem] font-semibold"
                     >
                       <FileText size={14} />
@@ -1111,12 +1427,12 @@ export default function Home() {
                 </div>
               </div>
               <button
-                onClick={syncAll}
+                onClick={() => void syncAll(true)}
                 disabled={isSyncing}
                 className="mt-5 glass-button flex items-center gap-2 text-[0.8125rem] font-semibold disabled:opacity-50"
               >
-                <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />
-                {t("syncFromBackend")}
+                <RefreshCw size={14} className={isSyncing ? "animate-spin text-primary" : ""} />
+                {isSyncing ? "正在同步云端数据…" : t("syncFromBackend")}
               </button>
             </motion.div>
           ) : wsFiltering && wsVisibleCount === 0 ? (
@@ -1149,6 +1465,15 @@ export default function Home() {
                       >
                         {s.title}
                       </button>
+                      {s.production_mode === "interactive" ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-semibold bg-purple-500/15 border border-purple-500/30 text-purple-400">
+                          <Gamepad2 size={12} /> 互动影游
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-medium bg-primary/10 border border-primary/20 text-primary/80">
+                          <Film size={12} /> 普通短剧
+                        </span>
+                      )}
                       <span className="font-mono text-[0.625rem] uppercase tracking-wider text-text-muted">
                         {t("series")} · {t("frames", { count: eps.length })}
                       </span>
@@ -1274,12 +1599,29 @@ export default function Home() {
       <div className="atelier-page-bloom" aria-hidden="true" />
       <div className="atelier-page-grain" aria-hidden="true" />
 
-      {/* AppShell with GlobalSidebar + content */}
+      {/* AppShell with TopNavbar + GlobalSidebar + content */}
       <div className="relative z-10 flex-1 overflow-hidden">
-        <AppShell activeTab={activeTab} onTabChange={handleTabChange}>
+        <AppShell
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          onRequestCreate={() => handleOpenCreateProject()}
+          onRequestAuth={(t, d) => requireAuth(t || "登录创作者平台", d || "登录后开始创作与认证")}
+          onLogout={() => void handlePlatformLogout()}
+        >
           {renderContent()}
         </AppShell>
       </div>
+
+      {/* Global Auth Modal for on-demand login prompts */}
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        title={authModalInfo.title}
+        description={authModalInfo.description}
+        onSuccess={() => {
+          authModalInfo.nextAction?.();
+        }}
+      />
 
       {/* Create Project Dialog */}
       <CreateProjectDialog

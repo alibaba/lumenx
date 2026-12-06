@@ -12,7 +12,79 @@ import { parseSeriesEpisodeReceipt, type CreateSeriesEpisodeRequest } from "@/li
 
 export { API_URL } from "@/lib/apiUrl";
 
+if (typeof window !== "undefined" && axios?.interceptors?.request) {
+    axios.interceptors.request.use((config) => {
+        const token = window.localStorage.getItem("lumenx_platform_token");
+        if (token && config.headers) {
+            if (typeof (config.headers as any).set === "function") {
+                if (!(config.headers as any).has("Authorization") && !(config.headers as any).has("authorization")) {
+                    (config.headers as any).set("Authorization", `Bearer ${token}`);
+                }
+            } else if (!config.headers["Authorization"] && !config.headers["authorization"]) {
+                config.headers["Authorization"] = `Bearer ${token}`;
+            }
+        }
+        return config;
+    });
+}
+
 export type ProviderMode = "dashscope" | "vendor";
+
+export type ComputeStage = "draft" | "final" | "post";
+export type ComputeShotType =
+    | "consistency_long"
+    | "action_hard"
+    | "emotion_closeup"
+    | "dialogue_av"
+    | "hero_cover"
+    | "filler";
+export type ComputeUrgency = "high" | "low";
+export type ComputePostOperation = "upscale" | "frame_interpolation" | "assembly";
+
+export interface ComputeRoutePreviewRequest {
+    stage: ComputeStage;
+    shot_type: ComputeShotType;
+    urgency: ComputeUrgency;
+    duration_sec: number;
+    has_dialogue?: boolean;
+    has_audio?: boolean;
+    closeup_or_hero?: boolean;
+    prefer_libtv_promo?: boolean;
+    post_operation?: ComputePostOperation | null;
+}
+
+export interface ComputeRoutePreview {
+    stage: ComputeStage;
+    shot_type: ComputeShotType;
+    urgency: ComputeUrgency;
+    provider: string;
+    model: string;
+    resolution: string | null;
+    audio: boolean;
+    promo: boolean;
+    rule_id: string;
+    fallback: string[];
+    billed_duration_sec: number;
+    est_cost_cny: number;
+    cost_note: string;
+}
+
+export interface ComputeRouteAdmissionRequest {
+    routing: ComputeRoutePreviewRequest;
+    batch_size: number;
+    budget_cny: number;
+    requested_provider?: string;
+    requested_model?: string;
+    requested_resolution?: string;
+}
+
+export interface ComputeRouteAdmissionDecision {
+    route: ComputeRoutePreview;
+    batch_size: number;
+    budget_cny: number;
+    estimated_total_cny: number;
+    remaining_cny: number;
+}
 
 export interface SeriesImportEpisodePreview {
     episode_number: number;
@@ -113,11 +185,26 @@ export interface EnvConfigPayload {
     KLING_ACCESS_KEY?: string;
     KLING_SECRET_KEY?: string;
     VIDU_API_KEY?: string;
+    MULEROUTER_API_KEY?: string;
+    MINIMAX_API_KEY?: string;
     endpoint_overrides?: Record<string, string>;
     // Secrets from GET are masked (bullets + last 4 chars). This map reports
     // which credential fields are actually configured on the backend.
     secrets_configured?: Record<string, boolean>;
     [key: string]: string | Record<string, string> | Record<string, boolean> | boolean | undefined;
+}
+
+export interface TestKeyRequest {
+    provider?: string;
+    api_key?: string;
+    base_url?: string;
+}
+
+export interface TestKeyResponse {
+    success: boolean;
+    message: string;
+    latency_ms?: number;
+    details?: Record<string, any>;
 }
 
 export interface ProjectPackageExportResult {
@@ -343,6 +430,64 @@ export interface CameraMovementStructured {
     description?: string | null;
 }
 
+export interface XiangongyunInstance {
+    id: string;
+    name: string;
+    gpu_model: string;
+    status: string;
+    price_per_hour?: number;
+    ip?: string;
+    port?: number;
+}
+
+export interface XiangongyunBatchStatus {
+    batch_id: string;
+    project_id: string;
+    instance_id: string;
+    frame_ids: string[];
+    task_ids: string[];
+    auto_shutdown: boolean;
+    status: "queued" | "booting" | "running" | "completed" | "failed" | "cancelled";
+    current_step: string;
+    completed_count: number;
+    total_count: number;
+    error?: string | null;
+}
+
+export interface XiangongyunServerStatusResponse {
+    verified: boolean;
+    balance: number | null;
+    instances: XiangongyunInstance[];
+    active_batch: XiangongyunBatchStatus | null;
+    error?: string;
+}
+
+export interface XiangongyunBatchGenerateItem {
+    frame_id: string;
+    prompt?: string;
+    image_url?: string;
+    duration?: number;
+    resolution?: string;
+    generation_mode?: "r2v" | "i2v";
+    reference_image_urls?: string[];
+}
+
+export interface XiangongyunBatchGenerateRequest {
+    items: XiangongyunBatchGenerateItem[];
+    instance_id?: string;
+    auto_shutdown?: boolean;
+    model?: string;
+}
+
+export interface XiangongyunBatchGenerateResponse {
+    batch_id: string;
+    instance_id: string;
+    total_count: number;
+    task_ids: string[];
+    tasks: VideoTask[];
+    status: string;
+}
+
 export interface BlockingData {
     description?: string | null;
     stage?: Array<{
@@ -472,6 +617,25 @@ export const api = {
         return { ...res.data, originalText: res.data.original_text };
     },
 
+    rewriteScript: async (
+        scriptId: string | null | undefined,
+        scriptText: string,
+        skillPrompt: string,
+        model?: string,
+    ): Promise<{ rewritten_text: string; model: string }> => {
+        const url = scriptId && scriptId.trim()
+            ? `${API_URL}/projects/${encodeURIComponent(scriptId.trim())}/rewrite_script`
+            : `${API_URL}/script/rewrite`;
+        const res = await axios.post(url, {
+            script_text: scriptText,
+            skill_prompt: skillPrompt,
+            model,
+        }, {
+            timeout: 120000,
+        });
+        return res.data;
+    },
+
     syncDescriptions: async (scriptId: string) => {
         const res = await axios.post(`${API_URL}/projects/${scriptId}/sync_descriptions`);
         return res.data;
@@ -556,6 +720,37 @@ export const api = {
             ratio,
             watermark,
             workbench_tab: workbenchTab,
+        });
+        return res.data;
+    },
+
+    getXiangongyunServerStatus: async (projectId: string): Promise<XiangongyunServerStatusResponse> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/xiangongyun/status`);
+        return res.data;
+    },
+
+    batchGenerateXiangongyun: async (
+        projectId: string,
+        data: XiangongyunBatchGenerateRequest
+    ): Promise<XiangongyunBatchGenerateResponse> => {
+        const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/batch_generate`, data);
+        return res.data;
+    },
+
+    getXiangongyunBatchStatus: async (
+        projectId: string,
+        batchId: string
+    ): Promise<XiangongyunBatchStatus> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/xiangongyun/batch/${batchId}`);
+        return res.data;
+    },
+
+    shutdownXiangongyunServer: async (
+        projectId: string,
+        instanceId?: string
+    ): Promise<{ status: string; message?: string }> => {
+        const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/server/shutdown`, {
+            instance_id: instanceId,
         });
         return res.data;
     },
@@ -1016,11 +1211,55 @@ export const api = {
         shot_size?: string;
         camera_movement_description?: string;
         transition_hint?: string;
+        shot_type?: ComputeShotType;
+        urgency?: ComputeUrgency;
+        stage?: ComputeStage;
     }, expectedRevision: number) => {
         const res = await axios.post(`${API_URL}/projects/${scriptId}/frames/update`, {
             frame_id: frameId,
             ...data,
             expected_revision: expectedRevision
+        });
+        return res.data;
+    },
+
+    previewComputeRoute: async (
+        scriptId: string,
+        frameId: string,
+        request: ComputeRoutePreviewRequest,
+    ): Promise<ComputeRoutePreview> => {
+        const res = await axios.post(
+            `${API_URL}/projects/${scriptId}/frames/${frameId}/compute_route`,
+            request,
+        );
+        return res.data as ComputeRoutePreview;
+    },
+
+    admitComputeRoute: async (
+        scriptId: string,
+        frameId: string,
+        request: ComputeRouteAdmissionRequest,
+    ): Promise<ComputeRouteAdmissionDecision> => {
+        const res = await axios.post(
+            `${API_URL}/projects/${scriptId}/frames/${frameId}/compute_route/admission`,
+            request,
+        );
+        return res.data as ComputeRouteAdmissionDecision;
+    },
+
+    getComputeBudget: async (scriptId: string): Promise<{ project_id: string; budget_cny: number | null; revision: number }> => {
+        const res = await axios.get(`${API_URL}/projects/${scriptId}/compute_budget`);
+        return res.data;
+    },
+
+    updateComputeBudget: async (
+        scriptId: string,
+        budgetCny: number | null,
+        expectedRevision: number,
+    ) => {
+        const res = await axios.put(`${API_URL}/projects/${scriptId}/compute_budget`, {
+            budget_cny: budgetCny,
+            expected_revision: expectedRevision,
         });
         return res.data;
     },
@@ -1400,8 +1639,20 @@ export const api = {
         return res.data;
     },
 
+    testApiKey: async (payload: TestKeyRequest): Promise<TestKeyResponse> => {
+        const res = await axios.post<TestKeyResponse>(`${API_URL}/config/test-key`, payload, {
+            timeout: 15000,
+        });
+        return res.data;
+    },
+
     triggerMulerunLogin: async () => {
         const res = await axios.post(`${API_URL}/config/mulerun-login`);
+        return res.data;
+    },
+
+    cancelMulerunLogin: async () => {
+        const res = await axios.post(`${API_URL}/config/mulerun-login/cancel`);
         return res.data;
     },
 
@@ -1433,7 +1684,7 @@ export const api = {
     // Series CRUD
     createSeriesV2: async (
         title: string,
-        opts: { description?: string; workflow_mode?: string; content_mode?: "scripted" | "freeform"; default_generation_mode?: "r2v" | "i2v" } = {},
+        opts: { description?: string; workflow_mode?: string; content_mode?: "scripted" | "freeform"; default_generation_mode?: "r2v" | "i2v"; production_mode?: "linear" | "interactive" } = {},
     ) => {
         const response = await axios.post(`${API_URL}/series`, {
             title,
@@ -1441,6 +1692,7 @@ export const api = {
             workflow_mode: opts.workflow_mode ?? "r2v",
             content_mode: opts.content_mode ?? "scripted",
             default_generation_mode: opts.default_generation_mode ?? "r2v",
+            production_mode: opts.production_mode ?? "linear",
         });
         return response.data;
     },

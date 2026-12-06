@@ -26,7 +26,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError, StrictBool, StrictInt, StrictStr, field_validator
-from typing import Optional, Dict, List, Any, Annotated, Literal
+from typing import Optional, Dict, List, Any, Annotated, Literal, Callable
 import asyncio
 import math
 import time
@@ -42,6 +42,12 @@ import tempfile
 import threading
 from pathlib import Path
 from urllib.parse import quote
+if os.environ.get("LUMENX_TEST_ISOLATED") != "1":
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except Exception:
+        pass
 from src.lumenx_service_identity import LUMENX_PROTOCOL_VERSION, LUMENX_SERVICE_NAME
 from .models import (
     DialogueAudioOptions,
@@ -50,8 +56,17 @@ from .models import (
     ProviderBackend,
     ProviderRoutingConfig,
     Script,
+    Series,
     StoryboardFrame,
     VideoTask,
+)
+from ...core.compute_routing import (
+    RouteAdmissionDecision,
+    RouteAdmissionRequest,
+    RouteDecision,
+    RouteResolutionError,
+    ShotRoutingRequest,
+    default_compute_route_resolver,
 )
 from fastapi.responses import JSONResponse, Response
 from ...utils.json_storage import (
@@ -71,6 +86,9 @@ from ...utils.app_access import (
     is_access_required,
     is_request_authenticated,
 )
+from ...core.token_usage import bind_token_usage_recorder, reset_token_usage_recorder
+from ...core.provider_credentials import bind_provider_credential, reset_provider_credential
+from ...core.compute_billing import bind_compute_billing, reset_compute_billing
 from ...utils.media_static import ManagedMediaStaticFiles
 from .series_import import ConfirmImportRequest, ImportPreviewUnavailable, MAX_IMPORT_TEXT_BYTES
 from .series_episode import CreateSeriesEpisodeRequest, SeriesEpisodeCreationReceipt
@@ -99,6 +117,10 @@ from ..atelier.agent_api import router as atelier_agent_router
 from ..atelier.agent_loop_api import router as atelier_agent_loop_router
 from ..atelier.project_package_api import router as atelier_project_package_router
 from ..playground.api import router as playground_router
+from ..platform.api import router as platform_router
+from .paid_admission_composition import make_paid_admission_request_resolver
+from ..platform.config import PlatformConfig
+from ..platform.service import PlatformError, PlatformService
 
 
 class OSSImageUploader:
@@ -151,6 +173,53 @@ def _environment_response(status_code: int, code: str, detail: str) -> JSONRespo
         status_code=status_code,
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
+
+
+def get_request_user(request: Request) -> Optional[dict]:
+    user = getattr(request.state, "platform_user", None)
+    if user is not None:
+        return user
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            try:
+                return platform.authenticate(authorization[7:].strip())
+            except Exception:
+                return None
+    return None
+
+
+def check_project_access(project_id: str, request: Request, pipeline: Any) -> Script:
+    script = pipeline.get_script(project_id)
+    if not script:
+        raise HTTPException(status_code=404, detail="Project not found")
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin":
+            return script
+        user_id = user["id"] if user else None
+        bound = platform.is_project_bound(user_id=user_id, product="studio", project_id=project_id) if (platform and user_id) else False
+        if not user or (script.owner_user_id != user_id and not bound):
+            raise HTTPException(status_code=404, detail="Project not found")
+    return script
+
+
+def check_series_access(series_id: str, request: Request, pipeline: Any) -> Series:
+    series = pipeline.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin":
+            return series
+        user_id = user["id"] if user else None
+        bound = platform.is_project_bound(user_id=user_id, product="studio", project_id=series_id) if (platform and user_id) else False
+        if not user or (series.owner_user_id != user_id and not bound):
+            raise HTTPException(status_code=404, detail="Series not found")
+    return series
 
 
 def _storage_error_json(exc: StorageError) -> JSONResponse:
@@ -244,6 +313,16 @@ def _ensure_output_dirs(data_dir: Path) -> None:
 
 
 def _mount_output_routes(target_app: FastAPI, data_dir: Path) -> None:
+    import mimetypes
+    from starlette.staticfiles import StaticFiles
+    static_shell_dir = Path(__file__).resolve().parent.parent.parent.parent / "static"
+    if static_shell_dir.is_dir() and (static_shell_dir / "index.html").is_file():
+        existing_static = {getattr(route, "path", None) for route in target_app.router.routes}
+        if "/static" not in existing_static:
+            mimetypes.add_type("text/css", ".css")
+            mimetypes.add_type("application/javascript", ".js")
+            target_app.mount("/static", StaticFiles(directory=str(static_shell_dir), html=True), name="static")
+
     output_prefixes = (
         "uploads",
         "assets",
@@ -553,6 +632,7 @@ def _configure_runtime(
                 session_ttl_seconds=access_session_ttl_seconds,
                 max_sessions=access_max_sessions,
                 cookie_secure=access_cookie_secure,
+                access_code_store_path=(user_root or output_dir.parent) / ".runtime" / "access_code_redemptions.sqlite3",
             )
         _ensure_output_dirs(output_dir)
         from .pipeline import ComicGenPipeline
@@ -673,6 +753,7 @@ def _configure_runtime(
         atelier_store = target_app.state.atelier_storage
         generation_credentials = target_app.state.provider_credential_store
         atelier_storage_identity = str(initialize_storage_identity(output_dir, writer_lock=atelier_store._writer_lock)["storage_id"])
+        _configure_platform_artifact_resolver(target_app, runtime_pipeline, atelier_store, atelier_storage_identity)
 
         generation_runtime_for_scope = provider_runtime_for_scope
 
@@ -920,6 +1001,7 @@ def _cleanup_runtime(target_app: FastAPI) -> None:
         "atelier_generation_dispatcher",
         "atelier_generation_selection",
         "atelier_candidate_branch",
+        "platform_artifact_resolver",
         "provider_recovery_runtime",
         "runtime_environment",
         "mulerun_login_session",
@@ -964,6 +1046,100 @@ def _build_export_history_external_guard(target_app: FastAPI):
                 yield not has_reference
 
     return guard
+
+
+def _configure_platform_artifact_resolver(target_app: FastAPI, runtime_pipeline: Any, atelier_storage: Any, storage_id: str) -> None:
+    """Inject product-owned artifact resolvers once both stores are live."""
+
+    platform = getattr(target_app.state, "platform_service", None)
+    if platform is None:
+        return
+    from ...core.artifact_resolver import ArtifactProduct, ProductArtifactResolver
+    from ...utils.media_versions import managed_media_file_exists, verify_managed_media_file
+    from ..atelier.artifact_resolver import AtelierArtifactResolver
+    from .artifact_resolver import StudioArtifactResolver
+
+    max_bytes = 200 * 1024 * 1024
+
+    def owns(actor_id: str, product: ArtifactProduct, project_id: str) -> bool:
+        return platform.is_project_bound(
+            user_id=actor_id,
+            product=product.value,
+            project_id=project_id,
+            storage_id=storage_id,
+        )
+
+    def atelier_media_verifier(relative_path: str, expected_sha256: str, expected_size: int) -> None:
+        scope = atelier_storage._media_write_scope()
+        verify_managed_media_file(
+            relative_path,
+            output_root=scope.data_dir,
+            writer_lock=scope.writer_lock,
+            storage_guard=scope.storage_guard,
+            expected_sha256=expected_sha256,
+            expected_size=expected_size,
+            max_bytes=max_bytes,
+            media_kind="video",
+        )
+
+    def read_studio_project(project_id: str):
+        try:
+            return runtime_pipeline.read_committed_script(project_id)
+        except Exception:
+            return None
+
+    def studio_media_probe(media_ref: str) -> tuple[str, int]:
+        guard = getattr(runtime_pipeline, "_provider_media_storage_guard", None)
+        writer_lock = getattr(runtime_pipeline, "_writer_lock", None)
+        output_root = getattr(runtime_pipeline, "data_dir", None)
+        output_path = getattr(runtime_pipeline, "_output_ref_path", None)
+        if guard is None or writer_lock is None or output_root is None or output_path is None:
+            raise ValueError("Studio managed media verifier is unavailable")
+        with guard():
+            if not managed_media_file_exists(
+                media_ref,
+                output_root=output_root,
+                writer_lock=writer_lock,
+                storage_guard=guard,
+                media_kind="video",
+            ):
+                raise ValueError("Studio managed media is missing")
+            path = Path(output_path(media_ref))
+            digest = hashlib.sha256()
+            size = 0
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("Studio managed media exceeds max size")
+                    digest.update(chunk)
+            sha256 = digest.hexdigest()
+            verify_managed_media_file(
+                media_ref,
+                output_root=output_root,
+                writer_lock=writer_lock,
+                storage_guard=guard,
+                expected_sha256=sha256,
+                expected_size=size,
+                max_bytes=max_bytes,
+                media_kind="video",
+            )
+            return sha256, size
+
+    resolver = ProductArtifactResolver(
+        studio=StudioArtifactResolver(
+            read_studio_project,
+            ownership_check=lambda actor_id, project_id: owns(actor_id, ArtifactProduct.STUDIO, project_id),
+            media_probe=studio_media_probe,
+        ),
+        atelier=AtelierArtifactResolver(
+            atelier_storage,
+            ownership_check=lambda actor_id, project_id: owns(actor_id, ArtifactProduct.ATELIER, project_id),
+            media_verifier=atelier_media_verifier,
+        ),
+    )
+    platform.set_artifact_resolver(resolver)
+    target_app.state.platform_artifact_resolver = resolver
 
 
 def _export_ref_in_studio_payloads(pipeline: Any, target_ref: str) -> bool:
@@ -1046,6 +1222,7 @@ def create_app(
     access_session_ttl_seconds: int | None = None,
     access_max_sessions: int | None = None,
     access_cookie_secure: bool | None = None,
+    paid_admission_callbacks_factory: Callable[..., dict[str, Any]] | None = None,
 ) -> FastAPI:
     access_state = AppAccessState()
     target_app = FastAPI(
@@ -1069,6 +1246,63 @@ def create_app(
     )
     target_app.state.app_access = access_state
     target_app.include_router(router)
+    if PlatformConfig.from_env().enabled:
+        target_app.include_router(platform_router, prefix="/api/platform")
+        target_app.state.platform_service = PlatformService(PlatformConfig.from_env())
+        if paid_admission_callbacks_factory is not None:
+            target_app.state.paid_admission_request_resolver = make_paid_admission_request_resolver(
+                platform_enabled=True,
+                callbacks_factory=paid_admission_callbacks_factory,
+            )
+
+    @target_app.middleware("http")
+    async def bind_platform_identity(request: Request, call_next):
+        platform = getattr(request.app.state, "platform_service", None)
+        actor = None
+        if platform is not None:
+            authorization = request.headers.get("authorization", "")
+            if authorization.lower().startswith("bearer "):
+                try:
+                    actor = platform.authenticate(authorization[7:].strip())
+                except Exception:
+                    actor = None
+        request.state.platform_user = actor
+        product = request.headers.get("x-lumenx-product", "core")
+        billing_mode = request.headers.get("x-lumenx-billing-mode", "platform_credits")
+        credential_ref = request.headers.get("x-lumenx-credential-ref")
+        if billing_mode not in {"platform_credits", "byok"}:
+            return JSONResponse({"detail": "invalid billing mode"}, status_code=400)
+        if billing_mode == "byok" and (actor is None or platform is None or not credential_ref):
+            return JSONResponse({"detail": "BYOK credential is required"}, status_code=400)
+        if billing_mode == "platform_credits" and credential_ref:
+            return JSONResponse({"detail": "credential ref is only valid in BYOK mode"}, status_code=400)
+        provider_credential = None
+        if credential_ref and actor is not None and platform is not None:
+            try:
+                provider_credential = platform.resolve_credential(actor, credential_ref)
+            except PlatformError as exc:
+                return JSONResponse({"detail": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
+        billing_token = bind_compute_billing({
+            "mode": billing_mode,
+            "actor": actor,
+            "reserve": (lambda provider, model, prompt, completion, generation_id, key: platform.reserve_for_usage(actor, provider, model, prompt, completion, generation_id, key))
+                if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
+            "settle": (lambda reservation_id, provider, model, prompt, completion: platform.settle_for_usage(actor, reservation_id, provider, model, prompt, completion))
+                if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
+            "release": (lambda reservation_id: platform.release_credits(actor, reservation_id))
+                if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
+        })
+        recorder_token = bind_token_usage_recorder(
+            (lambda event: platform.record_token_usage(actor, {**event, "product": product, "metadata": {**(event.get("metadata") or {}), "billing_mode": billing_mode, "credential_ref": credential_ref}}))
+            if actor is not None and platform is not None else None
+        )
+        credential_token = bind_provider_credential(provider_credential)
+        try:
+            return await call_next(request)
+        finally:
+            reset_token_usage_recorder(recorder_token)
+            reset_provider_credential(credential_token)
+            reset_compute_billing(billing_token)
 
     @target_app.exception_handler(RequestValidationError)
     async def request_validation_response(request: Request, exc: RequestValidationError):
@@ -1093,7 +1327,8 @@ def create_app(
             "src.apps.atelier.agent_loop_api",
             "src.apps.atelier.project_package_api",
         }
-        if not atelier_validation and (
+        platform_validation = bool(endpoint_module and endpoint_module.startswith("src.apps.platform"))
+        if not atelier_validation and not platform_validation and (
             request.method != "POST" or route_path not in safe_validation_routes
         ):
             return await request_validation_exception_handler(request, exc)
@@ -1173,7 +1408,14 @@ def create_app(
             )
         return await call_next(request)
 
-    target_app.add_middleware(LumenXAccessMiddleware, state=access_state)
+    target_app.add_middleware(
+        LumenXAccessMiddleware,
+        state=access_state,
+        external_bearer_authenticator=(
+            getattr(target_app.state, "platform_service", None).authenticate
+            if getattr(target_app.state, "platform_service", None) is not None else None
+        ),
+    )
 
     return target_app
 
@@ -1418,6 +1660,7 @@ def upload_asset(
     asset_type: str,
     asset_id: str,
     upload_type: str,
+    http_request: Request,
     description: Optional[str] = None,
     file: UploadFile = File(...),
     active_pipeline: Any = Depends(get_pipeline),
@@ -1458,7 +1701,7 @@ def upload_asset(
             expected_owner=owner,
         )
         
-        return get_project(script_id, pipeline=active_pipeline)
+        return get_project(script_id, request=http_request, pipeline=active_pipeline)
         
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1482,6 +1725,7 @@ class CreateProjectRequest(BaseModel):
 @router.post("/projects", response_model=Script)
 async def create_project(
     request: CreateProjectRequest,
+    http_request: Request,
     skip_analysis: bool = False,
     active_pipeline: Any = Depends(get_pipeline),
 ):
@@ -1491,15 +1735,26 @@ async def create_project(
     of that series; omitting it keeps the standalone-project behavior
     unchanged.
     """
+    if request.series_id:
+        check_series_access(request.series_id, http_request, active_pipeline)
+    user = get_request_user(http_request)
+    owner_user_id = user["id"] if user else None
     # Run in thread pool to avoid blocking event loop during LLM analysis (Python 3.8 compatible)
     loop = asyncio.get_event_loop()
     try:
         result = await loop.run_in_executor(
             None,  # Use default executor
-            partial(active_pipeline.create_project, request.title, request.text, skip_analysis, request.workflow_mode, request.series_id)
+            partial(active_pipeline.create_project, request.title, request.text, skip_analysis, request.workflow_mode, request.series_id, owner_user_id)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    if user:
+        platform = getattr(http_request.app.state, "platform_service", None)
+        if platform:
+            try:
+                platform.record_project_owner(user_id=user["id"], product="studio", project_id=result.id)
+            except Exception as e:
+                logger.warning(f"Failed to record project owner binding: {e}")
     return signed_response(result, runtime=active_pipeline)
 
 
@@ -1517,10 +1772,17 @@ class UpdateScriptTextRequest(BaseModel):
     expected_revision: int = Field(..., ge=0, strict=True)
 
 
+class RewriteScriptRequest(BaseModel):
+    script_text: str
+    skill_prompt: str
+    model: Optional[str] = ""
+
+
 @router.put("/projects/{script_id}/text", response_model=Script)
 def update_script_text(
     script_id: str,
     request: UpdateScriptTextRequest,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
     """Persist `original_text` without re-parsing entities.
@@ -1529,6 +1791,7 @@ def update_script_text(
     without triggering an LLM round-trip. Heavy reparse stays bound to the
     explicit "提取实体" CTA.
     """
+    check_project_access(script_id, http_request, active_pipeline)
     try:
         script = active_pipeline.update_script_text(
             script_id, request.text, expected_revision=request.expected_revision,
@@ -1542,9 +1805,11 @@ def update_script_text(
 async def reparse_project(
     script_id: str,
     request: ReparseProjectRequest,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
     """Re-parses the text for an existing project, replacing all entities."""
+    check_project_access(script_id, http_request, active_pipeline)
     from .pipeline import ProjectGenerationError
 
     try:
@@ -1571,9 +1836,11 @@ async def reparse_project(
 async def extract_preview(
     script_id: str,
     request: ExtractPreviewRequest,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
     """Dry-run entity extraction — returns entities without saving."""
+    check_project_access(script_id, http_request, active_pipeline)
     from .pipeline import ProjectGenerationError
 
     try:
@@ -1597,10 +1864,111 @@ async def extract_preview(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _execute_script_rewrite(
+    request: RewriteScriptRequest,
+    http_request: Request,
+) -> dict:
+    if not request.script_text.strip():
+        raise HTTPException(status_code=400, detail="剧本内容不能为空")
+    if not request.skill_prompt.strip():
+        raise HTTPException(status_code=400, detail="改写 Skill 指令不能为空")
+
+    from .llm_adapter import LLMAdapter
+    env = getattr(http_request.app.state, "runtime_environment", None)
+    adapter = LLMAdapter(env=env.snapshot() if env else None)
+    if not adapter.is_configured:
+        raise HTTPException(status_code=502, detail="LLM 服务未配置或 API Key 缺失")
+
+    system_prompt = (
+        "你是一位资深专业的影视与 AI 短剧编剧。你的任务是根据用户给定的【改写 Skill 指令】，"
+        "对提供的【剧本原稿】进行高质量改写。\n"
+        "输出规范：\n"
+        "1. 严格遵循用户的 Skill 指令要求。\n"
+        "2. 直接输出改写后的完整剧本文本，保留或优化剧本分场结构。\n"
+        "3. 切勿输出任何前言、客套话、解释说明或 markdown 代码块外的多余文本。\n"
+    )
+    user_message = (
+        f"【改写 Skill 指令】：\n{request.skill_prompt.strip()}\n\n"
+        f"【剧本原稿】：\n{request.script_text.strip()}"
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_message},
+    ]
+
+    model = request.model or adapter._get_default_model()
+    loop = asyncio.get_event_loop()
+    try:
+        import contextvars
+        ctx = contextvars.copy_context()
+        result = await loop.run_in_executor(
+            None,
+            ctx.run,
+            partial(adapter.chat, messages, model=model, timeout=120.0)
+        )
+        rewritten_text = (result or "").strip()
+        if rewritten_text.startswith("```"):
+            lines = rewritten_text.splitlines()
+            if len(lines) >= 2 and lines[0].startswith("```"):
+                if lines[-1].startswith("```"):
+                    lines = lines[1:-1]
+                else:
+                    lines = lines[1:]
+                rewritten_text = "\n".join(lines).strip()
+
+        return {
+            "rewritten_text": rewritten_text,
+            "model": model,
+        }
+    except Exception as e:
+        logger.exception("rewrite_script error")
+        raise HTTPException(status_code=502, detail=f"AI 改写失败: {str(e)}") from e
+
+
+@router.post("/script/rewrite")
+async def rewrite_standalone_script(
+    request: RewriteScriptRequest,
+    http_request: Request,
+):
+    """Rewrite standalone script text using LLM without requiring an existing saved project."""
+    return await _execute_script_rewrite(request, http_request)
+
+
+@router.post("/projects/{script_id}/rewrite_script")
+async def rewrite_script(
+    script_id: str,
+    request: RewriteScriptRequest,
+    http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Rewrite script using LLM with user-selected and customized skill instructions."""
+    check_project_access(script_id, http_request, active_pipeline)
+    return await _execute_script_rewrite(request, http_request)
+
+
 @router.get("/projects/", response_model=List[dict])
-def list_projects(active_pipeline: Any = Depends(get_pipeline)):
+def list_projects(
+    request: Request,
+    all: bool = Query(False, description="When true and user is admin, return all projects across the platform"),
+    active_pipeline: Any = Depends(get_pipeline),
+):
     """Lists all projects from backend storage."""
     scripts = active_pipeline.read_committed_projects()
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin" and all:
+            return signed_response(scripts, runtime=active_pipeline)
+        elif user:
+            user_id = user["id"]
+            bound_ids = platform.get_user_bound_project_ids(user_id=user_id, product="studio")
+            scripts = [
+                s for s in scripts
+                if (getattr(s, "owner_user_id", None) == user_id or s.id in bound_ids)
+            ]
+        else:
+            scripts = []
     return signed_response(scripts, runtime=active_pipeline)
 
 
@@ -1746,6 +2114,8 @@ class CreateSeriesRequest(BaseModel):
     # PR-3e (r2v-workflow-v3) — Visual control preference.
     # 'r2v' (节奏优先, default) | 'i2v' (画面优先).
     default_generation_mode: str = "r2v"
+    # Production mode: 'linear' (普通剧) or 'interactive' (互动剧/影游)
+    production_mode: str = "linear"
 
 
 class UpdateSeriesRequest(BaseModel):
@@ -1756,6 +2126,7 @@ class UpdateSeriesRequest(BaseModel):
     workflow_mode: str = ""
     content_mode: str = ""
     default_generation_mode: str = ""
+    production_mode: str = ""
     # R2V v2: series-level art_direction baseline (Phase 2). Inherits +
     # override flows at the episode level read this as the source of truth.
     art_direction: Optional[ArtDirection] = None
@@ -1763,36 +2134,75 @@ class UpdateSeriesRequest(BaseModel):
 
 @router.post("/series")
 def create_series(request: CreateSeriesRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Create a new Series."""
+    user = get_request_user(http_request)
+    owner_user_id = user["id"] if user else None
     series = pipeline.create_series(
         request.title,
         request.description,
         request.workflow_mode,
         request.content_mode,
         request.default_generation_mode,
+        request.production_mode,
+        owner_user_id=owner_user_id,
     )
+    if user:
+        platform = getattr(http_request.app.state, "platform_service", None)
+        if platform:
+            try:
+                platform.record_project_owner(user_id=user["id"], product="studio", project_id=series.id)
+            except Exception as e:
+                logger.warning(f"Failed to record series owner binding: {e}")
     return signed_response(series, runtime=pipeline)
 
 
 @router.get("/series")
 def list_series(
+    request: Request,
+    all: bool = Query(False, description="When true and user is admin, return all series across the platform"),
     pipeline: Any = Depends(get_pipeline),
 ):
     """List all Series."""
     series_list = pipeline.read_committed_series()
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin" and all:
+            return signed_response(series_list, runtime=pipeline)
+        elif user:
+            user_id = user["id"]
+            bound_ids = platform.get_user_bound_project_ids(user_id=user_id, product="studio")
+            series_list = [
+                s for s in series_list
+                if (getattr(s, "owner_user_id", None) == user_id or s.id in bound_ids)
+            ]
+        else:
+            series_list = []
     return signed_response(series_list, runtime=pipeline)
 
 
 @router.get("/series/{series_id}")
 def get_series(series_id: str,
+    request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Get Series details including assets and episode list."""
     series, episodes = pipeline.read_committed_series_view(series_id)
     if not series:
         raise HTTPException(status_code=404, detail="Series not found")
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin":
+            pass
+        else:
+            user_id = user["id"] if user else None
+            bound = platform.is_project_bound(user_id=user_id, product="studio", project_id=series_id) if (platform and user_id) else False
+            if not user or (series.owner_user_id != user_id and not bound):
+                raise HTTPException(status_code=404, detail="Series not found")
     # Include episode summaries
     result = series.model_dump()
     result["episodes"] = [
@@ -1810,11 +2220,13 @@ def get_series(series_id: str,
 
 @router.put("/series/{series_id}")
 def update_series(series_id: str, request: UpdateSeriesRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Update Series fields. Uses `exclude_unset=True` so explicitly-null
     values (e.g. `{"art_direction": null}` to clear baseline) are honored,
     while fields the client didn't send remain untouched."""
+    check_series_access(series_id, http_request, pipeline)
     try:
         updates = request.model_dump(exclude_unset=True, exclude={"expected_revision"})
         series = pipeline.update_series(series_id, updates, expected_revision=request.expected_revision)
@@ -1825,9 +2237,11 @@ def update_series(series_id: str, request: UpdateSeriesRequest,
 
 @router.delete("/series/{series_id}")
 def delete_series(series_id: str,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Delete a Series and disassociate its episodes."""
+    check_series_access(series_id, http_request, pipeline)
     try:
         pipeline.delete_series(series_id)
         return {"status": "deleted"}
@@ -1842,18 +2256,31 @@ class AddEpisodeRequest(BaseModel):
 
 @router.post("/series/{series_id}/episode_requests", response_model=SeriesEpisodeCreationReceipt)
 def create_series_episode(series_id: str, request: CreateSeriesEpisodeRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
+    check_series_access(series_id, http_request, pipeline)
     try:
-        return pipeline.create_series_episode(series_id, request)
+        receipt = pipeline.create_series_episode(series_id, request)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    series = pipeline.get_series(series_id)
+    if series and series.owner_user_id:
+        platform = getattr(http_request.app.state, "platform_service", None)
+        if platform:
+            try:
+                platform.record_project_owner(user_id=series.owner_user_id, product="studio", project_id=receipt.episode_id)
+            except Exception as e:
+                logger.warning(f"Failed to record episode owner binding: {e}")
+    return receipt
 
 
 @router.get("/series/{series_id}/episode_requests/{client_request_id}", response_model=SeriesEpisodeCreationReceipt)
 def read_series_episode_creation(series_id: str, client_request_id: str,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
+    check_series_access(series_id, http_request, pipeline)
     try:
         return pipeline.read_series_episode_creation(series_id, client_request_id)
     except ValueError as exc:
@@ -1862,9 +2289,12 @@ def read_series_episode_creation(series_id: str, client_request_id: str,
 
 @router.post("/series/{series_id}/episodes")
 def add_episode_to_series(series_id: str, request: AddEpisodeRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Add an existing project as an episode to a Series."""
+    check_series_access(series_id, http_request, pipeline)
+    check_project_access(request.script_id, http_request, pipeline)
     try:
         series = pipeline.add_episode_to_series(series_id, request.script_id, request.episode_number)
         return signed_response(series, runtime=pipeline)
@@ -1874,9 +2304,11 @@ def add_episode_to_series(series_id: str, request: AddEpisodeRequest,
 
 @router.delete("/series/{series_id}/episodes/{script_id}")
 def remove_episode_from_series(series_id: str, script_id: str,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Remove an episode from a Series (does not delete the project)."""
+    check_series_access(series_id, http_request, pipeline)
     try:
         series = pipeline.remove_episode_from_series(series_id, script_id)
         return signed_response(series, runtime=pipeline)
@@ -1886,9 +2318,11 @@ def remove_episode_from_series(series_id: str, script_id: str,
 
 @router.get("/series/{series_id}/episodes")
 def get_series_episodes(series_id: str,
+    request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Get all episodes in a Series."""
+    check_series_access(series_id, request, pipeline)
     try:
         series, episodes = pipeline.read_committed_series_view(series_id)
         if series is None:
@@ -2403,9 +2837,12 @@ async def import_file_preview(
 
 @router.post("/series/import/confirm")
 async def import_file_confirm(request: ConfirmImportRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Confirm the episode split and create Series + Episodes."""
+    user = get_request_user(http_request)
+    owner_user_id = user["id"] if user else None
     try:
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(
@@ -2417,8 +2854,24 @@ async def import_file_confirm(request: ConfirmImportRequest,
                 request.episodes,
                 request.description,
                 import_id=request.import_id,
+                owner_user_id=owner_user_id,
             )
         )
+        if user:
+            platform = getattr(http_request.app.state, "platform_service", None)
+            if platform:
+                series_data = result.get("series", {})
+                if series_data.get("id"):
+                    try:
+                        platform.record_project_owner(user_id=user["id"], product="studio", project_id=series_data["id"])
+                    except Exception as e:
+                        logger.warning(f"Failed to record series owner binding: {e}")
+                for ep in result.get("episodes", []):
+                    if ep.get("id"):
+                        try:
+                            platform.record_project_owner(user_id=user["id"], product="studio", project_id=ep["id"])
+                        except Exception as e:
+                            logger.warning(f"Failed to record episode owner binding: {e}")
         return signed_response(result, runtime=pipeline)
     except ImportPreviewUnavailable as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
@@ -2451,7 +2904,11 @@ class EnvConfig(ProviderRoutingConfig):
     KLING_SECRET_KEY: Optional[str] = None
     VIDU_API_KEY: Optional[str] = None
     MULEROUTER_API_KEY: Optional[str] = None
+    MINIMAX_API_KEY: Optional[str] = None
     endpoint_overrides: Dict[str, str] = Field(default_factory=dict)
+
+
+_MASK_CHAR = "\u2022"
 
 
 def _normalize_provider_mode(value: Optional[str]) -> str:
@@ -2635,9 +3092,230 @@ def update_env_config(config: EnvConfig, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class TestKeyRequest(BaseModel):
+    provider: str = "dashscope"
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+
+
+@router.post("/config/test-key")
+def test_api_key(payload: TestKeyRequest, request: Request):
+    """Test validity of a provider API key against the provider's API.
+
+    If api_key is omitted or masked (contains bullet sentinel), resolves the
+    currently configured runtime environment key.
+    """
+    provider = (payload.provider or "dashscope").strip().lower()
+    env = request.app.state.runtime_environment.snapshot() if hasattr(request.app.state, "runtime_environment") else os.environ
+
+    if provider == "dashscope":
+        candidate_key = (payload.api_key or "").strip()
+        if not candidate_key or _MASK_CHAR in candidate_key or "*" in candidate_key:
+            candidate_key = (env.get("DASHSCOPE_API_KEY", "") or "").strip()
+
+        if not candidate_key:
+            return {
+                "success": False,
+                "message": "未检测到 API Key，请先输入密钥或保存后再测试",
+            }
+
+        base_url = (payload.base_url or "").strip()
+        if not base_url:
+            base_url = (env.get("DASHSCOPE_BASE_URL", "") or "").strip() or "https://dashscope.aliyuncs.com"
+
+        clean_base = base_url.rstrip("/")
+        if clean_base.endswith("/compatible-mode/v1") or clean_base.endswith("/v1"):
+            endpoint = clean_base
+        else:
+            endpoint = f"{clean_base}/compatible-mode/v1"
+
+        try:
+            from openai import (
+                OpenAI,
+                AuthenticationError,
+                PermissionDeniedError,
+                RateLimitError,
+                APIConnectionError,
+                APITimeoutError,
+                NotFoundError,
+            )
+        except ImportError:
+            return {
+                "success": False,
+                "message": "openai 依赖库未安装，无法执行测试验证",
+            }
+
+        client = OpenAI(api_key=candidate_key, base_url=endpoint, timeout=12.0, max_retries=0)
+        start_t = time.time()
+        test_model = "qwen-plus"
+        try:
+            client.chat.completions.create(
+                model=test_model,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=1,
+            )
+            latency = int((time.time() - start_t) * 1000)
+            return {
+                "success": True,
+                "message": f"连接成功！通义千问模型 ({test_model}) 响应正常",
+                "latency_ms": latency,
+                "details": {"model": test_model, "endpoint": endpoint},
+            }
+        except NotFoundError:
+            try:
+                client.models.list()
+                latency = int((time.time() - start_t) * 1000)
+                return {
+                    "success": True,
+                    "message": "密钥有效！已连接端点并获取模型列表",
+                    "latency_ms": latency,
+                    "details": {"endpoint": endpoint},
+                }
+            except Exception as e:
+                return {
+                    "success": False,
+                    "message": f"模型 ({test_model}) 不可用且无法列出模型。若使用第三方代理，请确认 Base URL 与支持的模型。\n详情: {str(e)}",
+                }
+        except AuthenticationError as e:
+            err_msg = getattr(e, "message", str(e))
+            return {
+                "success": False,
+                "message": f"密钥认证失败 (401 Unauthorized)：请检查 API Key 是否完整正确，避免混淆 RAM 访问控制的 AccessKey。\n详情: {err_msg}",
+            }
+        except PermissionDeniedError as e:
+            err_msg = getattr(e, "message", str(e))
+            return {
+                "success": False,
+                "message": f"访问受限 (403 Forbidden)：该 Key 没有对应模型的调用权限或已被禁用。\n详情: {err_msg}",
+            }
+        except RateLimitError as e:
+            err_msg = getattr(e, "message", str(e))
+            return {
+                "success": False,
+                "message": f"请求受限或额度不足 (429)：账户 Token 额度可能已耗尽，请前往阿里云百炼控制台查看。\n详情: {err_msg}",
+            }
+        except (APIConnectionError, APITimeoutError) as e:
+            return {
+                "success": False,
+                "message": f"网络连接超时或无法连接到端点 ({endpoint})。请检查网络连接或确认 Base URL 是否可达。\n详情: {str(e)}",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"验证异常：{str(e)}",
+            }
+
+    elif provider == "minimax":
+        candidate_key = (payload.api_key or "").strip()
+        if not candidate_key or _MASK_CHAR in candidate_key or "*" in candidate_key:
+            candidate_key = (env.get("MINIMAX_API_KEY", "") or "").strip()
+
+        if not candidate_key:
+            return {
+                "success": False,
+                "message": "未检测到 MiniMax API Key，请先输入密钥或保存后再测试",
+            }
+
+        # 判断是否为 M Plan 订阅 Key (sk-cp-)
+        is_subscription_key = candidate_key.startswith("sk-cp-")
+
+        # 确定候选 API 端点列表
+        user_base = (payload.base_url or "").strip() or (env.get("MINIMAX_BASE_URL", "") or "").strip()
+        if user_base:
+            candidate_bases = [user_base]
+        elif is_subscription_key:
+            # M Plan 订阅 Key 优先走国内站点 api.minimaxi.com，备选国际站点 api.minimax.io
+            candidate_bases = ["https://api.minimaxi.com", "https://api.minimax.io"]
+        else:
+            # 普通按量付费 Key 优先 api.minimaxi.chat，备选国内站点与国际站点
+            candidate_bases = ["https://api.minimaxi.chat", "https://api.minimaxi.com", "https://api.minimax.io"]
+
+        import requests
+        start_t = time.time()
+        last_status = None
+        last_error = None
+        last_endpoint = None
+
+        for base in candidate_bases:
+            endpoint = f"{base.rstrip('/')}/v1/models"
+            last_endpoint = endpoint
+            try:
+                resp = requests.get(endpoint, headers={"Authorization": f"Bearer {candidate_key}"}, timeout=10.0)
+                last_status = resp.status_code
+                if resp.status_code == 200:
+                    latency = int((time.time() - start_t) * 1000)
+                    model_count = 0
+                    try:
+                        data = resp.json()
+                        model_count = len(data.get("data") or [])
+                    except Exception:
+                        pass
+
+                    plan_title = "MiniMax M Plan (sk-cp) 订阅套餐" if is_subscription_key else "MiniMax 开放平台"
+                    msg = f"连接成功！{plan_title}响应正常"
+                    if model_count > 0:
+                        msg += f"（已就绪 {model_count} 个模型接口）"
+
+                    return {
+                        "success": True,
+                        "message": msg,
+                        "latency_ms": latency,
+                        "details": {
+                            "endpoint": endpoint,
+                            "plan_type": "M Plan Subscription" if is_subscription_key else "Pay-as-you-go / Standard",
+                            "model_count": model_count,
+                        },
+                    }
+                elif resp.status_code in (401, 403):
+                    last_error = f"HTTP {resp.status_code}"
+                    continue
+                else:
+                    last_error = f"HTTP {resp.status_code}: {resp.text[:150]}"
+                    continue
+            except Exception as exc:
+                last_error = f"网络请求异常: {str(exc)}"
+                continue
+
+        if last_status in (401, 403):
+            if is_subscription_key:
+                return {
+                    "success": False,
+                    "message": (
+                        f"密钥认证失败 (HTTP {last_status})：已自动适配 MiniMax M Plan 订阅端点 ({', '.join(candidate_bases)})。\n"
+                        "请确认：\n"
+                        "1. 您的 M Plan Explore 订阅当前处于生效中；\n"
+                        "2. 填写的 Key 与官网复制的订阅 Key (以 sk-cp- 开头) 完全一致；\n"
+                        "3. 若您的账户属于特定专有集群，可在下方【高级 · API 端点】显式指定 Base URL。"
+                    ),
+                    "details": {"candidate_bases": candidate_bases, "key_prefix": candidate_key[:8] + "..."},
+                }
+            else:
+                return {
+                    "success": False,
+                    "message": (
+                        f"密钥认证失败 (HTTP {last_status})：请确认 MiniMax API Key 是否正确。\n"
+                        "提示：MiniMax 订阅套餐（M Plan）与普通按量付费 API Key 不可互换。若您购买的是 M Plan 订阅套餐，请在控制台复制以 sk-cp- 开头的订阅 Key。"
+                    ),
+                    "details": {"candidate_bases": candidate_bases},
+                }
+
+        return {
+            "success": False,
+            "message": f"连接 MiniMax 端点失败：{last_error or '未知错误'}",
+            "details": {"endpoint": last_endpoint, "candidate_bases": candidate_bases},
+        }
+
+    return {
+        "success": False,
+        "message": f"当前不支持对服务提供商 '{provider}' 进行自动连通性测试",
+    }
+
+
+
 
 @router.get("/projects/{script_id}")
 def get_project(script_id: str,
+    request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Retrieves a project by ID. When the project belongs to a
@@ -2655,6 +3333,16 @@ def get_project(script_id: str,
     script, series, lib = pipeline.read_committed_project_view(script_id)
     if not script:
         raise HTTPException(status_code=404, detail="Project not found")
+    user = get_request_user(request)
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        if user and user.get("role") == "admin":
+            pass
+        else:
+            user_id = user["id"] if user else None
+            bound = platform.is_project_bound(user_id=user_id, product="studio", project_id=script_id) if (platform and user_id) else False
+            if not user or (script.owner_user_id != user_id and not bound):
+                raise HTTPException(status_code=404, detail="Project not found")
 
     payload = script.model_dump()
     # These versions describe the same detached capture as the merged assets.
@@ -2730,13 +3418,11 @@ def get_project(script_id: str,
 
 @router.delete("/projects/{script_id}")
 def delete_project(script_id: str,
+    request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Deletes a project by ID. WARNING: This permanently removes the project from backend storage."""
-    script = pipeline.get_script(script_id)
-    if not script:
-        raise HTTPException(status_code=404, detail="Project not found")
-    
+    check_project_access(script_id, request, pipeline)
     deleted = pipeline.delete_project(script_id)
     return {"status": "deleted", "id": script_id, "title": deleted.title}
 
@@ -3476,6 +4162,101 @@ def refine_single_frame(script_id: str, frame_id: str,
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/projects/{script_id}/frames/{frame_id}/compute_route", response_model=RouteDecision)
+def preview_compute_route(
+    script_id: str,
+    frame_id: str,
+    request: ShotRoutingRequest,
+    pipeline: Any = Depends(get_pipeline),
+):
+    """Return a read-only compute route and cost estimate for one storyboard frame."""
+
+    try:
+        script = pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Script not found") from exc
+    if not any(frame.id == frame_id for frame in script.frames):
+        raise HTTPException(status_code=404, detail="Storyboard frame not found")
+    return default_compute_route_resolver().resolve(request)
+
+
+class UpdateComputeBudgetRequest(BaseModel):
+    """Set or clear the persisted Studio project route-admission ceiling."""
+
+    budget_cny: Optional[float] = Field(default=None, ge=0)
+    expected_revision: StrictInt = Field(..., ge=0)
+
+
+@router.get("/projects/{script_id}/compute_budget")
+def get_compute_budget(
+    script_id: str,
+    pipeline: Any = Depends(get_pipeline),
+):
+    try:
+        script = pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Script not found") from exc
+    return {
+        "project_id": script_id,
+        "budget_cny": getattr(script, "compute_budget_cny", None),
+        "revision": script.revision,
+    }
+
+
+@router.put("/projects/{script_id}/compute_budget", response_model=Script)
+def update_compute_budget(
+    script_id: str,
+    request: UpdateComputeBudgetRequest,
+    pipeline: Any = Depends(get_pipeline),
+):
+    try:
+        updated_script = pipeline.update_compute_budget(
+            script_id,
+            request.budget_cny,
+            expected_revision=request.expected_revision,
+        )
+        return signed_response(updated_script, runtime=pipeline)
+    except ValueError as exc:
+        if str(exc) == "Script not found":
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StorageConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError:
+        raise
+
+
+@router.post(
+    "/projects/{script_id}/frames/{frame_id}/compute_route/admission",
+    response_model=RouteAdmissionDecision,
+)
+def admit_compute_route(
+    script_id: str,
+    frame_id: str,
+    request: RouteAdmissionRequest,
+    pipeline: Any = Depends(get_pipeline),
+):
+    """Run a read-only route/model/budget preflight before generation."""
+
+    try:
+        script = pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Script not found") from exc
+    if not any(frame.id == frame_id for frame in script.frames):
+        raise HTTPException(status_code=404, detail="Storyboard frame not found")
+    try:
+        decision = default_compute_route_resolver().admit(request)
+        project_budget = getattr(script, "compute_budget_cny", None)
+        if project_budget is not None and decision.estimated_total_cny > project_budget:
+            raise RouteResolutionError(
+                "project_budget_exceeded",
+                f"estimated_total_cny={decision.estimated_total_cny:.2f} exceeds project_budget_cny={project_budget:.2f}",
+            )
+        return decision
+    except RouteResolutionError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
 @router.post("/projects/{script_id}/storyboard/refine_batch")
 def refine_storyboard_batch(script_id: str,
     pipeline: Any = Depends(get_pipeline),
@@ -3594,7 +4375,7 @@ class CreateVideoTaskRequest(BaseModel):
     workbench_tab: Optional[Literal["t2i_i2v", "direct_r2v"]] = None
 
 
-def process_video_task(active_pipeline: Any, script_id: str, task_id: str):
+def process_video_task(active_pipeline: Any, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None):
     """Background task to generate video.
 
     The pipeline method has its own try/except that flips status to
@@ -3605,7 +4386,7 @@ def process_video_task(active_pipeline: Any, script_id: str, task_id: str):
     and the UI would show an eternal spinner.
     """
     try:
-        active_pipeline.process_video_task(script_id, task_id)
+        active_pipeline.process_video_task(script_id, task_id, endpoint=endpoint, access_token=access_token)
     except StorageError:
         raise
     except Exception as e:
@@ -3747,6 +4528,7 @@ class ProviderVideoTaskRequest(BaseModel):
 
     client_request_id: StrictStr
     batch_size: StrictInt = Field(1, ge=1, le=6)
+    compute_route: RouteAdmissionRequest | None = None
 
     @field_validator("client_request_id")
     @classmethod
@@ -3767,6 +4549,100 @@ class ProviderVideoContinueRequest(BaseModel):
 
     expected_attempt_id: StrictStr = Field(..., min_length=1, max_length=128)
     expected_fingerprint: StrictStr = Field(..., pattern=r"^[0-9a-f]{64}$")
+
+
+def _validate_provider_route_admission(
+    pipeline: Any,
+    script_id: str,
+    raw: dict[str, Any],
+    admission: RouteAdmissionRequest,
+    batch_size: int,
+) -> None:
+    """Bind an optional canonical route admission to the persisted Studio frame."""
+
+    try:
+        script = pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise RouteResolutionError("script_not_found", "Script not found") from exc
+    frame_id = raw.get("frame_id")
+    frame = next((candidate for candidate in script.frames if candidate.id == frame_id), None)
+    if frame is None:
+        raise RouteResolutionError("route_frame_owner_required", "Storyboard frame not found")
+
+    routing = admission.routing
+    if admission.batch_size != batch_size:
+        raise RouteResolutionError(
+            "route_batch_size_mismatch",
+            f"route batch_size={admission.batch_size} expected request batch_size={batch_size}",
+        )
+    frame_tags = {
+        "stage": getattr(frame.stage, "value", frame.stage),
+        "shot_type": getattr(frame.shot_type, "value", frame.shot_type),
+        "urgency": getattr(frame.urgency, "value", frame.urgency),
+    }
+    requested_tags = {
+        "stage": routing.stage.value,
+        "shot_type": routing.shot_type.value,
+        "urgency": routing.urgency.value,
+    }
+    mismatches = [
+        f"{field}={requested_tags[field]!r} expected {frame_tags[field]!r}"
+        for field in frame_tags
+        if requested_tags[field] != frame_tags[field]
+    ]
+    if mismatches:
+        raise RouteResolutionError("route_frame_tag_mismatch", "; ".join(mismatches))
+
+    duration = raw.get("duration")
+    if duration is not None:
+        try:
+            duration_matches = float(duration) == routing.duration_sec
+        except (TypeError, ValueError):
+            duration_matches = False
+        if not duration_matches:
+            raise RouteResolutionError(
+                "route_duration_mismatch",
+                f"duration_sec={routing.duration_sec!r} expected request duration={duration!r}",
+            )
+
+    dialogue_structured = getattr(frame, "dialogue_structured", None)
+    structured_line = (
+        dialogue_structured.get("line") if isinstance(dialogue_structured, dict)
+        else getattr(dialogue_structured, "line", None)
+    )
+    expected_has_dialogue = bool(structured_line or getattr(frame, "dialogue", None))
+    expected_has_audio = bool(getattr(frame, "audio_url", None))
+    expected_closeup_or_hero = routing.shot_type.value in {"emotion_closeup", "hero_cover"}
+    if routing.has_dialogue != expected_has_dialogue or routing.has_audio != expected_has_audio:
+        raise RouteResolutionError(
+            "route_frame_media_mismatch",
+            "route dialogue/audio flags do not match the persisted frame",
+        )
+    if routing.closeup_or_hero != expected_closeup_or_hero:
+        raise RouteResolutionError(
+            "route_shot_shape_mismatch",
+            "route closeup_or_hero flag does not match shot_type",
+        )
+
+    runtime_model = raw.get("model") or raw.get("model_id")
+    if not isinstance(runtime_model, str) or not runtime_model:
+        raise RouteResolutionError("provider_model_required", "Provider model is required")
+    request_with_runtime = admission.model_copy(update={"requested_runtime_model": runtime_model})
+    decision = default_compute_route_resolver().admit(request_with_runtime)
+    project_budget = getattr(script, "compute_budget_cny", None)
+    if project_budget is not None and decision.estimated_total_cny > project_budget:
+        raise RouteResolutionError(
+            "project_budget_exceeded",
+            f"estimated_total_cny={decision.estimated_total_cny:.2f} exceeds project_budget_cny={project_budget:.2f}",
+        )
+    request_resolution = raw.get("resolution")
+    route_resolution = decision.route.resolution
+    if request_resolution is not None and route_resolution is not None:
+        if str(request_resolution).lower() != route_resolution.lower():
+            raise RouteResolutionError(
+                "route_runtime_resolution_mismatch",
+                f"runtime_resolution={request_resolution!r} expected {route_resolution!r}",
+            )
 
 
 @router.post("/projects/{script_id}/motion_ref_requests/{client_request_id}/recover")
@@ -3830,6 +4706,13 @@ def create_provider_video_tasks(
     raw = request.model_dump(exclude_unset=True)
     raw.pop("client_request_id")
     raw.pop("batch_size", None)
+    route_admission = request.compute_route
+    raw.pop("compute_route", None)
+    if route_admission is not None:
+        try:
+            _validate_provider_route_admission(active_pipeline, script_id, raw, route_admission, request.batch_size)
+        except RouteResolutionError as exc:
+            return JSONResponse(status_code=422, content={"code": exc.code, "detail": str(exc)})
     try:
         result = active_pipeline.admit_provider_video_tasks_with_receipt(
             script_id, raw,
@@ -3879,10 +4762,26 @@ def create_video_task(
     script_id: str,
     request: CreateVideoTaskRequest,
     background_tasks: BackgroundTasks,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
     """Creates new video generation tasks."""
+    check_project_access(script_id, http_request, active_pipeline)
     try:
+        model_lower = (request.model or "").lower()
+        is_xiangongyun = (
+            model_lower.startswith("xiangongyun")
+            or model_lower.startswith("h3-")
+            or model_lower.startswith("h3/")
+            or "xiangongyun" in model_lower
+        )
+        xiangongyun_token: Optional[str] = None
+        if is_xiangongyun:
+            user = get_request_user(http_request)
+            platform = getattr(http_request.app.state, "platform_service", None)
+            if platform and user:
+                xiangongyun_token = platform.resolve_xiangongyun_token(user)
+
         tasks = []
         for _ in range(request.batch_size):
             script, task_id = active_pipeline.create_video_task(
@@ -3918,7 +4817,13 @@ def create_video_task(
                 tasks.append(created_task)
 
             # Add background processing
-            background_tasks.add_task(process_video_task, active_pipeline, script_id, task_id)
+            background_tasks.add_task(
+                process_video_task,
+                active_pipeline,
+                script_id,
+                task_id,
+                access_token=xiangongyun_token,
+            )
 
         return signed_response(tasks, runtime=active_pipeline)
 
@@ -3934,6 +4839,439 @@ def create_video_task(
     except Exception as e:
         logger.exception("An error occurred")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class XiangongyunBatchFrameItem(BaseModel):
+    frame_id: StrictStr
+    prompt: Optional[StrictStr] = None
+    image_url: Optional[StrictStr] = None
+    duration: int = 5
+    resolution: str = "768p"
+    generation_mode: str = "r2v"
+    reference_image_urls: List[StrictStr] = Field(default_factory=list)
+
+
+class XiangongyunBatchGenerateRequest(BaseModel):
+    items: List[XiangongyunBatchFrameItem]
+    instance_id: Optional[StrictStr] = None
+    auto_shutdown: bool = True
+    model: str = "xiangongyun-h3-r2v"
+
+
+class XiangongyunShutdownRequest(BaseModel):
+    instance_id: Optional[StrictStr] = None
+
+
+def run_xiangongyun_batch_worker(
+    active_pipeline: Any,
+    script_id: str,
+    batch_id: str,
+    access_token: str,
+    instance_id: str,
+    task_ids: List[str],
+    auto_shutdown: bool,
+):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from ...models.xiangongyun import XiangongyunH3Model
+    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry, XiangongyunManagerError
+    client = XiangongyunClient(access_token)
+
+    def _prewarm_images():
+        try:
+            script_obj = active_pipeline.get_script(script_id)
+            if not script_obj:
+                return
+            refs: List[str] = []
+            task_set = set(task_ids)
+            for vt in getattr(script_obj, "video_tasks", []) or []:
+                if getattr(vt, "id", None) in task_set:
+                    if getattr(vt, "image_url", None):
+                        refs.append(vt.image_url)
+                    refs.extend(getattr(vt, "reference_image_urls", []) or [])
+            unique_refs = list(dict.fromkeys(r for r in refs if r))
+            if not unique_refs:
+                return
+            prewarm_model = XiangongyunH3Model({"output_root": str(active_pipeline.data_dir), "access_token": access_token})
+            with ThreadPoolExecutor(max_workers=min(4, len(unique_refs))) as img_pool:
+                list(img_pool.map(prewarm_model._resolve_image_input, unique_refs))
+        except Exception as exc:
+            logger.debug(f"Prewarm images skipped: {exc}")
+
+    prewarm_thread = threading.Thread(target=_prewarm_images, daemon=True)
+    prewarm_thread.start()
+
+    try:
+        batch_registry.update_batch(batch_id, status="booting", current_step="正在检查或启动仙宫云实例...")
+        inst = client.get_instance(instance_id)
+        if not inst:
+            raise XiangongyunManagerError(f"未找到仙宫云实例 {instance_id}")
+
+        inst_status = str(inst.get("status", "")).lower()
+        if inst_status != "running":
+            from ...models.xiangongyun_manager import resolve_gpu_model_for_instance
+            matched_gpu = resolve_gpu_model_for_instance(inst)
+            batch_registry.update_batch(batch_id, status="booting", current_step=f"正在自动匹配算力 ({matched_gpu or 'H3 GPU'}) 并开机启动服务器 (约需1-2分钟)...")
+            client.boot_instance(instance_id, gpu_model=matched_gpu)
+        else:
+            batch_registry.update_batch(batch_id, status="booting", current_step="实例已开机，正在验证端口就绪...")
+
+        endpoint = client.wait_until_ready(instance_id, timeout_sec=300)
+        prewarm_thread.join(timeout=5.0)
+
+        # Collect any additional already-running GPU instances for parallel dispatch (zero extra cost)
+        endpoints = [endpoint]
+        try:
+            for extra_ep in client.list_running_endpoints():
+                if extra_ep not in endpoints:
+                    endpoints.append(extra_ep)
+        except Exception:
+            pass
+
+        worker_count = min(len(endpoints), max(1, len(task_ids)))
+        batch_registry.update_batch(
+            batch_id,
+            status="running",
+            current_step=f"服务器已就绪（{worker_count} 路并发），开始生成 {len(task_ids)} 个视频...",
+        )
+
+        completed_lock = threading.Lock()
+        completed_so_far = 0
+
+        def _run_one(idx: int, tid: str) -> None:
+            nonlocal completed_so_far
+            ep = endpoints[idx % len(endpoints)]
+            try:
+                active_pipeline.process_video_task(script_id, tid, endpoint=ep, access_token=access_token)
+            except Exception as e:
+                logger.error(f"Task {tid} in batch {batch_id} failed: {e}")
+            finally:
+                with completed_lock:
+                    completed_so_far += 1
+                    batch_registry.update_batch(
+                        batch_id,
+                        completed_count=completed_so_far,
+                        current_step=f"已完成 {completed_so_far}/{len(task_ids)} 个视频...",
+                    )
+
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futures = [pool.submit(_run_one, idx, tid) for idx, tid in enumerate(task_ids)]
+            for fut in as_completed(futures):
+                fut.result()
+
+        if auto_shutdown:
+            batch_registry.update_batch(batch_id, status="completed", current_step="批次已完成，正在后台关机释放 GPU 算力...")
+            threading.Thread(target=client.shutdown_release_gpu, args=(instance_id,), daemon=True).start()
+        else:
+            batch_registry.update_batch(batch_id, status="completed", current_step="批次已完成，服务器保持运行")
+    except Exception as exc:
+        logger.exception(f"Xiangongyun batch {batch_id} execution failed: {exc}")
+        batch_registry.update_batch(batch_id, status="failed", error=str(exc), current_step=f"批次异常终止: {exc}")
+        for task_id in task_ids:
+            try:
+                active_pipeline.mark_video_task_failed(script_id, task_id, f"仙宫云批次失败: {exc}")
+            except Exception:
+                pass
+        if auto_shutdown:
+            try:
+                client.shutdown_release_gpu(instance_id)
+            except Exception:
+                pass
+
+
+@router.get("/projects/{script_id}/xiangongyun/status")
+def get_xiangongyun_server_status(
+    script_id: str,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry
+    token = None
+    platform = getattr(request.app.state, "platform_service", None)
+    actor = get_request_user(request)
+    if platform and actor:
+        try:
+            token = platform.resolve_xiangongyun_token(actor)
+        except Exception:
+            token = None
+    if not token:
+        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+
+    active_batch = batch_registry.find_active_batch_for_project(script_id)
+    if not token:
+        return signed_response({
+            "verified": False,
+            "balance": None,
+            "instances": [],
+            "active_batch": active_batch,
+        }, runtime=active_pipeline)
+
+    try:
+        client = XiangongyunClient(token)
+        balance = client.get_balance()
+        raw_instances = client.list_instances()
+        safe_instances = [
+            {
+                "id": str(item.get("id")),
+                "name": str(item.get("name") or "H3 算力实例"),
+                "gpu_model": str(item.get("gpu_model") or "RTX 4090"),
+                "status": str(item.get("status") or "stopped"),
+                "price_per_hour": item.get("price_per_hour"),
+                "ip": item.get("public_ip") or item.get("ip"),
+                "port": item.get("port") or 8000,
+            }
+            for item in raw_instances
+        ]
+        return signed_response({
+            "verified": True,
+            "balance": balance,
+            "instances": safe_instances,
+            "active_batch": active_batch,
+        }, runtime=active_pipeline)
+    except Exception as exc:
+        logger.warning(f"Failed to fetch Xiangongyun status: {exc}")
+        return signed_response({
+            "verified": False,
+            "error": str(exc),
+            "balance": None,
+            "instances": [],
+            "active_batch": active_batch,
+        }, runtime=active_pipeline)
+
+
+@router.get("/projects/{script_id}/xiangongyun/batch/{batch_id}")
+def get_xiangongyun_batch_status(
+    script_id: str,
+    batch_id: str,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...models.xiangongyun_manager import batch_registry
+    batch = batch_registry.get_batch(batch_id)
+    if not batch or batch.get("project_id") != script_id:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return signed_response(batch, runtime=active_pipeline)
+
+
+@router.post("/projects/{script_id}/xiangongyun/batch_generate")
+def create_xiangongyun_batch(
+    script_id: str,
+    request: Request,
+    batch_req: XiangongyunBatchGenerateRequest,
+    background_tasks: BackgroundTasks,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry, MAX_BATCH_SIZE
+    if not batch_req.items:
+        raise HTTPException(status_code=400, detail="至少需要选择 1 个分镜进行生成")
+    if len(batch_req.items) > MAX_BATCH_SIZE:
+        raise HTTPException(status_code=400, detail=f"仙宫云单批次最多支持 {MAX_BATCH_SIZE} 个分镜视频，请分批提交")
+
+    token = None
+    platform = getattr(request.app.state, "platform_service", None)
+    actor = get_request_user(request)
+    if platform and actor:
+        try:
+            token = platform.resolve_xiangongyun_token(actor)
+        except Exception:
+            token = None
+    if not token:
+        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+
+    if not token:
+        raise HTTPException(status_code=400, detail="未检测到仙宫云凭证，请先在平台设置中绑定仙宫云账号")
+
+    client = XiangongyunClient(token)
+    try:
+        balance = client.get_balance()
+        if balance <= 0:
+            raise HTTPException(status_code=400, detail=f"仙宫云账户余额不足 (当前: ¥{balance:.2f})，请先充值")
+        instances = client.list_instances()
+        target_instance_id = batch_req.instance_id
+        if not target_instance_id:
+            if instances:
+                from ...models.xiangongyun_manager import select_best_h3_instance
+                matched_inst = select_best_h3_instance(instances)
+                target_instance_id = str(matched_inst.get("id")) if matched_inst else str(instances[0].get("id"))
+            else:
+                from ...models.xiangongyun_manager import ensure_h3_instance
+                target_instance_id, _, _ = ensure_h3_instance(client)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400 if "库存" in str(exc) else 502, detail=f"{exc}")
+
+    active_existing = batch_registry.find_active_batch_for_project(script_id)
+    if active_existing:
+        raise HTTPException(status_code=409, detail="当前项目已有正在执行的仙宫云批次，请等待其完成")
+
+    script = active_pipeline.get_script(script_id)
+    if not script:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    task_ids: List[str] = []
+    created_tasks: List[Any] = []
+    for item in batch_req.items:
+        frame = next((f for f in script.frames if f.id == item.frame_id), None)
+        if not frame:
+            raise HTTPException(status_code=400, detail=f"分镜 {item.frame_id} 不存在")
+
+        prompt = item.prompt or frame.prompt or ""
+        image_url = item.image_url or frame.image_url or ""
+        ref_images = list(item.reference_image_urls)
+        if batch_req.model.endswith("-r2v") and not ref_images:
+            def _selected_asset_url(asset_obj: Any, *container_names: str, fallback_attrs: tuple[str, ...] = ("image_url",)) -> Optional[str]:
+                for cname in container_names:
+                    container = getattr(asset_obj, cname, None)
+                    if not container:
+                        continue
+                    variants = getattr(container, "variants", None) or getattr(container, "image_variants", None) or []
+                    sel_id = getattr(container, "selected_id", None) or getattr(container, "selected_image_id", None)
+                    if sel_id and variants:
+                        match_v = next((v for v in variants if getattr(v, "id", None) == sel_id and getattr(v, "url", None)), None)
+                        if match_v:
+                            return match_v.url
+                    if variants and getattr(variants[0], "url", None):
+                        return variants[0].url
+                for attr in fallback_attrs:
+                    val = getattr(asset_obj, attr, None)
+                    if val:
+                        return val
+                return None
+
+            def _lookup_entity_url(entity_name: str) -> Optional[str]:
+                for char in getattr(script, "characters", []) or []:
+                    if getattr(char, "name", None) == entity_name:
+                        url = _selected_asset_url(
+                            char,
+                            "reference_sheet", "full_body", "full_body_asset", "head_shot", "headshot_asset",
+                            fallback_attrs=("full_body_image_url", "image_url", "avatar_url"),
+                        )
+                        if url:
+                            return url
+                for scene in getattr(script, "scenes", []) or []:
+                    if getattr(scene, "name", None) == entity_name:
+                        url = _selected_asset_url(scene, "image_asset", fallback_attrs=("image_url",))
+                        if url:
+                            return url
+                for prop in getattr(script, "props", []) or []:
+                    if getattr(prop, "name", None) == entity_name:
+                        url = _selected_asset_url(prop, "image_asset", fallback_attrs=("image_url",))
+                        if url:
+                            return url
+                return None
+
+            import re
+            seen_slots: set[str] = set()
+            for m in re.finditer(r"\[(?:character\d+|scene|prop):([^\]]+)\]", prompt):
+                ename = m.group(1)
+                if ename in seen_slots:
+                    continue
+                seen_slots.add(ename)
+                url = _lookup_entity_url(ename)
+                if url:
+                    ref_images.append(url)
+            if not ref_images:
+                for char in getattr(script, "characters", []) or []:
+                    if char.name and f"[{char.name}]" in prompt:
+                        url = _lookup_entity_url(char.name)
+                        if url:
+                            ref_images.append(url)
+                for scene in getattr(script, "scenes", []) or []:
+                    if scene.name and f"[{scene.name}]" in prompt:
+                        url = _lookup_entity_url(scene.name)
+                        if url:
+                            ref_images.append(url)
+            if not ref_images and frame.image_url:
+                ref_images.append(frame.image_url)
+
+        try:
+            updated_script, task_id = active_pipeline.create_video_task(
+                script_id=script_id,
+                image_url=image_url,
+                prompt=prompt,
+                frame_id=item.frame_id,
+                duration=item.duration,
+                resolution=item.resolution,
+                model=batch_req.model,
+                generation_mode=item.generation_mode,
+                reference_image_urls=ref_images if batch_req.model.endswith("-r2v") else None,
+            )
+            task_ids.append(task_id)
+            new_task = next((t for t in updated_script.video_tasks if t.id == task_id), None)
+            if new_task:
+                created_tasks.append(new_task)
+            script = updated_script
+        except ValueError as exc:
+            for created_id in task_ids:
+                try:
+                    active_pipeline.mark_video_task_failed(script_id, created_id, "批次准备失败")
+                except Exception:
+                    pass
+            raise HTTPException(status_code=400, detail=f"分镜校验失败: {exc}")
+
+    batch_id = str(uuid.uuid4())
+    batch_info = batch_registry.register_batch(
+        batch_id=batch_id,
+        project_id=script_id,
+        frame_ids=[it.frame_id for it in batch_req.items],
+        task_ids=task_ids,
+        instance_id=target_instance_id,
+        auto_shutdown=batch_req.auto_shutdown,
+    )
+
+    background_tasks.add_task(
+        run_xiangongyun_batch_worker,
+        active_pipeline=active_pipeline,
+        script_id=script_id,
+        batch_id=batch_id,
+        access_token=token,
+        instance_id=target_instance_id,
+        task_ids=task_ids,
+        auto_shutdown=batch_req.auto_shutdown,
+    )
+
+    return signed_response({
+        "batch_id": batch_id,
+        "instance_id": target_instance_id,
+        "total_count": len(task_ids),
+        "task_ids": task_ids,
+        "tasks": created_tasks,
+        "status": batch_info["status"],
+    }, runtime=active_pipeline)
+
+
+@router.post("/projects/{script_id}/xiangongyun/server/shutdown")
+def shutdown_xiangongyun_server(
+    script_id: str,
+    request: Request,
+    body: Optional[XiangongyunShutdownRequest] = None,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...models.xiangongyun_manager import XiangongyunClient
+    token = None
+    platform = getattr(request.app.state, "platform_service", None)
+    actor = get_request_user(request)
+    if platform and actor:
+        try:
+            token = platform.resolve_xiangongyun_token(actor)
+        except Exception:
+            token = None
+    if not token:
+        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+
+    if not token:
+        raise HTTPException(status_code=400, detail="未配置仙宫云 Access Token")
+
+    client = XiangongyunClient(token)
+    instance_id = body.instance_id if body else None
+    if not instance_id:
+        instances = client.list_instances()
+        running_inst = next((i for i in instances if str(i.get("status", "")).lower() == "running"), None)
+        if not running_inst:
+            return signed_response({"status": "no_running_instance", "message": "未发现正在运行的仙宫云实例"}, runtime=active_pipeline)
+        instance_id = str(running_inst["id"])
+
+    res = client.shutdown_release_gpu(instance_id)
+    return signed_response({"status": "shutdown_requested", "instance_id": instance_id, "result": res}, runtime=active_pipeline)
 
 
 _IMAGE_REQUEST_VALIDATION_DETAILS = (
@@ -4307,9 +5645,11 @@ class SelectVariantRequest(BaseModel):
 
 @router.post("/projects/{script_id}/assets/variant/select", response_model=Script)
 def select_asset_variant(script_id: str, request: SelectVariantRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Selects a specific variant for an asset."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         pipeline.select_asset_variant(
             script_id,
@@ -4318,7 +5658,7 @@ def select_asset_variant(script_id: str, request: SelectVariantRequest,
             request.variant_id,
             request.generation_type
         )
-        return get_project(script_id, pipeline=pipeline)
+        return get_project(script_id, request=http_request, pipeline=pipeline)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except StorageError:
@@ -4333,9 +5673,11 @@ class DeleteVariantRequest(BaseModel):
 
 @router.post("/projects/{script_id}/assets/variant/delete", response_model=Script)
 def delete_asset_variant(script_id: str, request: DeleteVariantRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Deletes a specific variant from an asset."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         pipeline.delete_asset_variant(
             script_id,
@@ -4343,7 +5685,7 @@ def delete_asset_variant(script_id: str, request: DeleteVariantRequest,
             request.asset_type,
             request.variant_id
         )
-        return get_project(script_id, pipeline=pipeline)
+        return get_project(script_id, request=http_request, pipeline=pipeline)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except StorageError:
@@ -4361,9 +5703,11 @@ class FavoriteVariantRequest(BaseModel):
 
 @router.post("/projects/{script_id}/assets/variant/favorite", response_model=Script)
 def toggle_variant_favorite(script_id: str, request: FavoriteVariantRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Toggles the favorite status of a variant. Favorited variants won't be auto-deleted when limit is reached."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         pipeline.toggle_variant_favorite(
             script_id,
@@ -4373,7 +5717,7 @@ def toggle_variant_favorite(script_id: str, request: FavoriteVariantRequest,
             request.is_favorited,
             request.generation_type
         )
-        return get_project(script_id, pipeline=pipeline)
+        return get_project(script_id, request=http_request, pipeline=pipeline)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except StorageError:
@@ -4480,12 +5824,14 @@ class BindVoiceRequest(BaseModel):
 
 @router.post("/projects/{script_id}/characters/{char_id}/voice", response_model=Script)
 def bind_voice(script_id: str, char_id: str, request: BindVoiceRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Binds a voice to a character."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         pipeline.bind_voice(script_id, char_id, request.voice_id, request.voice_name)
-        return get_project(script_id, pipeline=pipeline)
+        return get_project(script_id, request=http_request, pipeline=pipeline)
     except ValueError as exc:
         raise _setting_http_error(exc) from exc
     except StorageError:
@@ -4502,12 +5848,14 @@ class UpdateVoiceParamsRequest(BaseModel):
 
 @router.put("/projects/{script_id}/characters/{char_id}/voice_params", response_model=Script)
 def update_voice_params(script_id: str, char_id: str, request: UpdateVoiceParamsRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Updates voice parameters for a character."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         pipeline.update_voice_params(script_id, char_id, **request.model_dump())
-        return get_project(script_id, pipeline=pipeline)
+        return get_project(script_id, request=http_request, pipeline=pipeline)
     except ValueError as exc:
         raise _setting_http_error(exc) from exc
 
@@ -4964,6 +6312,11 @@ class UpdateFrameRequest(BaseModel):
     shot_size: Optional[str] = None
     camera_movement_description: Optional[str] = None
     transition_hint: Optional[str] = None
+    shot_type: Optional[Literal[
+        "consistency_long", "action_hard", "emotion_closeup", "dialogue_av", "hero_cover", "filler"
+    ]] = None
+    urgency: Optional[Literal["high", "low"]] = None
+    stage: Optional[Literal["draft", "final", "post"]] = None
 
 @router.post("/projects/{script_id}/frames/update", response_model=Script)
 def update_frame(script_id: str, request: UpdateFrameRequest,
@@ -4986,6 +6339,9 @@ def update_frame(script_id: str, request: UpdateFrameRequest,
             shot_size=request.shot_size,
             camera_movement_description=request.camera_movement_description,
             transition_hint=request.transition_hint,
+            shot_type=request.shot_type,
+            urgency=request.urgency,
+            stage=request.stage,
         )
         return signed_response(updated_script, runtime=pipeline)
     except ValueError as e:
@@ -5724,13 +7080,25 @@ def _check_mulerun_cli_status(request: Request) -> bool:
 def trigger_mulerun_login(request: Request):
     """Open OAuth using only the current application's owned CLI profile."""
     if shutil.which("mulerun") is None:
-        raise HTTPException(status_code=400, detail="MuleRun CLI 未安装。请先运行: npm i -g @mulerunai/cli")
+        raise HTTPException(
+            status_code=400,
+            detail="MuleRun CLI 未安装。请在终端执行 npm i -g @mulerunai/cli，或直接在下方配置 MULEROUTER_API_KEY（推荐，免装 CLI）。"
+        )
     try:
         started = _mulerun_login_session(request).start()
         return {"status": "ok", "message": "浏览器已打开，请完成登录" if started else "登录正在进行，请完成当前登录"}
     except Exception:
         # CLI failures must not echo tokens, command lines or profile contents.
         raise HTTPException(status_code=503, detail="无法启动当前环境的 MuleRun 登录，请重试") from None
+
+
+@router.post("/config/mulerun-login/cancel")
+def cancel_mulerun_login(request: Request):
+    """Cancel any active CLI login subprocess without closing the session permanently."""
+    session = _mulerun_login_session(request)
+    if session is not None:
+        session.cancel()
+    return {"status": "ok", "message": "已取消当前登录"}
 
 
 # Credential-like env fields that must never be returned in plaintext.
@@ -5742,6 +7110,7 @@ SECRET_FIELDS = {
     "KLING_SECRET_KEY",
     "VIDU_API_KEY",
     "MULEROUTER_API_KEY",
+    "MINIMAX_API_KEY",
 }
 
 # Bullet sentinel: never appears in a real key, so the save path can detect an
@@ -5794,6 +7163,7 @@ def get_env_config(request: Request):
             "KLING_SECRET_KEY": _mask_secret(env.get("KLING_SECRET_KEY")),
             "VIDU_API_KEY": _mask_secret(env.get("VIDU_API_KEY")),
             "MULEROUTER_API_KEY": _mask_secret(env.get("MULEROUTER_API_KEY")),
+            "MINIMAX_API_KEY": _mask_secret(env.get("MINIMAX_API_KEY")),
             # Non-secret config.
             "OSS_BUCKET_NAME": env.get("OSS_BUCKET_NAME", ""),
             "OSS_ENDPOINT": env.get("OSS_ENDPOINT", ""),

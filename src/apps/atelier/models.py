@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 
 from ...models.provider_execution import ProviderExecutionRecord
 from .product_skills import AtelierProductSkillSnapshot
+from .skill_runtime import SkillExecutionBinding
+from .paid_admission import PaidAdmissionIntent
 
 
 class AtelierApprovalMode(str, Enum):
@@ -553,6 +555,11 @@ class AtelierNode(BaseModel):
     id: str = Field(..., description="Unique node identifier")
     project_id: str = Field(..., description="Parent Atelier project ID")
     type: str = Field("idea", description="Node type, for example idea/image/video/audio/workflow")
+    shot_type: Literal[
+        "consistency_long", "action_hard", "emotion_closeup", "dialogue_av", "hero_cover", "filler"
+    ] = Field("consistency_long", description="Compute routing shot type for video nodes")
+    urgency: Literal["high", "low"] = Field("low", description="Compute routing urgency for video nodes")
+    stage: Literal["draft", "final", "post"] = Field("draft", description="Compute routing stage for video nodes")
     title: str = Field("", description="Short visible node title")
     prompt: str = Field("", description="Generation or planning prompt attached to this node")
     status: str = Field("draft", description="draft/pending/processing/completed/failed")
@@ -579,6 +586,17 @@ class AtelierNode(BaseModel):
     created_by: str = Field("user", description="user or agent")
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
+
+    @model_serializer(mode="wrap")
+    def _serialize_compute_route_tags(self, handler):
+        data = handler(self)
+        if data.get("shot_type") == "consistency_long":
+            data.pop("shot_type", None)
+        if data.get("urgency") == "low":
+            data.pop("urgency", None)
+        if data.get("stage") == "draft":
+            data.pop("stage", None)
+        return data
 
 
 class AtelierCandidateJudgment(BaseModel):
@@ -686,6 +704,7 @@ class AtelierGenerationAttempt(BaseModel):
     input_media: list[AtelierGenerationMediaSource] | None = None
     output_ref: str | None = Field(None, min_length=1)
     provider_execution: ProviderExecutionRecord
+    skill_binding: SkillExecutionBinding | None = None
     agent_authorization_ref: AtelierAgentAuthorizationRef | None = None
     created_at: float = Field(..., allow_inf_nan=False)
     updated_at: float = Field(..., allow_inf_nan=False)
@@ -738,6 +757,21 @@ class AtelierGenerationAttempt(BaseModel):
         return data
 
 
+class MediaCreditBinding(BaseModel):
+    """Frozen platform-credit reservation identity for one media request."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reservation_id: str = Field(..., min_length=1)
+    pricing_version: str = Field(..., min_length=1)
+    estimated_credits: int = Field(..., ge=0, strict=True)
+    provider: str = Field(..., min_length=1)
+    model: str = Field(..., min_length=1)
+    media_kind: Literal["image", "video", "audio"]
+    units: int = Field(..., ge=1, strict=True)
+    status: Literal["reserved", "settled", "released", "unknown"] = "reserved"
+
+
 class AtelierMediaGenerationAttempt(BaseModel):
     """Dormant strict image/audio generation attempt; not wired to public routes yet."""
 
@@ -755,6 +789,7 @@ class AtelierMediaGenerationAttempt(BaseModel):
     error_code: str | None = Field(None, min_length=1, max_length=128)
     output_ref: str | None = Field(None, min_length=1)
     provider_execution: ProviderExecutionRecord
+    credit_binding: MediaCreditBinding | None = None
     created_at: float = Field(..., allow_inf_nan=False)
     updated_at: float = Field(..., allow_inf_nan=False)
 
@@ -776,6 +811,13 @@ class AtelierMediaGenerationAttempt(BaseModel):
         elif self.output_ref is not None:
             raise ValueError("Atelier unfinished media generation output_ref must be null")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_media_attempt(self, handler):
+        data = handler(self)
+        if data.get("credit_binding") is None:
+            data.pop("credit_binding", None)
+        return data
 
 
 class AtelierGenerationRequestReceiptMember(BaseModel):
@@ -803,6 +845,7 @@ class AtelierGenerationRequestReceipt(BaseModel):
     candidate_id: str | None = Field(None, min_length=1)
     attempt_id: str | None = Field(None, min_length=1)
     execution_fingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    media_credit_binding: MediaCreditBinding | None = None
     members: list[AtelierGenerationRequestReceiptMember] | None = None
     base_revision: int = Field(..., ge=0, strict=True)
     committed_revision: int = Field(..., ge=0, strict=True)
@@ -844,6 +887,8 @@ class AtelierGenerationRequestReceipt(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize_generation_receipt(self, handler):
         data = handler(self)
+        if data.get("media_credit_binding") is None:
+            data.pop("media_credit_binding", None)
         if data.get("schema_version") == 1:
             data.pop("members", None)
         else:
@@ -1163,6 +1208,7 @@ class AtelierImportProvenance(BaseModel):
 
 class AtelierProject(BaseModel):
     id: str = Field(..., description="Unique Atelier project ID")
+    owner_user_id: str | None = Field(None, description="Platform user ID of the owner")
     title: str = Field(..., description="Canvas project title")
     description: str = Field("", description="Canvas project description")
     source_project_id: str | None = Field(None, description="Optional Studio project ID used as a seed")
@@ -1187,6 +1233,7 @@ class AtelierProject(BaseModel):
     sequence_export_jobs: list[AtelierSequenceExportJob] = Field(default_factory=list)
     generation_attempts: list[AtelierGenerationAttempt | AtelierMediaGenerationAttempt] = Field(default_factory=list)
     generation_request_receipts: list[AtelierGenerationRequestReceipt] = Field(default_factory=list)
+    paid_admission_intents: list[PaidAdmissionIntent] = Field(default_factory=list)
     candidate_judgments: list[AtelierCandidateJudgment] = Field(default_factory=list)
     import_provenance: AtelierImportProvenance | None = None
     agent_compaction_summary: str | None = Field(
@@ -1223,6 +1270,8 @@ class AtelierProject(BaseModel):
         data = handler(self)
         if not data.get("candidate_judgments"):
             data.pop("candidate_judgments", None)
+        if not data.get("paid_admission_intents"):
+            data.pop("paid_admission_intents", None)
         if data.get("import_provenance") is None:
             data.pop("import_provenance", None)
         return data

@@ -165,3 +165,322 @@ def test_atelier_mutations_obey_access_storage_identity_and_safe_validation(tmp_
             assert 'Infinity' not in rejected.text
         assert client.get(item, headers=headers).json()['revision'] == 0
         assert len(json.loads((tmp_path / 'atelier_projects.json').read_text())) == 1
+
+def test_paid_admission_resolver_is_platform_gated(tmp_path, monkeypatch):
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=False)))
+    disabled = make_app(tmp_path / "disabled")
+    assert not hasattr(disabled.state, "paid_admission_request_resolver")
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    enabled = make_app(
+        tmp_path / "enabled",
+        paid_admission_callbacks_factory=lambda **context: {},
+    )
+    assert hasattr(enabled.state, "paid_admission_request_resolver")
+
+def test_enabled_app_resolver_rejects_request_owner_mismatch(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    def callbacks(**context):
+        return {
+            "save_receipt": lambda identity: None,
+            "reserve_credits": lambda identity: "r1",
+            "submit_provider": lambda identity: "h1",
+            "save_handle": lambda identity, handle: None,
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    resolver = app.state.paid_admission_request_resolver
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "r1")
+    with pytest.raises(ValueError, match="ownership_mismatch"):
+        resolver(actor_user_id="u2", identity=identity, project_owner_id="p1", attempt_owner_id="a1")
+
+def test_enabled_app_resolver_runs_valid_paid_admission_callbacks_in_order(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    events = []
+    def callbacks(**context):
+        return {
+            "save_receipt": lambda identity: events.append(("receipt", identity)),
+            "reserve_credits": lambda identity: events.append(("reserve", identity)) or "r1",
+            "submit_provider": lambda identity: events.append(("submit", identity)) or "h1",
+            "save_handle": lambda identity, handle: events.append(("handle", identity, handle)),
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "r1")
+    result = app.state.paid_admission_request_resolver(
+        actor_user_id="u1", identity=identity, project_owner_id="p1", attempt_owner_id="a1",
+    ).start_for_identity(identity)
+    assert result.state is PaidAdmissionState.SUCCEEDED
+    assert [event[0] for event in events] == ["receipt", "reserve", "submit", "handle"]
+    assert all(event[1] is identity for event in events)
+
+@pytest.mark.parametrize("failure", ["submit", "handle"])
+def test_app_paid_admission_failures_preserve_unknown_state(tmp_path, monkeypatch, failure):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    def callbacks(**context):
+        def submit(identity):
+            if failure == "submit":
+                raise RuntimeError("provider timeout")
+            return "h1"
+        def save_handle(identity, handle):
+            if failure == "handle":
+                raise RuntimeError("receipt disk failure")
+        return {
+            "save_receipt": lambda identity: None,
+            "reserve_credits": lambda identity: "r1",
+            "submit_provider": submit,
+            "save_handle": save_handle,
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "r1")
+    result = app.state.paid_admission_request_resolver(
+        actor_user_id="u1", identity=identity, project_owner_id="p1", attempt_owner_id="a1",
+    ).start_for_identity(identity)
+    assert result.state is PaidAdmissionState.UNKNOWN
+
+@pytest.mark.parametrize("failure", ["receipt", "reserve"])
+def test_app_paid_admission_pre_submit_failures_do_not_submit(tmp_path, monkeypatch, failure):
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    events = []
+    def callbacks(**context):
+        def save_receipt(identity):
+            events.append("receipt")
+            if failure == "receipt":
+                raise RuntimeError("receipt storage failure")
+        def reserve(identity):
+            events.append("reserve")
+            if failure == "reserve":
+                raise RuntimeError("credit service failure")
+            return "r1"
+        return {
+            "save_receipt": save_receipt,
+            "reserve_credits": reserve,
+            "submit_provider": lambda identity: events.append("submit") or "h1",
+            "save_handle": lambda identity, handle: events.append("handle"),
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "r1")
+    resolver = app.state.paid_admission_request_resolver(
+        actor_user_id="u1", identity=identity, project_owner_id="p1", attempt_owner_id="a1",
+    )
+    with pytest.raises(RuntimeError):
+        resolver.start_for_identity(identity)
+    assert events == ["receipt"] if failure == "receipt" else events == ["receipt", "reserve"]
+
+def test_app_resolver_can_use_real_platform_credit_callback(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.comic_gen.paid_admission_composition import make_platform_credit_reserver
+    from src.apps.platform.config import PlatformConfig
+    from src.apps.platform.service import PlatformService
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    platform = PlatformService(PlatformConfig(enabled=True, database_url=f"sqlite:///{tmp_path / 'credits.db'}"))
+    admin = platform.register("admin", "a" * 12, role="admin")
+    actor = platform.register("creator", "b" * 12)
+    platform.grant_credits(admin, actor["id"], 20, "test", "grant-app-1")
+    events = []
+    def callbacks(**context):
+        reserve = make_platform_credit_reserver(
+            actor_for_user=lambda user_id: actor,
+            reserve_credits=lambda *args: platform.reserve_credits(*args),
+            estimated_credits=5,
+            pricing_version="pricing-app-v1",
+        )
+        return {
+            "save_receipt": lambda identity: events.append("receipt"),
+            "reserve_credits": reserve,
+            "submit_provider": lambda identity: events.append("submit") or "handle-1",
+            "save_handle": lambda identity, handle: events.append(("handle", handle)),
+            "release_credits": lambda reservation: platform.release_credits(actor, reservation),
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path / "app", paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity(actor["id"], "project-1", "attempt-1", "request-app-1")
+    result = app.state.paid_admission_request_resolver(
+        actor_user_id=actor["id"], identity=identity, project_owner_id="project-1", attempt_owner_id="attempt-1",
+    ).start_for_identity(identity)
+    assert result.state is PaidAdmissionState.SUCCEEDED
+    assert events == ["receipt", "submit", ("handle", "handle-1")]
+    assert platform.credit_balance(actor)["available_credits"] == 15
+
+def test_app_resolver_replay_does_not_reserve_or_submit_again(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.comic_gen.paid_admission_composition import make_platform_credit_reserver
+    from src.apps.platform.config import PlatformConfig
+    from src.apps.platform.service import PlatformService
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    platform = PlatformService(PlatformConfig(enabled=True, database_url=f"sqlite:///{tmp_path / 'credits.db'}"))
+    admin = platform.register("admin", "a" * 12, role="admin")
+    actor = platform.register("creator", "b" * 12)
+    platform.grant_credits(admin, actor["id"], 20, "test", "grant-replay-1")
+    receipts = {}
+    events = []
+    def callbacks(**context):
+        reserve = make_platform_credit_reserver(
+            actor_for_user=lambda user_id: actor,
+            reserve_credits=lambda *args: platform.reserve_credits(*args),
+            estimated_credits=5,
+            pricing_version="pricing-replay-v1",
+        )
+        def save_receipt(identity):
+            receipts[identity.request_key] = {"request_fingerprint": identity.request_key, "reservation_id": "r1", "provider_handle": "h1"}
+            events.append("receipt")
+        return {
+            "save_receipt": save_receipt,
+            "reserve_credits": reserve,
+            "submit_provider": lambda identity: events.append("submit") or "h1",
+            "save_handle": lambda identity, handle: None,
+            "release_credits": lambda reservation: platform.release_credits(actor, reservation),
+            "load_receipt": lambda key: receipts[key],
+            "load_reservation": lambda key: {"idempotency_key": key, "reservation_id": "r1", "state": "succeeded"},
+            "query_provider": lambda handle, scope: None,
+        }
+    app = make_app(tmp_path / "app", paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity(actor["id"], "project-1", "attempt-1", "request-replay-1")
+    coordinator = app.state.paid_admission_request_resolver(
+        actor_user_id=actor["id"], identity=identity, project_owner_id="project-1", attempt_owner_id="attempt-1",
+    )
+    assert coordinator.start_for_identity(identity).state is PaidAdmissionState.SUCCEEDED
+    replay = coordinator.replay(request_key=identity.request_key)
+    assert replay.state is PaidAdmissionState.SUCCEEDED
+    assert events == ["receipt", "submit"]
+
+def test_app_unknown_recovery_queries_without_reserve_or_submit(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.comic_gen.paid_admission_composition import make_platform_credit_reserver
+    from src.apps.platform.config import PlatformConfig
+    from src.apps.platform.service import PlatformService
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    platform = PlatformService(PlatformConfig(enabled=True, database_url=f"sqlite:///{tmp_path / 'credits.db'}"))
+    admin = platform.register("admin", "a" * 12, role="admin")
+    actor = platform.register("creator", "b" * 12)
+    platform.grant_credits(admin, actor["id"], 20, "test", "grant-unknown-1")
+    events = []
+    def callbacks(**context):
+        reserve = make_platform_credit_reserver(
+            actor_for_user=lambda user_id: actor,
+            reserve_credits=lambda *args: platform.reserve_credits(*args),
+            estimated_credits=5,
+            pricing_version="pricing-unknown-v1",
+        )
+        return {
+            "save_receipt": lambda identity: events.append("receipt"),
+            "reserve_credits": reserve,
+            "submit_provider": lambda identity: events.append("submit") or "h1",
+            "save_handle": lambda identity, handle: (_ for _ in ()).throw(RuntimeError("handle save failed")),
+            "release_credits": lambda reservation: platform.release_credits(actor, reservation),
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: events.append(("query", handle, scope)) or {"status": "succeeded"},
+        }
+    app = make_app(tmp_path / "app", paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity(actor["id"], "project-1", "attempt-1", "request-unknown-1")
+    coordinator = app.state.paid_admission_request_resolver(
+        actor_user_id=actor["id"], identity=identity, project_owner_id="project-1", attempt_owner_id="attempt-1",
+    )
+    result = coordinator.start_for_identity(identity)
+    assert result.state is PaidAdmissionState.UNKNOWN
+    recovered = coordinator.recover_unknown(
+        state=PaidAdmissionState.UNKNOWN,
+        reservation_id=result.reservation_id,
+        provider_handle=result.provider_handle,
+        query_identity={"provider": "p", "account": "a", "region": "r", "workspace": "w", "endpoint": "e"},
+    )
+    assert recovered.state is PaidAdmissionState.HANDLE_SAVED
+    assert events == ["receipt", "submit", ("query", "h1", {"provider": "p", "account": "a", "region": "r", "workspace": "w", "endpoint": "e"})]
+    assert platform.credit_balance(actor)["available_credits"] == 15
+
+def test_app_unknown_recovery_without_query_identity_stays_manual(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission import PaidAdmissionState
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    events = []
+    def callbacks(**context):
+        return {
+            "save_receipt": lambda identity: None,
+            "reserve_credits": lambda identity: "r1",
+            "submit_provider": lambda identity: "h1",
+            "save_handle": lambda identity, handle: None,
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {},
+            "load_reservation": lambda key: {},
+            "query_provider": lambda handle, scope: events.append("query") or pytest.fail("query must not run"),
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "request-manual-1")
+    coordinator = app.state.paid_admission_request_resolver(
+        actor_user_id="u1", identity=identity, project_owner_id="p1", attempt_owner_id="a1",
+    )
+    result = coordinator.recover_unknown(
+        state=PaidAdmissionState.UNKNOWN,
+        reservation_id="r1",
+        provider_handle="h1",
+        query_identity=None,
+    )
+    assert result.state is PaidAdmissionState.UNKNOWN
+    assert result.error == "provider_query_identity_unavailable"
+    assert events == []
+
+def test_app_replay_rejects_receipt_reservation_mismatch(tmp_path, monkeypatch):
+    from src.apps.atelier.paid_admission_coordinator import PaidAdmissionIdentity
+    from src.apps.platform.config import PlatformConfig
+
+    monkeypatch.setattr("src.apps.comic_gen.api.PlatformConfig.from_env", classmethod(lambda cls: PlatformConfig(enabled=True)))
+    def callbacks(**context):
+        return {
+            "save_receipt": lambda identity: None,
+            "reserve_credits": lambda identity: "r1",
+            "submit_provider": lambda identity: "h1",
+            "save_handle": lambda identity, handle: None,
+            "release_credits": lambda reservation: None,
+            "load_receipt": lambda key: {"request_fingerprint": key, "reservation_id": "r1", "provider_handle": "h1"},
+            "load_reservation": lambda key: {"idempotency_key": key, "reservation_id": "r2", "state": "succeeded"},
+            "query_provider": lambda handle, scope: pytest.fail("mismatch must not query"),
+        }
+    app = make_app(tmp_path, paid_admission_callbacks_factory=callbacks)
+    identity = PaidAdmissionIdentity("u1", "p1", "a1", "request-mismatch-1")
+    coordinator = app.state.paid_admission_request_resolver(
+        actor_user_id="u1", identity=identity, project_owner_id="p1", attempt_owner_id="a1",
+    )
+    with pytest.raises(ValueError, match="replay_reservation_mismatch"):
+        coordinator.replay(request_key=identity.request_key)
