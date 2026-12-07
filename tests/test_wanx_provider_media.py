@@ -158,12 +158,50 @@ class TestWanxProviderMediaIntegration:
             output_path=str(output_root / "video" / "wanx_r2v.mp4"),
             model_name="wan2.6-r2v",
             ref_video_urls=[ref_video_path],
+            ratio="9:16",
         )
 
         assert captured["create_payload"]["input"]["reference_video_urls"] == [
             "oss://dashscope-temp/ref-video-001"
         ]
+        assert captured["create_payload"]["parameters"] == {
+            "duration": 5, "audio": True, "shot_type": "multi", "size": "1280*720",
+        }
         assert captured["create_headers"]["X-DashScope-OssResourceResolve"] == "enable"
+
+    def test_wan26_r2v_http_keeps_explicit_ratio_and_legacy_options(self, monkeypatch, tmp_path):
+        model = WanxModel({"output_root": str(tmp_path)}, env={"DASHSCOPE_API_KEY": "test-key"})
+        captured = {}
+        _install_fake_requests(monkeypatch, captured)
+        model._generate_wan_r2v_http(
+            "demo", ["https://example.com/ref.mp4"], ratio="9:16", audio=False, shot_type="single",
+        )
+        assert captured["create_payload"]["parameters"] == {
+            "duration": 5, "audio": False, "shot_type": "single", "ratio": "9:16",
+        }
+
+    def test_wan27_r2v_generate_posts_ordered_reference_images(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("DASHSCOPE_API_KEY", "test-key")
+        _install_fake_uploader(monkeypatch, configured=False)
+        captured = {}
+        _install_fake_requests(monkeypatch, captured)
+        model = WanxModel({"output_root": str(tmp_path), "params": {}})
+        refs = ["https://example.com/second.png", "https://example.com/first.png"]
+
+        model.generate(
+            prompt="Image 1 meets Image 2", output_path=str(tmp_path / "out.mp4"),
+            model_name="wan2.7-r2v", ref_image_urls=refs, duration=6, ratio="9:16",
+            resolution="720p", seed=0,
+        )
+
+        assert captured["create_payload"] == {
+            "model": "wan2.7-r2v",
+            "input": {
+                "prompt": "Image 1 meets Image 2",
+                "media": [{"type": "reference_image", "url": url} for url in refs],
+            },
+            "parameters": {"duration": 6, "resolution": "720P", "ratio": "9:16", "seed": 0},
+        }
 
     def test_i2v_object_key_with_oss_configured_uses_signed_url(self, monkeypatch, tmp_path):
         monkeypatch.setenv("DASHSCOPE_API_KEY", "test-key")
