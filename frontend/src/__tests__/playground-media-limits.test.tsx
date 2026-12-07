@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MediaInput from "@/components/modules/playground/MediaInput";
 import PlaygroundPage from "@/components/modules/playground/PlaygroundPage";
 import { usePlaygroundStore, type PlaygroundMode } from "@/components/modules/playground/usePlaygroundStore";
+import { API_URL } from "@/lib/apiUrl";
 import { activateRuntimeEnvironment, clearRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 
 const playgroundApiMock = vi.hoisted(() => ({
@@ -104,6 +105,33 @@ describe("Playground media limits", () => {
         vi.restoreAllMocks();
         clearRuntimeEnvironment();
         localStorage.clear();
+    });
+
+    it.each([
+        "playground/uploads/frame.png",
+        "output/playground/uploads/frame.png",
+        "output\\playground\\uploads\\frame.png",
+        "/output/playground/uploads/frame.png",
+        "files/playground/uploads/frame.png",
+        "/files/playground/uploads/frame.png",
+    ])("previews the uploaded image at the backend while retaining receipt %s", async (path) => {
+        playgroundApiMock.uploadMedia.mockResolvedValueOnce({ path });
+        const view = render(<MediaInput />);
+        fireEvent.change(fileInput(view.container), { target: { files: [file("frame.png")] } });
+
+        await waitFor(() => expect(usePlaygroundStore.getState().inputMedia).toEqual([path]));
+        expect(view.container.querySelector("img")).toHaveAttribute("src", API_URL + "/files/playground/uploads/frame.png");
+    });
+
+    it("resolves a single video preview without rewriting absolute media URLs or other frontend routes", () => {
+        const remote = "https://cdn.example.test/frame.mp4?token=a%2Fb";
+        resetStore({ mode: "v2v", inputMedia: ["output\\playground\\uploads\\clip.mp4"] });
+        const view = render(<MediaInput />);
+        expect(view.container.querySelector("video")).toHaveAttribute("src", API_URL + "/files/playground/uploads/clip.mp4");
+        for (const path of [remote, "blob:https://example.test/id", "/assets/styles/frame.png"]) {
+            act(() => usePlaygroundStore.getState().setInputMedia([path]));
+            expect(view.container.querySelector("video, img")).toHaveAttribute("src", path);
+        }
     });
 
     it("rejects unsupported Kling uploads before transfer and keeps the existing reference", async () => {

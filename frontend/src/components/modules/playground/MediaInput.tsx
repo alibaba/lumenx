@@ -94,7 +94,7 @@ const ACTION_BTN_CLASS =
 // ---------------------------------------------------------------------------
 
 function getFileName(path: string): string {
-  const parts = path.split('/');
+  const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] || path;
 }
 
@@ -113,13 +113,13 @@ function isSameRuntime(environment: RuntimeEnvironment | null): boolean {
   return isCurrentRuntimeEnvironment(environment.key, environment.generation);
 }
 
-// Resolve a stored media path to a browser-loadable URL. Local `output/...` paths
-// are served via the backend /files static mount; absolute (http(s)/blob/data) and
-// root-relative (/files/...) URLs pass through untouched. The raw path is still kept
-// in store state + the generate payload — only the <img>/<video> src is resolved.
+// Resolve legacy upload spellings for display; generation uses the stored receipt.
 function resolveMediaSrc(path: string): string {
-  if (/^(https?:|blob:|data:|\/)/i.test(path)) return path;
-  return `${API_URL}/files/${path.replace(/^output\//, '')}`;
+  if (/^(https?:|blob:|data:)/i.test(path)) return path;
+  const normalized = path.replace(/\\/g, '/');
+  const mountPrefix = /^\/?(?:output|files)\//;
+  if (path.startsWith('/') && !mountPrefix.test(normalized)) return path;
+  return `${API_URL}/files/${normalized.replace(mountPrefix, '')}`;
 }
 
 // ---------------------------------------------------------------------------
