@@ -16,6 +16,7 @@ COPY src/ src/
 # Model defaults validate the executable catalog and its local API snapshot.
 COPY config/model_catalog/ config/model_catalog/
 COPY docs/1-api-reference/aliyun-wan3-shared-execution-2026-10-12.md docs/1-api-reference/aliyun-wan3-shared-execution-2026-10-12.md
+COPY docs/1-api-reference/aliyun-happywan-2026-12-08.md docs/1-api-reference/aliyun-happywan-2026-12-08.md
 
 # Runtime configuration, logs and media belong to the persistent user root.
 RUN mkdir -p /var/lib/lumenx
