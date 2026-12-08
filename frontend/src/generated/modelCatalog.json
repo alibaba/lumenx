@@ -6,6 +6,8 @@
       "happyhorse-1.1-i2v": "happyhorse/happyhorse-1.1-video#i2v",
       "happyhorse-1.1-r2v": "happyhorse/happyhorse-1.1-video#r2v",
       "happyhorse-1.1-t2v": "happyhorse/happyhorse-1.1-t2v#t2v",
+      "happywan": "happywan/happywan#video",
+      "happywan-prime": "happywan/happywan-prime#video",
       "kling-v3-i2v": "kling/kling-v3-video#i2v",
       "kling-v3-r2v": "kling/kling-v3-video#r2v",
       "pixverse-c1-i2v": "pixverse/pixverse-c1-video#i2v",
@@ -143,6 +145,50 @@
         },
         "image_input_mode": {
           "dashscope": "dashscope_temp_file_url"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      }
+    },
+    "happywan": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "display_name": "HappyWan",
+      "docs": {
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ]
+      },
+      "family": "happywan",
+      "models": [
+        "happywan",
+        "happywan-prime"
+      ],
+      "provider": "aliyun",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "supported_backends": [
+        "dashscope"
+      ],
+      "supported_modalities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
         },
         "reference_video_input_mode": {
           "dashscope": "dashscope_temp_file_url"
@@ -687,6 +733,126 @@
         },
         "image_input_mode": {
           "dashscope": "dashscope_temp_file_url"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      }
+    },
+    "happywan/happywan": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Workspace video generation with ordered frames, references, editing and extension.",
+      "display_name": "HappyWan",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "family": "happywan",
+      "id": "happywan/happywan",
+      "legacy_model_ids": [
+        "happywan"
+      ],
+      "modes": [
+        "happywan/happywan#video"
+      ],
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "runtime": {
+        "dashscope": {
+          "api_model_id": "happywan",
+          "gateway": "dashscope_workspace"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "supported_modalities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      }
+    },
+    "happywan/happywan-prime": {
+      "backend_env_key": null,
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Faster HappyWan workspace video generation with the same media capabilities.",
+      "display_name": "HappyWan Prime",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "family": "happywan",
+      "id": "happywan/happywan-prime",
+      "legacy_model_ids": [
+        "happywan-prime"
+      ],
+      "modes": [
+        "happywan/happywan-prime#video"
+      ],
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "runtime": {
+        "dashscope": {
+          "api_model_id": "happywan-prime",
+          "gateway": "dashscope_workspace"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "supported_modalities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
         },
         "reference_video_input_mode": {
           "dashscope": "dashscope_temp_file_url"
@@ -2766,6 +2932,236 @@
         "recommended": true,
         "selection_group": "i2v",
         "visible_in": []
+      }
+    },
+    "happywan": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Workspace video generation with ordered frames, references, editing and extension.",
+      "display_name": "HappyWan",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "duration": {
+        "default": -1,
+        "max": 45,
+        "min": 2,
+        "step": 1,
+        "supports_auto": true,
+        "type": "slider"
+      },
+      "family": "happywan",
+      "id": "happywan",
+      "inputs": {
+        "media": {
+          "ordered": true,
+          "roles": [
+            "first_frame",
+            "last_frame",
+            "reference_image",
+            "reference_video",
+            "reference_audio"
+          ]
+        }
+      },
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "promptExtend": true,
+        "ratio": {
+          "default": "adaptive",
+          "options": [
+            "adaptive",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        "referenceTaskType": {
+          "options": [
+            "auto",
+            "reference",
+            "edit",
+            "extend"
+          ]
+        },
+        "resolution": {
+          "default": "1080P",
+          "options": [
+            "480P",
+            "720P",
+            "1080P"
+          ]
+        },
+        "seed": true,
+        "watermark": {
+          "default": false
+        }
+      },
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      },
+      "ui": {
+        "badges": [],
+        "order": 97,
+        "recommended": false,
+        "selection_group": "video",
+        "visible_in": [
+          "video_sidebar"
+        ]
+      }
+    },
+    "happywan-prime": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Faster HappyWan workspace video generation with the same media capabilities.",
+      "display_name": "HappyWan Prime",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "duration": {
+        "default": -1,
+        "max": 45,
+        "min": 2,
+        "step": 1,
+        "supports_auto": true,
+        "type": "slider"
+      },
+      "family": "happywan",
+      "id": "happywan-prime",
+      "inputs": {
+        "media": {
+          "ordered": true,
+          "roles": [
+            "first_frame",
+            "last_frame",
+            "reference_image",
+            "reference_video",
+            "reference_audio"
+          ]
+        }
+      },
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "promptExtend": true,
+        "ratio": {
+          "default": "adaptive",
+          "options": [
+            "adaptive",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        "referenceTaskType": {
+          "options": [
+            "auto",
+            "reference",
+            "edit",
+            "extend"
+          ]
+        },
+        "resolution": {
+          "default": "1080P",
+          "options": [
+            "480P",
+            "720P",
+            "1080P"
+          ]
+        },
+        "seed": true,
+        "watermark": {
+          "default": false
+        }
+      },
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      },
+      "ui": {
+        "badges": [],
+        "order": 98,
+        "recommended": false,
+        "selection_group": "video",
+        "visible_in": [
+          "video_sidebar"
+        ]
       }
     },
     "kling-v3-i2v": {
@@ -6511,6 +6907,254 @@
           "series_settings",
           "video_sidebar",
           "global_settings"
+        ]
+      }
+    },
+    "happywan/happywan#video": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Workspace video generation with ordered frames, references, editing and extension.",
+      "display_name": "HappyWan",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "duration": {
+        "default": -1,
+        "max": 45,
+        "min": 2,
+        "step": 1,
+        "supports_auto": true,
+        "type": "slider"
+      },
+      "family": "happywan",
+      "id": "happywan/happywan#video",
+      "inputs": {
+        "media": {
+          "ordered": true,
+          "roles": [
+            "first_frame",
+            "last_frame",
+            "reference_image",
+            "reference_video",
+            "reference_audio"
+          ]
+        }
+      },
+      "legacy_model_id": "happywan",
+      "mode": "video",
+      "model_line_id": "happywan/happywan",
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "promptExtend": true,
+        "ratio": {
+          "default": "adaptive",
+          "options": [
+            "adaptive",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        "referenceTaskType": {
+          "options": [
+            "auto",
+            "reference",
+            "edit",
+            "extend"
+          ]
+        },
+        "resolution": {
+          "default": "1080P",
+          "options": [
+            "480P",
+            "720P",
+            "1080P"
+          ]
+        },
+        "seed": true,
+        "watermark": {
+          "default": false
+        }
+      },
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "runtime": {
+        "dashscope": {
+          "api_model_id": "happywan",
+          "gateway": "dashscope_workspace"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      },
+      "ui": {
+        "badges": [],
+        "order": 97,
+        "recommended": false,
+        "selection_group": "video",
+        "visible_in": [
+          "video_sidebar"
+        ]
+      }
+    },
+    "happywan/happywan-prime#video": {
+      "backend_env_key": null,
+      "capabilities": [
+        "t2v",
+        "i2v",
+        "r2v",
+        "v2v"
+      ],
+      "credential_sources": {
+        "dashscope": [
+          "DASHSCOPE_API_KEY"
+        ]
+      },
+      "default_backend": "dashscope",
+      "description": "Faster HappyWan workspace video generation with the same media capabilities.",
+      "display_name": "HappyWan Prime",
+      "docs": {
+        "context_hub_doc_ids": [],
+        "official_snapshot_ids": [
+          "aliyun/happywan/2026-12-08"
+        ],
+        "repo_local_snapshot_paths": [
+          "docs/1-api-reference/aliyun-happywan-2026-12-08.md"
+        ]
+      },
+      "duration": {
+        "default": -1,
+        "max": 45,
+        "min": 2,
+        "step": 1,
+        "supports_auto": true,
+        "type": "slider"
+      },
+      "family": "happywan",
+      "id": "happywan/happywan-prime#video",
+      "inputs": {
+        "media": {
+          "ordered": true,
+          "roles": [
+            "first_frame",
+            "last_frame",
+            "reference_image",
+            "reference_video",
+            "reference_audio"
+          ]
+        }
+      },
+      "legacy_model_id": "happywan-prime",
+      "mode": "video",
+      "model_line_id": "happywan/happywan-prime",
+      "params": {
+        "audio": {
+          "default": true
+        },
+        "promptExtend": true,
+        "ratio": {
+          "default": "adaptive",
+          "options": [
+            "adaptive",
+            "21:9",
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16"
+          ]
+        },
+        "referenceTaskType": {
+          "options": [
+            "auto",
+            "reference",
+            "edit",
+            "extend"
+          ]
+        },
+        "resolution": {
+          "default": "1080P",
+          "options": [
+            "480P",
+            "720P",
+            "1080P"
+          ]
+        },
+        "seed": true,
+        "watermark": {
+          "default": false
+        }
+      },
+      "provider": "aliyun",
+      "release_stage": "stable",
+      "routing_prefixes": [
+        "happywan"
+      ],
+      "runtime": {
+        "dashscope": {
+          "api_model_id": "happywan-prime",
+          "gateway": "dashscope_workspace"
+        }
+      },
+      "status": "active",
+      "supported_backends": [
+        "dashscope"
+      ],
+      "transport": {
+        "audio_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        },
+        "image_input_mode": {
+          "dashscope": "dashscope_multimodal_message"
+        },
+        "reference_video_input_mode": {
+          "dashscope": "dashscope_temp_file_url"
+        }
+      },
+      "ui": {
+        "badges": [],
+        "order": 98,
+        "recommended": false,
+        "selection_group": "video",
+        "visible_in": [
+          "video_sidebar"
         ]
       }
     },

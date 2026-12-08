@@ -1,0 +1,51 @@
+family: happywan
+display_name: HappyWan
+provider: aliyun
+routing_prefixes: [happywan]
+supported_backends: [dashscope]
+default_backend: dashscope
+credential_sources:
+  dashscope: [DASHSCOPE_API_KEY]
+supported_modalities: [t2v, i2v, r2v, v2v]
+transport:
+  image_input_mode: {dashscope: dashscope_multimodal_message}
+  audio_input_mode: {dashscope: dashscope_temp_file_url}
+  reference_video_input_mode: {dashscope: dashscope_temp_file_url}
+docs:
+  official_snapshot_ids: [aliyun/happywan/2026-12-08]
+models:
+  - &standard
+    id: happywan
+    model_line_id: happywan/happywan
+    mode: video
+    display_name: HappyWan
+    description: Workspace video generation with ordered frames, references, editing and extension.
+    status: active
+    release_stage: stable
+    capabilities: [t2v, i2v, r2v, v2v]
+    docs:
+      repo_local_snapshot_paths: [docs/1-api-reference/aliyun-happywan-2026-12-08.md]
+    runtime:
+      dashscope: {gateway: dashscope_workspace, api_model_id: happywan}
+    ui: {selection_group: video, visible_in: [video_sidebar], order: 97}
+    duration: {type: slider, min: 2, max: 45, step: 1, default: -1, supports_auto: true}
+    params:
+      resolution: {options: [480P, 720P, 1080P], default: 1080P}
+      ratio: {options: [adaptive, '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], default: adaptive}
+      referenceTaskType: {options: [auto, reference, edit, extend]}
+      seed: true
+      promptExtend: true
+      watermark: {default: false}
+      audio: {default: true}
+    inputs:
+      media:
+        ordered: true
+        roles: [first_frame, last_frame, reference_image, reference_video, reference_audio]
+  - <<: *standard
+    id: happywan-prime
+    model_line_id: happywan/happywan-prime
+    display_name: HappyWan Prime
+    description: Faster HappyWan workspace video generation with the same media capabilities.
+    runtime:
+      dashscope: {gateway: dashscope_workspace, api_model_id: happywan-prime}
+    ui: {selection_group: video, visible_in: [video_sidebar], order: 98}
