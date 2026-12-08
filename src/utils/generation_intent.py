@@ -41,6 +41,7 @@ _PARAMETERS = {
     "mode": ("mode", str),
     "movement_amplitude": ("movementAmplitude", str),
     "shot_type": ("shotType", str),
+    "reference_task_type": ("referenceTaskType", str),
 }
 _SPELLINGS = {spelling: name for name, (spelling, _) in _PARAMETERS.items()}
 _SPELLINGS.update({name: name for name in _PARAMETERS})

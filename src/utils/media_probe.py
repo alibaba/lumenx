@@ -60,6 +60,8 @@ class FrozenMediaMetadata:
     height: int | None = None
     fps: float | None = None
     format_names: tuple[str, ...] = ()
+    video_codec: str | None = None
+    audio_codecs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,8 +85,8 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
     try:
         result = subprocess.run(
             [probe_executable, "-protocol_whitelist", "file", "-format_whitelist", AV_FORMATS[kind],
-             "-v", "error", "-select_streams", "v:0" if kind == "video" else "a:0",
-             "-show_entries", "stream=codec_type,width,height,duration,avg_frame_rate,r_frame_rate:format=duration,format_name",
+             "-v", "error",
+             "-show_entries", "stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate:format=duration,format_name",
              "-of", "json", str(path)],
             capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True, timeout=20,
         )
@@ -112,7 +114,14 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
     if any(type(value) is not int or value <= 0 for value in (width, height)):
         raise MediaProbeError("Invalid media dimensions")
     fps = _frame_rate(stream.get("avg_frame_rate")) or _frame_rate(stream.get("r_frame_rate"))
-    return FrozenMediaMetadata(kind="video", duration=duration, width=width, height=height, fps=fps, format_names=formats)
+    audio_codecs = tuple(
+        str(track.get("codec_name") or "") for track in info["streams"]
+        if isinstance(track, dict) and track.get("codec_type") == "audio"
+    )
+    return FrozenMediaMetadata(
+        kind="video", duration=duration, width=width, height=height, fps=fps,
+        format_names=formats, video_codec=stream.get("codec_name"), audio_codecs=audio_codecs,
+    )
 
 
 def probe_image_file(

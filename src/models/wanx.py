@@ -15,6 +15,7 @@ from .provider_tasks import (
     ProviderSubmission, ProviderSubmitError, ProviderTaskStatus, QueryCapability,
     ResolvedCredential, validate_fetch_binding, validate_query_binding, validate_result_url,
 )
+from .happywan_core_contract import HAPPYWAN_PROVIDER_MODELS, happywan_submission_payload
 from .kling_core_contract import KLING_PROVIDER_MODELS, kling_submission_payload
 from .vidu_core_contract import VIDU_PROVIDER_MODELS, vidu_submission_payload
 from .pixverse_core_contract import PIXVERSE_PROVIDER_MODELS, pixverse_submission_payload
@@ -838,6 +839,8 @@ def _wan3_submission_payload(request: ProviderSubmission, *, require_transport_r
 
 
 def _wan_submission_payload(request: ProviderSubmission, *, require_transport_ready: bool = False) -> dict:
+    if request.provider_model_id in HAPPYWAN_PROVIDER_MODELS:
+        return happywan_submission_payload(request, require_transport_ready=require_transport_ready)
     if request.provider_model_id in PIXVERSE_PROVIDER_MODELS:
         return pixverse_submission_payload(request, require_transport_ready=require_transport_ready)
     if request.provider_model_id in VIDU_PROVIDER_MODELS:
