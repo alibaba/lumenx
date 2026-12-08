@@ -20,6 +20,7 @@ export interface AtelierComposerSource {
     title: string;
     mediaUrl: string;
     kind: "image" | "video" | "audio";
+    historical?: boolean;
 }
 
 export interface AtelierComposerValues {
@@ -32,6 +33,7 @@ export interface AtelierComposerValues {
     seed: string;
     negativePrompt: string;
     promptExtend: boolean | null;
+    referenceTaskType?: "auto" | "reference" | null;
     watermark: boolean;
     audio: boolean;
     batchSize: number;
@@ -107,7 +109,7 @@ export function paramsFromValues(values: AtelierComposerValues): Record<string, 
     };
     if (values.promptExtend !== null) params.prompt_extend = values.promptExtend;
     if (values.mode === "edit" || values.mode === "extend") params.reference_task_type = values.mode;
-    if (isHappyWanVideoModelId(values.modelId) && values.mode === "r2v") params.reference_task_type = "reference";
+    if (isHappyWanVideoModelId(values.modelId) && values.mode === "r2v" && values.referenceTaskType) params.reference_task_type = values.referenceTaskType;
     if (values.seed.trim()) params.seed = Number(values.seed);
     if (!isOrderedComposerModel(values.modelId) && values.negativePrompt.trim()) params.negative_prompt = values.negativePrompt;
     if (isOrderedComposerModel(values.modelId)) {
@@ -143,7 +145,7 @@ function reordinalize(media: AtelierOrderedMediaSelection[]): AtelierOrderedMedi
 }
 
 export function canonicalReferenceMediaFromSources(sources: AtelierComposerSource[]): AtelierOrderedMediaSelection[] {
-    const decorated = sources.map((source, index) => ({ source, index, role: roleForSource(source) }));
+    const decorated = sources.filter(source => !source.historical).map((source, index) => ({ source, index, role: roleForSource(source) }));
     decorated.sort((left, right) => ROLE_ORDER[left.role] - ROLE_ORDER[right.role] || left.index - right.index);
     return reordinalize(decorated.map(({ source, role }) => ({ role, ordinal: 0, node_id: source.nodeId, media_url: source.mediaUrl })));
 }

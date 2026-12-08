@@ -10,6 +10,7 @@ import { isSelectableImportedAtelierVideoCandidate, parseAtelierGenerationDraft 
 import { getCatalogVideoModelConfig, type DurationConfig } from "@/lib/modelCatalog";
 import { getRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { AtelierProjectApiError } from "@/lib/atelierApi";
+import { getAtelierReferenceMediaUrls, resolveAtelierReferenceMedia } from "@/lib/atelierCanvas";
 import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
 import { generationModeFromComposer, buildAtelierGenerationDraft, buildAtelierGenerationRequest, canonicalReferenceMediaFromSources, composerBooleanDefault, hasMissingFirstLastSelection, isOrderedComposerModel, LEGACY_ATELIER_VIDEO_MODEL, orderedMediaFromValues, sourceKey, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
 import { useAtelierStore } from "@/store/atelierStore";
@@ -228,6 +229,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
     const [resolution, setResolution] = useState(() => selectedModel?.params?.resolution?.default ?? "");
     const [ratio, setRatio] = useState(() => selectedModel?.params?.ratio?.default ?? "adaptive");
     const [seed, setSeed] = useState("");
+    const [referenceTaskType, setReferenceTaskType] = useState<"auto" | "reference" | null>("reference");
     const [negativePrompt, setNegativePrompt] = useState("");
     const [promptExtend, setPromptExtend] = useState<boolean | null>(() => composerBooleanDefault(selectedModel, "promptExtend"));
     const [watermark, setWatermark] = useState(() => composerBooleanDefault(selectedModel, "watermark"));
@@ -254,12 +256,17 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
     const sources = useMemo<AtelierComposerSource[]>(() => {
         if (!selectedNode || !isVideoNode) return [];
         const attached = new Set(stringArray(selectedNode.data.reference_node_ids));
-        return project.nodes
-            .filter(node => node.id !== selectedNode.id && attached.has(node.id) && node.media_urls[0] && ["image", "video", "audio"].includes(node.type))
-            .map(node => ({ nodeId: node.id, title: node.title || node.id, mediaUrl: node.media_urls[0], kind: node.type as "image" | "video" | "audio" }));
+        return project.nodes.flatMap(node => {
+            if (node.id === selectedNode.id || !attached.has(node.id) || !["image", "video", "audio"].includes(node.type)) return [];
+            const current = resolveAtelierReferenceMedia(node);
+            const urls = Array.from(new Set([current, ...getAtelierReferenceMediaUrls(node)]));
+            return urls.flatMap(mediaUrl => mediaUrl ? [{
+                nodeId: node.id, title: node.title || node.id, mediaUrl, kind: node.type as AtelierComposerSource["kind"], historical: mediaUrl !== current,
+            }] : []);
+        });
     }, [isVideoNode, project.nodes, selectedNode]);
     const firstFrames = sources.filter(source => source.kind === "image");
-    const selectedFrame = firstFrames.find(frame => sourceKey(frame) === selectedFrameKey) ?? (!selectedFrameTouched ? firstFrames[0] ?? null : null);
+    const selectedFrame = firstFrames.find(frame => sourceKey(frame) === selectedFrameKey) ?? (!selectedFrameTouched ? firstFrames.find(source => !source.historical) ?? null : null);
     const missingSelectedFrame = selectedFrameTouched && !!selectedFrameKey && !selectedFrame;
     const attempts = useMemo(() => project.generation_attempts
         .filter(attempt => selectedNode && attempt.node_id === selectedNode.id)
@@ -300,6 +307,8 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
             setMode(draft.mode === "v2v" ? (draft.params.reference_task_type === "extend" ? "extend" : "edit")
                 : draft.mode === "i2v" ? "firstlast" : draft.mode);
         } else setMode("i2v");
+        const savedType = draft?.schema_version === 2 ? draft.params.reference_task_type : undefined;
+        setReferenceTaskType(savedType === "auto" || savedType === "reference" ? savedType : null);
         setPrompt(selectedNode?.prompt ?? "");
         setDuration(numberParam(params, "duration") ?? durationDefault(modelOption));
         setResolution(stringParam(params, "resolution") ?? modelOption?.params?.resolution?.default ?? "");
@@ -408,7 +417,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
 
     const referenceMedia = selectedReferenceMedia ?? canonicalReferenceMediaFromSources(mode === "extend" ? sources.filter(source => source.kind === "video") : sources);
     const values: AtelierComposerValues = {
-        modelId, mode, prompt, duration, resolution, ratio, seed, negativePrompt, promptExtend, watermark, audio, batchSize,
+        modelId, mode, prompt, duration, resolution, ratio, seed, negativePrompt, promptExtend, watermark, audio, batchSize, referenceTaskType,
         firstSourceKey: selectedFrameKey || (selectedFrame ? sourceKey(selectedFrame) : ""), lastSourceKey: selectedLastFrameKey, referenceMedia, referenceMediaInitialized: selectedReferenceMedia !== null,
     };
     const ordered = isOrderedComposerModel(modelId);
@@ -424,7 +433,10 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         if (patch.modelId !== undefined) setModelId(patch.modelId);
         if (patch.mode !== undefined) {
             setMode(patch.mode);
-            if (patch.mode !== mode) setSelectedReferenceMedia(null);
+            if (patch.mode !== mode) {
+                setSelectedReferenceMedia(null);
+                if (patch.mode === "r2v") setReferenceTaskType("reference");
+            }
         }
         if (patch.prompt !== undefined) setPrompt(patch.prompt);
         if (patch.duration !== undefined) setDuration(patch.duration);
@@ -510,6 +522,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
                 setResolution(restoredValues.resolution);
                 setRatio(restoredValues.ratio);
                 setSeed("");
+                setReferenceTaskType(null);
                 setNegativePrompt("");
                 setPromptExtend(restoredValues.promptExtend);
                 setWatermark(restoredValues.watermark);

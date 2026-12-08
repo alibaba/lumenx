@@ -749,8 +749,31 @@ describe("Atelier generation panel", () => {
         await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expect.objectContaining({ mode: "i2v", media })));
     });
 
+    it.each(["auto", undefined] as const)("restores R2V reference_task_type %s and the exact historical clip", async (taskType) => {
+        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/current.mp4"], data: {
+            selected_candidate_id: "current", candidates: [
+                { id: "before", status: "completed", video_url: "uploads/before.mp4" },
+                { id: "current", status: "completed", video_url: "uploads/current.mp4" },
+            ],
+        } });
+        const media = [{ role: "reference_video", ordinal: 0, node_id: "source", media_url: "uploads/before.mp4" }];
+        const params: Record<string, string> = {};
+        if (taskType) params.reference_task_type = taskType;
+        const draft = { schema_version: 2, input_contract_version: "ordered-media-v1", model_id: "happywan/happywan#video",
+            mode: "r2v", media, params, batch_size: 1 };
+        const video = videoNode({ data: { reference_node_ids: ["source"], generation_draft: draft } });
+        mount(project([source, video]), video);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledTimes(1));
+        const expected = expect.objectContaining({ mode: "r2v", media, params: {
+            duration: -1, resolution: "1080P", ratio: "adaptive", watermark: false, audio: true, ...params,
+        } });
+        expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected);
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
     it.each([["Edit video", "edit"], ["Extend video", "extend"]])("submits the HappyWan %s operation", async (label, operation) => {
-        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/source.mp4"] });
+        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/source.mp4", "uploads/previous.mp4"] });
         const video = videoNode({ data: { reference_node_ids: ["source", "image-1"] } });
         mount(project([imageNode(), source, video]), video);
         selectChip("Model", "HappyWan");
