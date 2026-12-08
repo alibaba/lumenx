@@ -7,10 +7,11 @@ provider submission right.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...models.happywan_core_contract import HAPPYWAN_PROVIDER_MODELS, validate_happywan_parameters, validate_happywan_roles
 from ...models.provider_tasks import ProviderBindingError
 from ...models.qwen20_image_contract import QWEN20_IMAGE_CONTRACT_VERSION, QWEN20_IMAGE_PROVIDER_MODELS, qwen20_image_payload
 from ...models.wan27_image_contract import WAN27_IMAGE_CONTRACT_VERSION, WAN27_IMAGE_PROVIDER_MODELS, wan27_image_payload
@@ -25,13 +26,20 @@ ATELIER_ORDERED_VIDEO_ENTRYPOINT = "atelier.provider_video.v2"
 ATELIER_IMAGE_ENTRYPOINT = "atelier.provider_image.v1"
 ORDERED_MEDIA_CONTRACT_VERSION = "ordered-media-v1"
 ATELIER_VIDEO_MODEL = "wan/wan2.7-video#i2v"
-ORDERED_VIDEO_MODELS = frozenset({"wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"})
+OrderedVideoModel = Literal[
+    "wan/wan3.0-video#video", "wan/wan3.0-video-prime#video",
+    "happywan/happywan#video", "happywan/happywan-prime#video",
+]
+ORDERED_VIDEO_MODELS = frozenset(get_args(OrderedVideoModel))
+OrderedVideoMode = Literal["t2v", "i2v", "r2v", "v2v"]
+HAPPYWAN_MODELS = frozenset(f"happywan/{name}#video" for name in HAPPYWAN_PROVIDER_MODELS)
 VIDEO_PARAMETERS = frozenset({
     "duration", "resolution", "seed", "negative_prompt", "prompt_extend", "watermark",
 })
 ORDERED_VIDEO_PARAMETERS = frozenset({
     "duration", "resolution", "ratio", "seed", "prompt_extend", "watermark", "audio",
 })
+HAPPYWAN_PARAMETERS = ORDERED_VIDEO_PARAMETERS | {"reference_task_type"}
 IMAGE_PARAMETERS = frozenset({"size", "seed", "negative_prompt", "prompt_extend", "watermark"})
 _STRICT_WAN27_T2I_IDS = {alias: model for model in WAN27_IMAGE_PROVIDER_MODELS
                        for alias in (model, f"wan/{model}#image")}
@@ -112,16 +120,16 @@ class OrderedMediaSelection(BaseModel):
 
 
 class OrderedVideoCandidateCommand(BaseModel):
-    """Explicit Wan3 ordered-media request for durable admission."""
+    """Manual ordered-media video request for durable admission."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     expected_revision: int = Field(ge=0)
     client_request_id: str
     contract_version: Literal["ordered-media-v1"]
-    model_id: Literal["wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"]
-    mode: Literal["t2v", "i2v", "r2v"]
-    prompt: str
+    model_id: OrderedVideoModel
+    mode: OrderedVideoMode
+    prompt: str = ""
     media: tuple[OrderedMediaSelection, ...]
     params: dict[str, Any] = Field(default_factory=dict)
 
@@ -140,7 +148,7 @@ class OrderedVideoCandidateCommand(BaseModel):
     @field_validator("params")
     @classmethod
     def _supported_params(cls, value: dict[str, Any]) -> dict[str, Any]:
-        if set(value) - ORDERED_VIDEO_PARAMETERS:
+        if set(value) - HAPPYWAN_PARAMETERS:
             raise ValueError("Atelier ordered video request contains unsupported parameters")
         if any(type(item) not in (str, int, float, bool, type(None)) for item in value.values()):
             raise ValueError("Atelier ordered video parameters must be scalar")
@@ -149,6 +157,27 @@ class OrderedVideoCandidateCommand(BaseModel):
     @model_validator(mode="after")
     def _validate_ordered_media_matrix(self) -> "OrderedVideoCandidateCommand":
         roles = [item.role for item in self.media]
+        if self.model_id in HAPPYWAN_MODELS:
+            validate_happywan_roles(self.mode, roles, self.params.get("reference_task_type", "auto"))
+            if self.mode == "t2v" and not self.prompt.strip():
+                raise ValueError("Atelier ordered T2V requires a prompt")
+        else:
+            if "prompt" not in self.model_fields_set:
+                raise ValueError("Wan3 ordered requests require a prompt field")
+            if self.mode == "v2v" or "reference_task_type" in self.params:
+                raise ValueError("Wan3 does not accept HappyWan video operation settings")
+            self._validate_wan3_roles(roles)
+        if not ordered_generation_media_is_canonical(self.media):
+            raise ValueError("Atelier ordered media roles must be canonical")
+        counts: dict[str, int] = {}
+        for item in self.media:
+            expected = counts.get(item.role, 0)
+            if item.ordinal != expected:
+                raise ValueError("Atelier ordered media ordinals must be continuous within each role")
+            counts[item.role] = expected + 1
+        return self
+
+    def _validate_wan3_roles(self, roles: list[str]) -> None:
         image_count = sum(role in {"first_frame", "last_frame", "reference_image"} for role in roles)
         video_count = roles.count("reference_video")
         audio_count = roles.count("reference_audio")
@@ -159,29 +188,13 @@ class OrderedVideoCandidateCommand(BaseModel):
                 raise ValueError("Atelier ordered T2V cannot include media")
             if not self.prompt.strip():
                 raise ValueError("Atelier ordered T2V requires a prompt")
-            return self
+            return
         if self.mode == "i2v":
             if tuple(roles) not in {("first_frame",), ("first_frame", "last_frame")}:
                 raise ValueError("Atelier ordered I2V requires first frame or first and last frames")
         elif self.mode == "r2v":
             if not self.media or any(role not in REFERENCE_MEDIA_ROLES for role in roles):
                 raise ValueError("Atelier ordered R2V requires reference media")
-        if not ordered_generation_media_is_canonical(self.media):
-            raise ValueError("Atelier ordered media roles must be canonical")
-        seen: set[tuple[str, int]] = set()
-        ordinals_by_role: dict[str, list[int]] = {}
-        for item in self.media:
-            key = (item.role, item.ordinal)
-            if key in seen:
-                raise ValueError("Atelier ordered media role ordinal is duplicated")
-            seen.add(key)
-            ordinals_by_role.setdefault(item.role, []).append(item.ordinal)
-        for role, ordinals in ordinals_by_role.items():
-            if ordinals != list(range(len(ordinals))):
-                raise ValueError("Atelier ordered media ordinals must be continuous within each role")
-            if role in {"first_frame", "last_frame"} and ordinals != [0]:
-                raise ValueError("Atelier ordered frame roles require ordinal zero")
-        return self
 
 
 class ManualOrderedVideoCandidateBatchCommand(OrderedVideoCandidateCommand):
@@ -326,20 +339,23 @@ def normalize_video_candidate_request(command: CreateVideoCandidateCommand) -> G
     return intent
 
 
-def normalize_ordered_video_candidate_request(command: OrderedVideoCandidateCommand) -> GenerationIntent:
+def normalize_ordered_video_intent(model_id: OrderedVideoModel, mode: OrderedVideoMode, prompt: str,
+                                   params: dict[str, Any]) -> GenerationIntent:
+    if model_id not in ORDERED_VIDEO_MODELS:
+        raise ValueError("Atelier ordered video model is unsupported")
+    happywan = model_id in HAPPYWAN_MODELS
     intent = normalize_generation_intent(
-        {
-            "model_id": command.model_id,
-            "mode": command.mode,
-            "prompt": command.prompt,
-            "params": command.params,
-        },
-        allowed_modes={"t2v", "i2v", "r2v"},
-        allowed_parameters=ORDERED_VIDEO_PARAMETERS,
+        {"model_id": model_id, "mode": mode, "prompt": prompt, "params": params},
+        allowed_modes={"t2v", "i2v", "r2v", "v2v"} if happywan else {"t2v", "i2v", "r2v"},
+        allowed_parameters=HAPPYWAN_PARAMETERS if happywan else ORDERED_VIDEO_PARAMETERS,
     )
-    if intent.model_id not in ORDERED_VIDEO_MODELS:
-        raise ValueError("Atelier ordered video admission requires a Wan 3.0 video model")
+    if happywan:
+        validate_happywan_parameters(intent.params, mode=mode)
     return intent
+
+
+def normalize_ordered_video_candidate_request(command: OrderedVideoCandidateCommand) -> GenerationIntent:
+    return normalize_ordered_video_intent(command.model_id, command.mode, command.prompt, command.params)
 
 
 def strict_wan27_image_provider_model(model_id: str, mode: str | None) -> str | None:

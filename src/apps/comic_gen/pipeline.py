@@ -52,16 +52,11 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 _AUDIO_UNSET = object()
 _LAST_FRAME_URL_UNSET = object()
-_ORDERED_WAN3_LEGACY_VIDEO_TASK_MODELS = frozenset({
-    "wan3.0-video",
-    "wan3.0-video-prime",
-    "wan/wan3.0-video#video",
-    "wan/wan3.0-video-prime#video",
-})
 
 
-def _is_ordered_wan3_legacy_video_task_model(model: object) -> bool:
-    return isinstance(model, str) and model in _ORDERED_WAN3_LEGACY_VIDEO_TASK_MODELS
+def _require_legacy_video_task_model(model: object) -> None:
+    if isinstance(model, str) and model in provider_recovery.ORDERED_VIDEO_ALIASES:
+        raise ValueError("Ordered video models require the unified storyboard workbench and ordered-media-v1 provider video task route")
 
 
 class CommandValidationError(ValueError):
@@ -3560,8 +3555,7 @@ class ComicGenPipeline:
 
     def create_video_task(self, script_id: str, image_url: str, prompt: str, duration: int = 5, seed: int = None, resolution: str = "720p", generate_audio: bool = False, audio_url: str = None, prompt_extend: bool = True, negative_prompt: str = None, model: str = "wan2.7-i2v", frame_id: str = None, shot_type: str = "single", generation_mode: str = "i2v", reference_video_urls: list = None, reference_image_urls: list = None, ratio: str = None, watermark: Optional[bool] = None, mode: str = None, sound: str = None, cfg_scale: float = None, vidu_audio: bool = None, movement_amplitude: str = None, workbench_tab: Optional[str] = None) -> Tuple[Script, str]:
         """Creates a new video generation task."""
-        if _is_ordered_wan3_legacy_video_task_model(model):
-            raise ValueError("Wan3 ordered-media video models require the unified storyboard workbench and ordered-media-v1 provider video task route")
+        _require_legacy_video_task_model(model)
 
         with self._save_lock:
             self.assert_storage_available()
@@ -4797,6 +4791,8 @@ class ComicGenPipeline:
             if not image_url:
                 raise ValueError("Asset has no reference image")
 
+            model = getattr(script.model_settings, "r2v_model", None) or "wan2.7-r2v"
+            _require_legacy_video_task_model(model)
             if prompt:
                 target_asset.video_prompt = prompt
 
@@ -4809,7 +4805,7 @@ class ComicGenPipeline:
                 prompt=prompt or f"Cinematic shot of {target_asset.name}",
                 status="pending",
                 duration=duration,
-                model=script.model_settings.r2v_model if hasattr(script.model_settings, 'r2v_model') and script.model_settings.r2v_model else "wan2.7-r2v",
+                model=model,
                 generation_mode="r2v",
                 created_at=time.time()
             )
@@ -5005,6 +5001,7 @@ class ComicGenPipeline:
         created_at: float,
     ) -> VideoTask:
         intent_params = record.intent.get("params", {})
+        extension_default = None if record.provider_model_id in provider_recovery.HAPPYWAN_PROVIDER_MODELS else True
         return VideoTask(
             id=task_id,
             project_id=script_id,
@@ -5020,7 +5017,8 @@ class ComicGenPipeline:
             resolution=str(intent_params["resolution"]),
             generate_audio=bool(intent_params.get("audio", False)),
             audio_url=None,
-            prompt_extend=bool(intent_params.get("prompt_extend", True)),
+            prompt_extend=intent_params.get("prompt_extend", extension_default),
+            reference_task_type=intent_params.get("reference_task_type"),
             negative_prompt=intent_params.get("negative_prompt"),
             model=record.provider_model_id,
             shot_type=str(intent_params.get("shot_type", "single")),
@@ -5305,7 +5303,7 @@ class ComicGenPipeline:
             raise StorageConflictError("provider_continue_not_allowed")
         expected_entrypoint = (
             provider_recovery.STUDIO_ORDERED_VIDEO_ENTRYPOINT
-            if record.provider_model_id in provider_recovery.ORDERED_WAN3_MODELS
+            if record.provider_model_id in provider_recovery.ORDERED_PROVIDER_MODELS
             else provider_recovery.STUDIO_VIDEO_ENTRYPOINT
         )
         if (
@@ -6018,6 +6016,8 @@ class ComicGenPipeline:
                     "expected_task": self._video_task_provider_projection(task),
                 }
                 request = task.model_copy(deep=True)
+
+            _require_legacy_video_task_model(request.model)
 
             def save_provider_ids(provider_name: str, ptask_id: Optional[str], preq_id: Optional[str]) -> None:
                 with self._save_lock:

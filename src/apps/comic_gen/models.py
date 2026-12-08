@@ -1,7 +1,7 @@
 from typing import List, Optional, Dict, Any, Union, Literal
 from enum import Enum
 import time
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from ...utils.model_catalog import get_default_model_settings
 from ...utils.request_identity import REQUEST_IDENTITY_CONTRACT_VERSION, validate_client_request_id
@@ -397,7 +397,8 @@ class VideoTask(BaseModel):
     resolution: str = Field("720p", description="Video resolution")
     generate_audio: bool = Field(False, description="Whether to generate audio")
     audio_url: Optional[str] = Field(None, description="URL of generated/uploaded audio")
-    prompt_extend: bool = Field(True, description="Whether to use prompt extension")
+    prompt_extend: Optional[bool] = Field(True, description="Explicit extension preference, when supplied for HappyWan")
+    reference_task_type: Optional[str] = Field(None, description="HappyWan reference, edit or extension task selection")
     negative_prompt: Optional[str] = Field(None, description="Negative prompt")
     model: str = Field("wan2.7-i2v", description="Model used for generation")
     shot_type: str = Field("single", description="Shot type: 'single' or 'multi' (only for wan I2V models)")
@@ -451,6 +452,13 @@ class VideoTask(BaseModel):
     )
     motion_reference: Optional[MotionReferenceBinding] = None
     created_at: float = Field(default_factory=time.time)
+
+    @model_serializer(mode="wrap")
+    def _serialize_task(self, handler):
+        data = handler(self)
+        if self.reference_task_type is None:
+            data.pop("reference_task_type", None)
+        return data
 
     def has_completed_motion_artifact(self) -> bool:
         """Completion belongs to paid proof, independently of asset adoption."""
