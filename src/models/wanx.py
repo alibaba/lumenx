@@ -10,7 +10,7 @@ from dashscope import VideoSynthesis
 from .base import VideoGenModel
 from .provider_result_fetch import _reject_deferred_callback, fetch_provider_result
 from .provider_tasks import (
-    ProviderArtifact, ProviderBindingError, ProviderHandle,
+    HappyWanUsage, ProviderArtifact, ProviderBindingError, ProviderHandle,
     ProviderObservation, ProviderQueryError,
     ProviderSubmission, ProviderSubmitError, ProviderTaskStatus, QueryCapability,
     ResolvedCredential, validate_fetch_binding, validate_query_binding, validate_result_url,
@@ -1016,7 +1016,10 @@ class WanxModel(VideoGenModel):
             raw_status, ProviderTaskStatus.UNKNOWN,
         )
         video_url = None
+        usage = None
         if status == ProviderTaskStatus.SUCCEEDED:
+            if handle.provider_model_id in HAPPYWAN_PROVIDER_MODELS:
+                usage = HappyWanUsage.from_response(payload.get("usage"))
             video_url = output.get("video_url")
             try:
                 validate_result_url(video_url)
@@ -1025,7 +1028,7 @@ class WanxModel(VideoGenModel):
         return ProviderObservation(
             task_id=handle.task_id, status=status, raw_status=raw_status,
             request_id=request_id, video_url=video_url, error_code=error_code,
-            source_handle=handle,
+            source_handle=handle, usage=usage,
         )
 
     def fetch(

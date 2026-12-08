@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from .provider_execution import ProviderExecutionRecord
 from .provider_image_policy import get_provider_image_policy, recovery_image_max_bytes
 from .provider_tasks import (
+    HappyWanUsage,
     PreparedMedia,
     ProviderArtifact,
     ProviderBindingError,
@@ -454,6 +455,7 @@ def observation_from_record(record: ProviderExecutionRecord) -> ProviderObservat
             error_code=raw.get("error_code"),
             source_handle=ProviderHandle.from_dict(raw["source_handle"]),
             image_url=raw.get("image_url"),
+            usage=HappyWanUsage.from_response(raw.get("usage")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ProviderRecoveryError("provider_observation_invalid") from exc

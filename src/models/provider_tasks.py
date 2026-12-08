@@ -607,6 +607,33 @@ class ProviderSubmission:
 
 
 @dataclass(frozen=True)
+class HappyWanUsage:
+    """Only provider-reported durations, in seconds; absent values stay unknown."""
+
+    input_video_duration: float | None = None
+    output_video_duration: float | None = None
+
+    @classmethod
+    def from_response(cls, value: Any) -> "HappyWanUsage | None":
+        if not isinstance(value, Mapping):
+            return None
+        durations = {}
+        for name in ("input_video_duration", "output_video_duration"):
+            seconds = value.get(name)
+            if type(seconds) not in (float, int) or seconds < 0:
+                continue
+            try:
+                if math.isfinite(seconds):
+                    durations[name] = float(seconds)
+            except OverflowError:
+                continue
+        return cls(**durations) if durations else None
+
+    def to_dict(self) -> dict[str, float]:
+        return {key: value for key, value in asdict(self).items() if value is not None}
+
+
+@dataclass(frozen=True)
 class ProviderObservation:
     task_id: str
     status: ProviderTaskStatus
@@ -618,8 +645,16 @@ class ProviderObservation:
     # binding, not proof that arbitrary caller-created observations are trusted.
     source_handle: Optional[ProviderHandle] = None
     image_url: Optional[str] = field(default=None, repr=False)
+    usage: HappyWanUsage | None = None
 
     def __post_init__(self) -> None:
+        if self.usage is not None:
+            from .happywan_core_contract import HAPPYWAN_PROVIDER_MODELS
+
+            if (not isinstance(self.usage, HappyWanUsage) or self.source_handle is None
+                    or self.source_handle.provider_model_id not in HAPPYWAN_PROVIDER_MODELS
+                    or self.status is not ProviderTaskStatus.SUCCEEDED):
+                raise ProviderBindingError("Invalid HappyWan usage binding")
         if self.image_url is not None or (
             isinstance(self.source_handle, ProviderHandle) and self.source_handle.schema_version == 2
         ):
@@ -628,6 +663,10 @@ class ProviderObservation:
     def to_dict(self) -> dict:
         value = asdict(self)
         value["status"] = self.status.value
+        if self.usage is None:
+            value.pop("usage")
+        else:
+            value["usage"] = self.usage.to_dict()
         if self.source_handle is not None:
             value["source_handle"] = self.source_handle.to_dict()
         if self.source_handle is None or self.source_handle.schema_version == 1:

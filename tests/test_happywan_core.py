@@ -8,7 +8,8 @@ from src.models.happywan_core_contract import (
     HAPPYWAN_PROVIDER_MODELS, happywan_submission_payload, validate_happywan_roles,
 )
 from src.models.provider_recovery import (
-    build_accepted_provider_submission_and_record, prepare_submission_transport, reconstruct_submission_from_record,
+    build_accepted_provider_submission_and_record, observation_from_record, prepare_submission_transport,
+    reconstruct_submission_from_record,
 )
 from src.models.provider_runtime import build_provider_runtime_for_admission
 from src.models.provider_tasks import PreparedMedia, ProviderBindingError, ProviderHandle, ProviderSubmission
@@ -148,7 +149,8 @@ def test_frozen_request_recovery_upload_submit_and_query_old_task(tmp_path, monk
 
     def get(url, **options):
         gets.append(url)
-        return Response({"request_id": "poll-1", "output": {"task_id": "task-1", "task_status": "SUCCEEDED",
+        return Response({"request_id": "poll-1", "usage": {"input_video_duration": 0.0, "output_video_duration": 2.5},
+                         "output": {"task_id": "task-1", "task_status": "SUCCEEDED",
                                                             "video_url": "https://example.org/video.mp4"}})
 
     monkeypatch.setattr("src.models.wanx.requests.post", post)
@@ -158,6 +160,12 @@ def test_frozen_request_recovery_upload_submit_and_query_old_task(tmp_path, monk
     receipt = ProviderHandle.from_dict(receipts[0].to_dict())
     observation = WanxModel({}).query(receipt, credential=WAN3_CREDENTIAL)
     assert observation.video_url == "https://example.org/video.mp4"
+    assert receipt.request_id == "submit-1" and observation.request_id == "poll-1"
+    stored = record.model_copy(update={"handle": receipt.to_dict(), "observation": observation.to_dict()})
+    reread = observation_from_record(type(stored).model_validate_json(stored.model_dump_json()))
+    assert reread.usage.to_dict() == {"input_video_duration": 0.0, "output_video_duration": 2.5}
+    legacy = {k: v for k, v in observation.to_dict().items() if k != "usage"}
+    assert observation_from_record(stored.model_copy(update={"observation": legacy})).to_dict() == legacy
     assert gets == [WAN3_SCOPE.base_url + "/api/v1/tasks/task-1"]
     assert len(posts) == len(receipts) == 1
     assert posts[0][0] == WAN3_SCOPE.base_url + "/api/v1/services/aigc/video-generation/video-synthesis"
@@ -183,3 +191,25 @@ def test_catalog_normalizer_keeps_opt_ins_absent_and_records_explicit_task(model
     assert intent.model_id == f"happywan/{model}#video"
     assert intent.sources["params.reference_task_type"] == "request"
     assert intent.params["prompt_extend"] is False
+
+
+
+@pytest.mark.parametrize("model,usage,expected", [
+    ("happywan", {"duration": 2, "input_video_duration": -1, "output_video_duration": True}, None),
+    ("happywan-prime", {"output_video_duration": 2.04167, "input_video_duration": "2.0"},
+     {"output_video_duration": 2.04167}),
+    ("wan3.0-video", {"output_video_duration": 2.0, "input_video_duration": 0.0}, None),
+])
+def test_usage_is_optional_measured_data_scoped_to_happywan(monkeypatch, model, usage, expected):
+    from src.models.provider_tasks import QueryCapability
+
+    handle = ProviderHandle(model, "receipt-1", WAN3_SCOPE, WAN3_CREDENTIAL.credential_ref,
+                            query_capability=QueryCapability.BY_TASK_ID)
+    payload = {"output": {"task_id": "receipt-1", "task_status": "SUCCEEDED",
+                          "video_url": "https://example.org/video.mp4"}, "usage": usage}
+    monkeypatch.setattr("src.models.wanx.requests.get", lambda *args, **kwargs: Response(payload))
+    result = WanxModel({}).query(handle, credential=WAN3_CREDENTIAL).to_dict()
+    if expected is None:
+        assert "usage" not in result
+    else:
+        assert result["usage"] == expected
