@@ -13,7 +13,7 @@ import {
 } from "@/lib/atelierApi";
 import { hasCanonicalAtelierOrderedMediaRoleOrder, isAtelierOrderedMediaRole } from "@/lib/atelierOrderedMedia";
 import { parseAtelierNodeCommandAck } from "@/lib/atelierNodeApi";
-import { validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
+import { ORDERED_VIDEO_CANONICAL_IDS as ORDERED_MODELS, orderedVideoCountsValid, validateOrderedVideoRoles, validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
 import type {
     AtelierAudioCandidateRequest,
     AtelierGenerationAdmissionAck,
@@ -48,8 +48,6 @@ const LEGACY_ENTRYPOINT = "atelier.provider_video.v1";
 const IMAGE_ENTRYPOINT = "atelier.provider_image.v1";
 const AUDIO_ENTRYPOINT = "atelier.provider_audio.v1";
 const ORDERED_MEDIA_CONTRACT = "ordered-media-v1";
-const ORDERED_MODELS = new Set(["wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"]);
-const REFERENCE_MEDIA_ROLES = new Set(["reference_image", "reference_video", "reference_audio"]);
 const ACK_BASE_FIELDS = ["project", "receipt", "replayed", "new_candidate_ids", "reason"] as const;
 const ACK_SINGLE_FIELDS = [...ACK_BASE_FIELDS, "attempt", "candidate"] as const;
 const ACK_BATCH_FIELDS = [...ACK_BASE_FIELDS, "members"] as const;
@@ -121,8 +119,8 @@ const requireLegacyVideoParams = (value: unknown): void => {
     }
 };
 
-const requireOrderedVideoParams = (modelId: string, value: unknown): void => {
-    if (!validateWan3GenerationParams(modelId, value)) throw mismatch();
+const requireOrderedVideoParams = (modelId: string, value: unknown, mode: string): void => {
+    if (!validateWan3GenerationParams(modelId, value, mode)) throw mismatch();
 };
 
 const jsonBody = (value: Record<string, unknown>): string => JSON.stringify(value, (_key, item: unknown) => {
@@ -212,7 +210,7 @@ const requireOrderedMediaRole = (value: unknown): AtelierOrderedMediaRole => {
     return value;
 };
 
-const requireOrderedMedia = (value: unknown, mode: AtelierOrderedVideoCandidateRequest["mode"]): AtelierOrderedMediaSelection[] => {
+const requireOrderedMedia = (value: unknown, modelId: string, mode: AtelierOrderedVideoCandidateRequest["mode"], taskType: unknown): AtelierOrderedMediaSelection[] => {
     if (!Array.isArray(value)) throw mismatch();
     const media = value.map(item => {
         if (!isAtelierRecord(item) || !exactKeys(item, ["role", "ordinal", "node_id", "media_url"])) throw mismatch();
@@ -235,13 +233,7 @@ const requireOrderedMedia = (value: unknown, mode: AtelierOrderedVideoCandidateR
     }
     if (!hasCanonicalAtelierOrderedMediaRoleOrder(media)) throw mismatch();
     const roles = media.map(item => item.role);
-    if (mode === "t2v" && media.length !== 0) throw mismatch();
-    if (mode === "i2v") {
-        const first = roles.length === 1 && roles[0] === "first_frame";
-        const firstLast = roles.length === 2 && roles[0] === "first_frame" && roles[1] === "last_frame";
-        if (!first && !firstLast) throw mismatch();
-    }
-    if (mode === "r2v" && (media.length === 0 || roles.some(role => !REFERENCE_MEDIA_ROLES.has(role)))) throw mismatch();
+    if (!validateOrderedVideoRoles(modelId, mode, roles, taskType)) throw mismatch();
     return media;
 };
 
@@ -493,9 +485,9 @@ const requireVideoCandidateRequest = (request: AtelierGenerationRequest): Atelie
     if (imageRequest(request) || audioRequest(request)) throw mismatch();
     if (orderedRequest(request)) {
         if (request.contract_version !== ORDERED_MEDIA_CONTRACT || !ORDERED_MODELS.has(request.model_id)
-            || (request.mode !== "t2v" && request.mode !== "i2v" && request.mode !== "r2v") || typeof request.prompt !== "string") throw mismatch();
-        requireOrderedMedia(request.media, request.mode);
-        requireOrderedVideoParams(request.model_id, request.params);
+            || (request.mode !== "t2v" && request.mode !== "i2v" && request.mode !== "r2v" && request.mode !== "v2v") || typeof request.prompt !== "string") throw mismatch();
+        requireOrderedMedia(request.media, request.model_id, request.mode, request.params?.reference_task_type);
+        requireOrderedVideoParams(request.model_id, request.params, request.mode);
         if (Object.prototype.hasOwnProperty.call(request, "batch_size")) {
             const batchSize = (request as { batch_size?: unknown }).batch_size;
             if (!Number.isSafeInteger(batchSize) || (batchSize as number) < 1 || (batchSize as number) > 6) throw mismatch();
@@ -559,7 +551,7 @@ const requireVisibilityInput = (input: SetAtelierGenerationCandidateVisibilityIn
     return { expected_revision: expectedRevision, visible: input.visible };
 };
 
-const requireOrderedDraftMedia = (value: unknown): AtelierOrderedMediaSelection[] => {
+const requireOrderedDraftMedia = (value: unknown, modelId: string): AtelierOrderedMediaSelection[] => {
     if (!Array.isArray(value)) throw mismatch();
     const media = value.map(item => {
         if (!isAtelierRecord(item) || !exactKeys(item, ["role", "ordinal", "node_id", "media_url"])) throw mismatch();
@@ -582,19 +574,16 @@ const requireOrderedDraftMedia = (value: unknown): AtelierOrderedMediaSelection[
     }
     if (!hasCanonicalAtelierOrderedMediaRoleOrder(media)) throw mismatch();
     const roles = media.map(item => item.role);
-    const imageCount = roles.filter(role => role === "first_frame" || role === "last_frame" || role === "reference_image").length;
-    const videoCount = roles.filter(role => role === "reference_video").length;
-    const audioCount = roles.filter(role => role === "reference_audio").length;
-    if (imageCount > 10 || videoCount > 5 || audioCount > 5 || media.length > 20) throw mismatch();
+    if (!orderedVideoCountsValid(modelId, roles)) throw mismatch();
     return media;
 };
 
 const requireOrderedDraftInput = (input: SetAtelierGenerationDraftInput, expectedRevision: number): SetAtelierOrderedGenerationDraftInput => {
     if (!("contract_version" in input) || input.contract_version !== "ordered-media-v1"
-        || !ORDERED_MODELS.has(input.model_id) || (input.mode !== "t2v" && input.mode !== "i2v" && input.mode !== "r2v")
+        || !ORDERED_MODELS.has(input.model_id) || (input.mode !== "t2v" && input.mode !== "i2v" && input.mode !== "r2v" && input.mode !== "v2v")
         || typeof input.prompt !== "string" || !isAtelierRecord(input.params)) throw mismatch();
-    requireOrderedVideoParams(input.model_id, input.params);
-    const media = requireOrderedDraftMedia(input.media);
+    requireOrderedVideoParams(input.model_id, input.params, input.mode);
+    const media = requireOrderedDraftMedia(input.media, input.model_id);
     const keys = Object.keys(input as unknown as Record<string, unknown>);
     if (keys.some(key => !["expected_revision", "contract_version", "prompt", "model_id", "mode", "params", "media", "batch_size"].includes(key))) throw mismatch();
     if (Object.prototype.hasOwnProperty.call(input, "batch_size")
@@ -633,9 +622,9 @@ export const parseAtelierGenerationDraft = (raw: unknown): AtelierGenerationDraf
     if (raw.schema_version === 2) {
         if (!exactKeys(raw, ["schema_version", "input_contract_version", "model_id", "mode", "params", "media", "batch_size"])
             || raw.input_contract_version !== "ordered-media-v1" || typeof raw.model_id !== "string" || !ORDERED_MODELS.has(raw.model_id)
-            || (raw.mode !== "t2v" && raw.mode !== "i2v" && raw.mode !== "r2v") || !isAtelierRecord(raw.params)) throw mismatch();
-        requireOrderedVideoParams(raw.model_id, raw.params);
-        const media = requireOrderedDraftMedia(raw.media);
+            || (raw.mode !== "t2v" && raw.mode !== "i2v" && raw.mode !== "r2v" && raw.mode !== "v2v") || !isAtelierRecord(raw.params)) throw mismatch();
+        requireOrderedVideoParams(raw.model_id, raw.params, raw.mode);
+        const media = requireOrderedDraftMedia(raw.media, raw.model_id);
         if (!Number.isSafeInteger(raw.batch_size) || (raw.batch_size as number) < 1 || (raw.batch_size as number) > 6) throw mismatch();
         return {
             schema_version: 2,

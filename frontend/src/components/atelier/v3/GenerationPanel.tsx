@@ -10,7 +10,8 @@ import { isSelectableImportedAtelierVideoCandidate, parseAtelierGenerationDraft 
 import { getCatalogVideoModelConfig, type DurationConfig } from "@/lib/modelCatalog";
 import { getRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { AtelierProjectApiError } from "@/lib/atelierApi";
-import { buildAtelierGenerationDraft, buildAtelierGenerationRequest, canonicalReferenceMediaFromSources, composerBooleanDefault, hasMissingFirstLastSelection, isOrderedComposerModel, LEGACY_ATELIER_VIDEO_MODEL, orderedMediaHasMissing, orderedMediaFromValues, sourceKey, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
+import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
+import { generationModeFromComposer, buildAtelierGenerationDraft, buildAtelierGenerationRequest, canonicalReferenceMediaFromSources, composerBooleanDefault, hasMissingFirstLastSelection, isOrderedComposerModel, LEGACY_ATELIER_VIDEO_MODEL, orderedMediaFromValues, sourceKey, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
 import { useAtelierStore } from "@/store/atelierStore";
 import type { AtelierCandidateJudgment, AtelierGenerationAttempt, AtelierGenerationCandidateProjection, AtelierGenerationDraft, AtelierNode, AtelierOrderedVideoModel, AtelierProject, JsonRecord, JsonValue } from "@/lib/atelierTypes";
 
@@ -125,6 +126,8 @@ function defaultComposerModels(): AtelierComposerModelOption[] {
     return [
         composerOption(CATALOG_MODEL_ID, MODEL_ID, "Wan 2.7 I2V"),
         composerOption("wan3.0-video", "wan/wan3.0-video#video", "Wan 3.0 Video"),
+        composerOption("happywan", "happywan/happywan#video", "HappyWan"),
+        composerOption("happywan-prime", "happywan/happywan-prime#video", "HappyWan Prime"),
         composerOption("wan3.0-video-prime", "wan/wan3.0-video-prime#video", "Wan 3.0 Video Prime"),
     ].filter((item): item is AtelierComposerModelOption => !!item);
 }
@@ -226,7 +229,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
     const [ratio, setRatio] = useState(() => selectedModel?.params?.ratio?.default ?? "adaptive");
     const [seed, setSeed] = useState("");
     const [negativePrompt, setNegativePrompt] = useState("");
-    const [promptExtend, setPromptExtend] = useState(() => composerBooleanDefault(selectedModel, "promptExtend"));
+    const [promptExtend, setPromptExtend] = useState<boolean | null>(() => composerBooleanDefault(selectedModel, "promptExtend"));
     const [watermark, setWatermark] = useState(() => composerBooleanDefault(selectedModel, "watermark"));
     const [audio, setAudio] = useState(() => composerBooleanDefault(selectedModel, "audio"));
     const [batchSize, setBatchSize] = useState(1);
@@ -293,14 +296,17 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         const modelOption = composerModels.find(item => item.id === nextModelId) ?? composerModels[0] ?? null;
         setDraftOwner(draftKey);
         setModelId(nextModelId);
-        setMode(draft?.schema_version === 2 ? draft.mode === "i2v" ? "firstlast" : draft.mode : "i2v");
+        if (draft?.schema_version === 2) {
+            setMode(draft.mode === "v2v" ? (draft.params.reference_task_type === "extend" ? "extend" : "edit")
+                : draft.mode === "i2v" ? "firstlast" : draft.mode);
+        } else setMode("i2v");
         setPrompt(selectedNode?.prompt ?? "");
         setDuration(numberParam(params, "duration") ?? durationDefault(modelOption));
         setResolution(stringParam(params, "resolution") ?? modelOption?.params?.resolution?.default ?? "");
         setRatio(stringParam(params, "ratio") ?? modelOption?.params?.ratio?.default ?? "adaptive");
         setSeed(numberParam(params, "seed")?.toString() ?? "");
         setNegativePrompt(stringParam(params, "negative_prompt") ?? "");
-        setPromptExtend(booleanParam(params, "prompt_extend") ?? composerBooleanDefault(modelOption, "promptExtend"));
+        setPromptExtend(booleanParam(params, "prompt_extend") ?? (isHappyWanVideoModelId(nextModelId) ? null : composerBooleanDefault(modelOption, "promptExtend")));
         setWatermark(booleanParam(params, "watermark") ?? composerBooleanDefault(modelOption, "watermark"));
         setAudio(booleanParam(params, "audio") ?? composerBooleanDefault(modelOption, "audio"));
         setBatchSize(draft?.schema_version === 2 ? draft.batch_size : 1);
@@ -309,7 +315,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         setSelectedFrameKey(first ? `${first.node_id}:${first.media_url}` : "");
         setSelectedLastFrameKey(last ? `${last.node_id}:${last.media_url}` : "");
         setSelectedReferenceMedia(draft?.schema_version === 2 ? draft.media : null);
-        setSelectedFrameTouched(!!first);
+        setSelectedFrameTouched(!!first || !!last);
         setDraftUnsupported(parsed.unsupported);
         editVersionRef.current += 1;
         setNotice(null);
@@ -339,8 +345,8 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
 
     useEffect(() => {
         const parsed = generationDraft(selectedNode).draft;
-        const savedFirst = parsed?.schema_version === 2 ? parsed.media.find(item => item.role === "first_frame") : null;
-        if (!savedFirst && !selectedFrameTouched && selectedFrame) {
+        const savedFrame = parsed?.schema_version === 2 && parsed.media.some(item => item.role === "first_frame" || item.role === "last_frame");
+        if (!savedFrame && !selectedFrameTouched && selectedFrame) {
             const key = sourceKey(selectedFrame);
             if (selectedFrameKey !== key) setSelectedFrameKey(key);
         }
@@ -400,7 +406,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         if (!ack) setNotice(t("readbackMissing"));
     });
 
-    const referenceMedia = selectedReferenceMedia ?? canonicalReferenceMediaFromSources(sources);
+    const referenceMedia = selectedReferenceMedia ?? canonicalReferenceMediaFromSources(mode === "extend" ? sources.filter(source => source.kind === "video") : sources);
     const values: AtelierComposerValues = {
         modelId, mode, prompt, duration, resolution, ratio, seed, negativePrompt, promptExtend, watermark, audio, batchSize,
         firstSourceKey: selectedFrameKey || (selectedFrame ? sourceKey(selectedFrame) : ""), lastSourceKey: selectedLastFrameKey, referenceMedia, referenceMediaInitialized: selectedReferenceMedia !== null,
@@ -409,9 +415,9 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
     const missingLastFrame = ordered && mode === "firstlast" && !!selectedLastFrameKey && hasMissingFirstLastSelection(values, sources);
     const hasPendingForNode = pendingForNode.length > 0;
     const selectedModelAvailable = composerModels.some(item => item.id === modelId && !item.disabled);
-    const canCreate = selectedModelAvailable && !!prompt.trim() && !draftUnsupported && !needsRefresh && !hasPendingForNode && (ordered
-        ? mode === "t2v" || mode === "firstlast" && !!selectedFrame && !missingSelectedFrame && !missingLastFrame || mode === "r2v" && referenceMedia.length > 0 && !orderedMediaHasMissing(referenceMedia, sources)
-        : !!selectedFrame && !missingSelectedFrame);
+    const promptReady = !!prompt.trim() || isHappyWanVideoModelId(modelId) && mode !== "t2v";
+    const canCreate = selectedModelAvailable && promptReady && !draftUnsupported && !needsRefresh && !hasPendingForNode
+        && !!buildAtelierGenerationRequest(values, sources);
 
     const patchValues = (patch: Partial<AtelierComposerValues>) => {
         markEdited();
@@ -492,12 +498,12 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
                 ratio: modelOption?.params?.ratio?.default ?? "adaptive",
                 seed: "",
                 negativePrompt: "",
-                promptExtend: composerBooleanDefault(modelOption, "promptExtend"),
+                promptExtend: isHappyWanVideoModelId(modelId) ? null : composerBooleanDefault(modelOption, "promptExtend"),
                 watermark: composerBooleanDefault(modelOption, "watermark"),
                 audio: composerBooleanDefault(modelOption, "audio"),
             };
             await saveGenerationDraft(selectedNode.id, ordered
-                ? { contract_version: "ordered-media-v1", model_id: values.modelId as AtelierOrderedVideoModel, mode: values.mode === "firstlast" ? "i2v" : values.mode, prompt, params: {}, media: orderedMediaFromValues(values, sources), batch_size: values.batchSize }
+                ? { contract_version: "ordered-media-v1", model_id: values.modelId as AtelierOrderedVideoModel, mode: generationModeFromComposer(values.mode), prompt, params: mode === "edit" || mode === "extend" ? { reference_task_type: mode } : {}, media: orderedMediaFromValues(values, sources), batch_size: values.batchSize }
                 : { model_id: MODEL_ID, mode: "i2v", prompt, params: {} });
             if (alive.current && draftKeyRef.current === requestDraftKey && editVersionRef.current === requestEditVersion) {
                 setDuration(restoredValues.duration);

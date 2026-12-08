@@ -272,8 +272,8 @@ export interface AtelierGenerationFirstFrameSource {
 }
 
 export type AtelierGenerationEntrypoint = "atelier.provider_video.v1" | "atelier.provider_video.v2" | "atelier.provider_image.v1" | "atelier.provider_audio.v1";
-export type AtelierOrderedVideoModel = "wan/wan3.0-video#video" | "wan/wan3.0-video-prime#video";
-export type AtelierOrderedVideoMode = "t2v" | "i2v" | "r2v";
+export type AtelierOrderedVideoModel = "wan/wan3.0-video#video" | "wan/wan3.0-video-prime#video" | "happywan/happywan#video" | "happywan/happywan-prime#video";
+export type AtelierOrderedVideoMode = "t2v" | "i2v" | "r2v" | "v2v";
 export type AtelierOrderedMediaRole = "first_frame" | "last_frame" | "reference_image" | "reference_video" | "reference_audio";
 
 export interface AtelierOrderedMediaSelection {
@@ -284,6 +284,7 @@ export interface AtelierOrderedMediaSelection {
 }
 
 export type AtelierOrderedGenerationParams = Partial<{
+    reference_task_type: "auto" | "reference" | "edit" | "extend";
     duration: number;
     resolution: string;
     ratio: string;

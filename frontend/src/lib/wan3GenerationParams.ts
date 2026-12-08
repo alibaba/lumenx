@@ -20,6 +20,41 @@ export function isWan3VideoModelId(modelId: string): boolean {
     return legacy === "wan3.0-video" || legacy === "wan3.0-video-prime";
 }
 
+export const ORDERED_VIDEO_CANONICAL_IDS = new Set([
+    "wan/wan3.0-video#video", "wan/wan3.0-video-prime#video",
+    "happywan/happywan#video", "happywan/happywan-prime#video",
+]);
+
+export function isHappyWanVideoModelId(modelId: string): boolean {
+    return modelId === "happywan" || modelId === "happywan-prime"
+        || modelId === "happywan/happywan#video" || modelId === "happywan/happywan-prime#video";
+}
+
+export function isOrderedVideoModelId(modelId: string): boolean {
+    return isWan3VideoModelId(modelId) || isHappyWanVideoModelId(modelId);
+}
+
+export function orderedVideoCountsValid(modelId: string, roles: readonly string[]): boolean {
+    const happy = isHappyWanVideoModelId(modelId);
+    const videos = roles.filter(role => role === "reference_video").length;
+    const audio = roles.filter(role => role === "reference_audio").length;
+    return roles.length - audio - videos <= (happy ? 50 : 10)
+        && videos <= (happy ? 10 : 5) && audio <= (happy ? 10 : 5);
+}
+
+export function validateOrderedVideoRoles(modelId: string, mode: string, roles: readonly string[], taskType?: unknown): boolean {
+    if (!orderedVideoCountsValid(modelId, roles)) return false;
+    if (mode === "t2v") return roles.length === 0;
+    if (mode === "i2v") {
+        if (roles.length === 1) return roles[0] === "first_frame" || isHappyWanVideoModelId(modelId) && roles[0] === "last_frame";
+        return roles.length === 2 && roles[0] === "first_frame" && roles[1] === "last_frame";
+    }
+    const refs = roles.length > 0 && roles.every(role => ["reference_image", "reference_video", "reference_audio"].includes(role));
+    if (mode === "r2v") return refs;
+    return mode === "v2v" && isHappyWanVideoModelId(modelId) && refs && roles.includes("reference_video")
+        && (taskType === "edit" || taskType === "extend" && roles.every(role => role === "reference_video"));
+}
+
 function catalogModel(modelId: string): Wan3CatalogModel | null {
     const legacy = getLegacyModelId(modelId) ?? modelId;
     return CATALOG.models[legacy] ?? null;
@@ -38,12 +73,21 @@ function validOption(value: unknown, options: string[] | undefined): boolean {
     return typeof value === "string" && !!options?.includes(value);
 }
 
-export function validateWan3GenerationParams(modelId: string, value: unknown): boolean {
-    if (!isWan3VideoModelId(modelId)) return false;
-    if (value === undefined) return true;
+export function validateWan3GenerationParams(modelId: string, value: unknown, mode?: string): boolean {
+    if (!isOrderedVideoModelId(modelId)) return false;
+    if (mode === "v2v" && !isHappyWanVideoModelId(modelId)) return false;
+    if (value === undefined) return mode !== "v2v";
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const record = value as Record<string, unknown>;
-    if (Object.keys(record).some(key => !ORDERED_PARAMS.has(key))) return false;
+    const happy = isHappyWanVideoModelId(modelId);
+    if (Object.keys(record).some(key => !ORDERED_PARAMS.has(key) && !(happy && key === "reference_task_type"))) return false;
+    const taskType = record.reference_task_type;
+    if (taskType !== undefined && (typeof taskType !== "string" || !["auto", "reference", "edit", "extend"].includes(taskType))) return false;
+    if (happy && mode === "v2v" && taskType !== "edit" && taskType !== "extend") return false;
+    if (mode && mode !== "v2v" && (taskType === "edit" || taskType === "extend")) return false;
+    if (mode && mode !== "r2v" && taskType === "reference") return false;
+    if ((taskType === "edit" || taskType === "extend") && record.ratio !== undefined && record.ratio !== "adaptive") return false;
+    if (taskType === "edit" && record.duration !== undefined && record.duration !== -1) return false;
     const model = catalogModel(modelId);
     if (!model) return false;
     for (const [key, item] of Object.entries(record)) {

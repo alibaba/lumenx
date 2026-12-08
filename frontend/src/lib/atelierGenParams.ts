@@ -1,3 +1,4 @@
+import { isHappyWanVideoModelId, ORDERED_VIDEO_CANONICAL_IDS, validateOrderedVideoRoles } from "@/lib/wan3GenerationParams";
 import type {
     AtelierGenerationRequest,
     AtelierOrderedGenerationParams,
@@ -12,7 +13,7 @@ import type {
 
 export const LEGACY_ATELIER_VIDEO_MODEL = "wan/wan2.7-video#i2v" as const;
 export type AtelierComposerModelId = typeof LEGACY_ATELIER_VIDEO_MODEL | AtelierOrderedVideoModel;
-export type AtelierComposerMode = "i2v" | "t2v" | "firstlast" | "r2v";
+export type AtelierComposerMode = "i2v" | "t2v" | "firstlast" | "r2v" | "edit" | "extend";
 
 export interface AtelierComposerSource {
     nodeId: string;
@@ -30,7 +31,7 @@ export interface AtelierComposerValues {
     ratio: string;
     seed: string;
     negativePrompt: string;
-    promptExtend: boolean;
+    promptExtend: boolean | null;
     watermark: boolean;
     audio: boolean;
     batchSize: number;
@@ -81,7 +82,7 @@ const ROLE_ORDER: Record<AtelierOrderedMediaRole, number> = {
 };
 
 export function isOrderedComposerModel(modelId: string): modelId is AtelierOrderedVideoModel {
-    return modelId === "wan/wan3.0-video#video" || modelId === "wan/wan3.0-video-prime#video";
+    return ORDERED_VIDEO_CANONICAL_IDS.has(modelId);
 }
 
 export function sourceKey(source: Pick<AtelierComposerSource, "nodeId" | "mediaUrl">): string {
@@ -92,13 +93,21 @@ export function mediaKey(media: Pick<AtelierOrderedMediaSelection, "node_id" | "
     return `${media.node_id}:${media.media_url}`;
 }
 
+export function generationModeFromComposer(mode: AtelierComposerMode): AtelierOrderedVideoMode {
+    if (mode === "firstlast") return "i2v";
+    if (mode === "edit" || mode === "extend") return "v2v";
+    return mode;
+}
+
 export function paramsFromValues(values: AtelierComposerValues): Record<string, string | number | boolean> {
     const params: Record<string, string | number | boolean> = {
         duration: values.duration,
         resolution: values.resolution,
-        prompt_extend: values.promptExtend,
         watermark: values.watermark,
     };
+    if (values.promptExtend !== null) params.prompt_extend = values.promptExtend;
+    if (values.mode === "edit" || values.mode === "extend") params.reference_task_type = values.mode;
+    if (isHappyWanVideoModelId(values.modelId) && values.mode === "r2v") params.reference_task_type = "reference";
     if (values.seed.trim()) params.seed = Number(values.seed);
     if (!isOrderedComposerModel(values.modelId) && values.negativePrompt.trim()) params.negative_prompt = values.negativePrompt;
     if (isOrderedComposerModel(values.modelId)) {
@@ -165,14 +174,15 @@ export function orderedMediaFromValues(values: AtelierComposerValues, sources: A
         else if (values.lastSourceKey && savedLast) media.push({ ...savedLast, ordinal: 0 });
         return media;
     }
-    return values.referenceMediaInitialized ? reordinalize(values.referenceMedia) : canonicalReferenceMediaFromSources(sources);
+    const defaultSources = values.mode === "extend" ? sources.filter(source => source.kind === "video") : sources;
+    return values.referenceMediaInitialized ? reordinalize(values.referenceMedia) : canonicalReferenceMediaFromSources(defaultSources);
 }
 
 export function hasMissingFirstLastSelection(values: AtelierComposerValues, sources: AtelierComposerSource[]): boolean {
     if (!isOrderedComposerModel(values.modelId) || values.mode !== "firstlast") return false;
     const first = selectedSource(sources, values.firstSourceKey);
     const last = values.lastSourceKey ? selectedSource(sources, values.lastSourceKey) : null;
-    return !first || (!!values.lastSourceKey && !last);
+    return (!first && (!!values.firstSourceKey || !isHappyWanVideoModelId(values.modelId))) || (!!values.lastSourceKey && !last);
 }
 
 type ComposerDraftInput = Omit<SetAtelierLegacyGenerationDraftInput, "expected_revision"> | Omit<SetAtelierOrderedGenerationDraftInput, "expected_revision">;
@@ -185,7 +195,7 @@ export function buildAtelierGenerationDraft(values: AtelierComposerValues, sourc
             contract_version: "ordered-media-v1",
             prompt: values.prompt,
             model_id: values.modelId,
-            mode: values.mode === "firstlast" ? "i2v" : values.mode as AtelierOrderedVideoMode,
+            mode: generationModeFromComposer(values.mode),
             params: paramsFromValues(values) as AtelierOrderedGenerationParams,
             media: orderedMediaFromValues(values, sources),
             batch_size: values.batchSize,
@@ -203,12 +213,12 @@ export function buildAtelierGenerationRequest(values: AtelierComposerValues, sou
     const params = paramsFromValues(values);
     if (isOrderedComposerModel(values.modelId)) {
         const media = orderedMediaFromValues(values, sources);
-        if (values.mode === "firstlast" && (!media.some(item => item.role === "first_frame") || hasMissingFirstLastSelection(values, sources))) return null;
-        if (values.mode === "r2v" && (media.length === 0 || orderedMediaHasMissing(media, sources))) return null;
+        if (!validateOrderedVideoRoles(values.modelId, generationModeFromComposer(values.mode), media.map(item => item.role), params.reference_task_type)
+            || hasMissingFirstLastSelection(values, sources) || orderedMediaHasMissing(media, sources)) return null;
         return {
             contract_version: "ordered-media-v1",
             model_id: values.modelId,
-            mode: values.mode === "firstlast" ? "i2v" : values.mode as AtelierOrderedVideoMode,
+            mode: generationModeFromComposer(values.mode),
             prompt: values.prompt,
             media,
             params: params as AtelierOrderedGenerationParams,

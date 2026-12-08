@@ -1,5 +1,5 @@
 import { hasCanonicalAtelierOrderedMediaRoleOrder, isAtelierOrderedMediaRole } from "@/lib/atelierOrderedMedia";
-import { validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
+import { ORDERED_VIDEO_CANONICAL_IDS as ORDERED_MODELS, validateOrderedVideoRoles, validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
 import type {
     AtelierAudioCandidateRequest,
     AtelierGenerationRequest,
@@ -109,8 +109,6 @@ const CLIENT_REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const LEGACY_PARAM_FIELDS = new Set(["duration", "resolution", "seed", "negative_prompt", "prompt_extend", "watermark"]);
 const IMAGE_PARAM_FIELDS = new Set(["size", "seed", "negative_prompt", "prompt_extend", "watermark"]);
 const AUDIO_PARAM_FIELDS = new Set(["speech_rate", "pitch_rate", "volume", "instructions"]);
-const ORDERED_MODELS = new Set(["wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"]);
-const REFERENCE_MEDIA_ROLES = new Set(["reference_image", "reference_video", "reference_audio"]);
 
 export class AtelierGenerationRequestError extends Error {
     code: AtelierGenerationRequestErrorCode;
@@ -309,10 +307,10 @@ function buildOriginalRequest(options: BeginAtelierGenerationRequestOptions, cli
             model_id: options.modelId,
             mode: validateOrderedMode(options.mode),
             prompt: options.prompt,
-            media: validateOrderedMedia(options.media, options.mode),
+            media: validateOrderedMedia(options.media, options.modelId, options.mode, isPlainRecord(options.params) ? options.params.reference_task_type : undefined),
         };
         if (Object.prototype.hasOwnProperty.call(options, "params")) {
-            request.params = validateOrderedParams(options.modelId, options.params);
+            request.params = validateOrderedParams(options.modelId, options.params, options.mode);
         }
         if (Object.prototype.hasOwnProperty.call(options, "batchSize")) {
             request.batch_size = validateBatchSize(options.batchSize);
@@ -577,9 +575,9 @@ function validateOriginalRequest(
             model_id: record.model_id as AtelierOrderedVideoModel,
             mode,
             prompt: record.prompt as string,
-            media: validateOrderedMedia(record.media, mode, errorCode),
+            media: validateOrderedMedia(record.media, record.model_id as string, mode, isPlainRecord(record.params) ? record.params.reference_task_type : undefined, errorCode),
         };
-        if (Object.prototype.hasOwnProperty.call(record, "params")) request.params = validateOrderedParams(record.model_id as string, record.params, errorCode);
+        if (Object.prototype.hasOwnProperty.call(record, "params")) request.params = validateOrderedParams(record.model_id as string, record.params, mode, errorCode);
         if (Object.prototype.hasOwnProperty.call(record, "batch_size")) request.batch_size = validateBatchSize(record.batch_size, errorCode);
         return request;
     }
@@ -613,7 +611,7 @@ function validateOrderedMode(
     value: unknown,
     errorCode: AtelierGenerationRequestErrorCode = "atelier_generation_request_payload_invalid",
 ): AtelierOrderedVideoMode {
-    if (value !== "t2v" && value !== "i2v" && value !== "r2v") throw new AtelierGenerationRequestError(errorCode);
+    if (value !== "t2v" && value !== "i2v" && value !== "r2v" && value !== "v2v") throw new AtelierGenerationRequestError(errorCode);
     return value;
 }
 
@@ -642,7 +640,9 @@ function validateOrderedMediaItem(
 
 function validateOrderedMedia(
     value: unknown,
+    modelId: string,
     mode: AtelierOrderedVideoMode,
+    taskType: unknown,
     errorCode: AtelierGenerationRequestErrorCode = "atelier_generation_request_payload_invalid",
 ): AtelierOrderedMediaSelection[] {
     const fail = (): never => { throw new AtelierGenerationRequestError(errorCode); };
@@ -662,19 +662,7 @@ function validateOrderedMedia(
     }
     if (!hasCanonicalAtelierOrderedMediaRoleOrder(media)) fail();
     const roles = media.map((item: AtelierOrderedMediaSelection) => item.role);
-    if (mode === "t2v") {
-        if (media.length !== 0) fail();
-    } else if (mode === "i2v") {
-        const exactFirst = roles.length === 1 && roles[0] === "first_frame";
-        const firstLast = roles.length === 2 && roles[0] === "first_frame" && roles[1] === "last_frame";
-        if (!exactFirst && !firstLast) fail();
-    } else if (mode === "r2v") {
-        if (media.length === 0 || roles.some((role: AtelierOrderedMediaRole) => !REFERENCE_MEDIA_ROLES.has(role))) fail();
-    }
-    const imageCount = roles.filter((role: AtelierOrderedMediaRole) => role === "first_frame" || role === "last_frame" || role === "reference_image").length;
-    const videoCount = roles.filter((role: AtelierOrderedMediaRole) => role === "reference_video").length;
-    const audioCount = roles.filter((role: AtelierOrderedMediaRole) => role === "reference_audio").length;
-    if (imageCount > 10 || videoCount > 5 || audioCount > 5 || media.length > 20) fail();
+    if (!validateOrderedVideoRoles(modelId, mode, roles, taskType)) fail();
     return media;
 }
 
@@ -799,9 +787,10 @@ function validateLegacyParams(
 function validateOrderedParams(
     modelId: string,
     value: unknown,
+    mode: string,
     errorCode: AtelierGenerationRequestErrorCode = "atelier_generation_request_payload_invalid",
 ): AtelierOrderedGenerationParams {
-    if (!validateWan3GenerationParams(modelId, value) || !isPlainRecord(value)) {
+    if (!validateWan3GenerationParams(modelId, value, mode) || !isPlainRecord(value)) {
         throw new AtelierGenerationRequestError(errorCode);
     }
     return { ...(value as AtelierOrderedGenerationParams) };

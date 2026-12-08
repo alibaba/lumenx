@@ -722,6 +722,55 @@ describe("Atelier generation panel", () => {
     });
 
 
+    it("submits a HappyWan tail-only shot with an empty prompt, without inherited experimental options", async () => {
+        const video = videoNode({ prompt: "", data: { reference_node_ids: ["image-1"] } });
+        mount(project([imageNode(), video]), video);
+        selectChip("Model", "HappyWan Prime");
+        selectChip("Mode", "I2V");
+        selectChip("First frame", "—");
+        selectChip("Last frame", /Hero still/);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        const expected = expect.objectContaining({
+            model_id: "happywan/happywan-prime#video", mode: "i2v", prompt: "",
+            media: [{ role: "last_frame", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }],
+            params: { duration: -1, resolution: "1080P", ratio: "adaptive", audio: true, watermark: false },
+        });
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected));
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
+    it("restores a HappyWan tail-only draft without silently selecting a first frame", async () => {
+        const media = [{ role: "last_frame", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }];
+        const draft = { schema_version: 2, input_contract_version: "ordered-media-v1", model_id: "happywan/happywan-prime#video",
+            mode: "i2v", media, params: {}, batch_size: 1 };
+        const video = videoNode({ prompt: "", data: { reference_node_ids: ["image-1"], generation_draft: draft } });
+        mount(project([imageNode(), video]), video);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expect.objectContaining({ mode: "i2v", media })));
+    });
+
+    it.each([["Edit video", "edit"], ["Extend video", "extend"]])("submits the HappyWan %s operation", async (label, operation) => {
+        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/source.mp4"] });
+        const video = videoNode({ data: { reference_node_ids: ["source", "image-1"] } });
+        mount(project([imageNode(), source, video]), video);
+        selectChip("Model", "HappyWan");
+        selectChip("Mode", label);
+        fireEvent.click(screen.getByRole("button", { name: "Advanced parameters" }));
+        selectChip("Prompt extend", "Off");
+        fireEvent.change(screen.getByLabelText("Seed"), { target: { value: "0" } });
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        const expected = expect.objectContaining({
+            model_id: "happywan/happywan#video", mode: "v2v",
+            params: { reference_task_type: operation, duration: -1, resolution: "1080P", ratio: "adaptive", audio: true, watermark: false, prompt_extend: false, seed: 0 },
+            media: [
+                ...(operation === "edit" ? [{ role: "reference_image", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }] : []),
+                { role: "reference_video", ordinal: 0, node_id: "source", media_url: "uploads/source.mp4" },
+            ],
+        });
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected));
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
     it("saves a Wan 3 ordered first/last draft before creating the candidate request", async () => {
         const lastImage = imageNode({ id: "image-2", title: "Last still", media_urls: ["uploads/last.png"] });
         const video = videoNode({ data: { reference_node_ids: ["image-1", "image-2"] } });
@@ -989,7 +1038,7 @@ describe("Atelier generation panel", () => {
             media: [],
             batch_size: 1,
         }));
-        expect(screen.getByLabelText("Prompt extend")).toHaveAttribute("aria-pressed", "true");
+        await waitFor(() => expect(screen.getByLabelText("Prompt extend")).toHaveAttribute("aria-pressed", "true"));
     });
 
     it("portals a node-docked composer to body and constrains placement to the canvas available rect", () => {
