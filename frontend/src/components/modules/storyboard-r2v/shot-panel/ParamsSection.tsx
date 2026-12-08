@@ -82,6 +82,11 @@ function getModelMenuPlacement(rect: DOMRect, viewportWidth: number, viewportHei
 }
 
 interface ParamsSectionProps {
+    happyWanAutoDuration?: boolean;
+    onHappyWanAutoDuration?: (value: boolean) => void;
+    happyWanOperation?: string;
+    happyWanPromptExtend?: boolean;
+    onHappyWanPromptExtend?: (value: boolean | undefined) => void;
     shotId: string;
     /** Pickable models for this section (already filtered for the
      *  active tab — I2V models for t2i_i2v, R2V models for direct_r2v). */
@@ -107,6 +112,7 @@ interface ParamsSectionProps {
 // inline generation row. ShotCard owns the canonical [1,2,4,6] list now.
 
 export default function ParamsSection({
+    happyWanAutoDuration, onHappyWanAutoDuration, happyWanOperation, happyWanPromptExtend, onHappyWanPromptExtend,
     shotId,
     modelList,
     title,
@@ -116,6 +122,7 @@ export default function ParamsSection({
     errorMessage,
 }: ParamsSectionProps) {
     const t = useTranslations("storyboardR2V");
+    const th = useTranslations("happywanStudio");
     const [open, setOpen] = usePanelSectionState(shotId, "params", true);
     const [advOpen, setAdvOpen] = usePanelSectionState(shotId, "params-advanced", false);
     const [modelOpen, setModelOpen] = useState(false);
@@ -285,11 +292,14 @@ export default function ParamsSection({
 
                 {/* Duration */}
                 <ParamRow label="Duration">
-                    <DurationControl
+                    {onHappyWanAutoDuration && <label>
+                        <input type="checkbox" checked={happyWanAutoDuration} disabled={happyWanOperation === "edit"} onChange={e => onHappyWanAutoDuration(e.target.checked)} /> Auto
+                    </label>}
+                    {!happyWanAutoDuration && <DurationControl
                         cfg={durationCfg}
                         value={params.duration}
                         onChange={(v) => set("duration", v)}
-                    />
+                    />}
                 </ParamRow>
 
                 {/* Count row removed in PR-3c — moved into ShotCard's
@@ -312,7 +322,7 @@ export default function ParamsSection({
                 ) : null}
 
                 {/* Ratio */}
-                {modelParams.ratio ? (
+                {(happyWanOperation === "edit" || happyWanOperation === "extend") ? <ParamRow label="Ratio">adaptive</ParamRow> : modelParams.ratio ? (
                     <ParamRow label="Ratio">
                         <PillCluster
                             options={modelParams.ratio.options}
@@ -462,10 +472,15 @@ export default function ParamsSection({
                                 ) : null}
                                 {modelParams.promptExtend ? (
                                     <ParamRow label="Prompt extend">
-                                        <ToggleControl
+                                        {onHappyWanPromptExtend ? <select aria-label="Prompt extend" className="glass-input" value={happyWanPromptExtend === undefined ? "default" : String(happyWanPromptExtend)} onChange={event => {
+                                            const value = event.target.value;
+                                            onHappyWanPromptExtend(value === "default" ? undefined : value === "true");
+                                        }}>
+                                            <option value="default">{th("default")}</option><option value="true">On</option><option value="false">Off</option>
+                                        </select> : <ToggleControl
                                             value={!!params.promptExtend}
                                             onChange={(v) => set("promptExtend", v)}
-                                        />
+                                        />}
                                     </ParamRow>
                                 ) : null}
                                 {modelParams.watermark ? (

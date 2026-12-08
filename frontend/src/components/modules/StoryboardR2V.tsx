@@ -28,6 +28,8 @@ import {
     frameToShotNode,
 } from "./storyboard-r2v/shotNodeHelpers";
 import { overridePanelSectionState } from "./storyboard-r2v/shot-panel/usePanelSectionState";
+import HappyWanInputs, { happyWanMediaInput, type HappyWanDraft } from "./storyboard-r2v/HappyWanInputs";
+import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
 import ParamsSection, { type ParamsState } from "./storyboard-r2v/shot-panel/ParamsSection";
 import T2ISubsection from "./storyboard-r2v/shot-panel/T2ISubsection";
 import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
@@ -412,6 +414,10 @@ function StoryboardR2VSession() {
     // for ablation testing). Users who want N varied takes leave it
     // empty.
     const [shotSeeds, setShotSeeds] = useState<Record<string, number | undefined>>({});
+
+    const [happyWanDrafts, setHappyWanDrafts] = useState<Record<string, HappyWanDraft>>({});
+    const updateHappyWanDraft = (key: string, patch: Partial<HappyWanDraft>) =>
+        setHappyWanDrafts(prev => ({ ...prev, [key]: { ...prev[key], ...patch } }));
 
     // Per-shot batch count (the "抽卡 ×N" knob). Decoupled from
     // videoConfig because users typically pick the model + duration
@@ -1507,7 +1513,11 @@ function StoryboardR2VSession() {
         params?: Partial<ParamsState>,
     ) => {
         const shot = shots[index];
-        if (!currentProject || !shot?.prompt.trim() || requiresReadback) return;
+        if (!currentProject || !shot || requiresReadback) return;
+        const frameTab = shot.tabMode === "t2i_i2v";
+        const modelId = params?.model ?? (frameTab ? videoConfig.model : videoConfig.r2vModel);
+        const happy = isHappyWanVideoModelId(modelId);
+        if (!happy && !shot.prompt.trim()) return;
         const projectId = currentProject.id;
         const frameId = shot.id;
         const tabMode = shot.tabMode;
@@ -1528,7 +1538,7 @@ function StoryboardR2VSession() {
         // task would queue, fail mid-generation, and the user'd see
         // "排队中..." until the failure surfaced. Cheaper to validate
         // here and show inline error in the ParamsSection.
-        if (tabMode === "direct_r2v") {
+        if (!happy && tabMode === "direct_r2v") {
             const refs = parseAssetTags(shot.prompt);
             if (refs.length === 0) {
                 const hasTags = hasAssetTags(shot.prompt);
@@ -1546,7 +1556,7 @@ function StoryboardR2VSession() {
                 toast.warning(errMsg);
                 return;
             }
-        } else {
+        } else if (!happy) {
             const probeImage = getActiveT2IImageUrl(shot) || shot.imageUrl || "";
             if (!probeImage) {
                 const errMsg = t("i2vNeedsFirstFrame") || "请先上传或生成首帧再生成视频。";
@@ -1601,6 +1611,27 @@ function StoryboardR2VSession() {
                 store.setRunningOp(operation, false);
             }
         };
+
+        if (happy) {
+            const draft = happyWanDrafts[JSON.stringify([frameId, tabMode])] ?? {};
+            const inputs = happyWanMediaInput(frameTab, draft, {
+                first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined,
+                last: shot.lastFrameUrl,
+            }, frameTab ? [] : parseAssetTags(shot.prompt), shot.prompt);
+            if (!inputs) return;
+            await submitProviderInput(() => buildProviderVideoTaskInput({
+                ...inputs,
+                model: modelId, frameId, workbenchTab: tabMode,
+                contractVersion: ORDERED_MEDIA_CONTRACT_VERSION,
+                prompt: shot.prompt.trim() ? promptText : "",
+                ratio: inputs.generationMode === "v2v" ? "adaptive" : params?.ratio ?? videoConfig.ratio,
+                duration: inputs.referenceTaskType === "edit" || draft.autoDuration ? -1 : params?.duration ?? videoConfig.duration,
+                resolution: normalizeWan3StudioResolution(params?.resolution ?? videoConfig.resolution),
+                seed: params?.seed, promptExtend: draft.promptExtend, watermark: params?.watermark,
+                generateAudio: draft.audio,
+            }));
+            return;
+        }
 
         if (tabMode === "t2i_i2v") {
             const i2vModelId = params?.model ?? videoConfig.model;
@@ -1835,7 +1866,7 @@ function StoryboardR2VSession() {
         } finally {
             store.setRunningOp(operation, false);
         }
-    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
+    }, [happyWanDrafts, shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
 
     // Project-level task refresh: when any task on any shot is in
     // flight, refetch the whole project every 5s. The candidates
@@ -2543,6 +2574,14 @@ function StoryboardR2VSession() {
                     ).length;
                     const paramsState = paramsStateForShot(shot);
                     const isI2vTab = shot.tabMode === "t2i_i2v";
+                    const happy = isHappyWanVideoModelId(paramsState.model);
+                    const draftKey = JSON.stringify([shot.id, shot.tabMode]);
+                    const happyDraft = happyWanDrafts[draftKey] ?? {};
+                    if (happy && happyDraft.autoDuration === false && paramsState.duration === -1) paramsState.duration = 5;
+                    const isAutoDuration = happy && (happyDraft.operation === "edit" || (happyDraft.autoDuration ?? paramsState.duration === -1));
+                    const happyInput = happy && happyWanMediaInput(isI2vTab, happyDraft, {
+                        first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined, last: shot.lastFrameUrl,
+                    }, isI2vTab ? [] : parseAssetTags(shot.prompt), shot.prompt);
                     const modelList = shot.tabMode === "direct_r2v" ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS;
                     return (
                     /* Plain div (was motion.div) — staggered enter
@@ -2586,8 +2625,8 @@ function StoryboardR2VSession() {
                                 shot.tabMode === "direct_r2v"
                                     ? (VIDEO_R2V_MODELS.find(m => m.id === videoConfig.r2vModel)?.name ?? videoConfig.r2vModel ?? "")
                                     : (VIDEO_I2V_MODELS.find(m => m.id === videoConfig.model)?.name ?? videoConfig.model ?? "")
-                            } · ${paramsState.duration}s`}
-                            canGenerate={
+                            } · ${isAutoDuration ? "Auto" : `${paramsState.duration}s`}`}
+                            canGenerate={happy ? !!happyInput :
                                 shot.prompt.trim().length > 0
                                 && (
                                     shot.tabMode === "direct_r2v"
@@ -2852,7 +2891,13 @@ function StoryboardR2VSession() {
                                 t2i_i2v mode, and is the only section above
                                 candidates in direct_r2v mode. */}
                             <div className={isI2vTab ? "border-t border-glass-border" : ""}>
+                                {happy && <HappyWanInputs draft={happyDraft} frameTab={isI2vTab} update={patch => updateHappyWanDraft(draftKey, patch)} />}
                                 <ParamsSection
+                                    happyWanAutoDuration={!!isAutoDuration}
+                                    onHappyWanAutoDuration={happy ? value => updateHappyWanDraft(draftKey, { autoDuration: value }) : undefined}
+                                    happyWanOperation={happy ? happyDraft.operation : undefined}
+                                    happyWanPromptExtend={happyDraft.promptExtend}
+                                    onHappyWanPromptExtend={happy ? value => updateHappyWanDraft(draftKey, { promptExtend: value }) : undefined}
                                     shotId={shot.id}
                                     modelList={modelList}
                                     title={isI2vTab ? "I2V Params" : "R2V Params"}

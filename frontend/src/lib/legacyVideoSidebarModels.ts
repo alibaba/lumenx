@@ -4,25 +4,27 @@ import {
 } from "@/lib/modelCatalog";
 import { ORDERED_PROVIDER_VIDEO_MODELS } from "@/lib/providerVideoTaskEntry";
 
-const ORDERED_WAN3_VIDEO_MODEL_IDS = new Set<string>(ORDERED_PROVIDER_VIDEO_MODELS);
-const ORDERED_WAN3_MODEL_ALIASES = new Map<string, string>([
+const ORDERED_VIDEO_VIDEO_MODEL_IDS = new Set<string>(ORDERED_PROVIDER_VIDEO_MODELS);
+const ORDERED_VIDEO_MODEL_ALIASES = new Map<string, string>([
+    ["happywan/happywan#video", "happywan"],
+    ["happywan/happywan-prime#video", "happywan-prime"],
     ["wan/wan3.0-video#video", "wan3.0-video"],
     ["wan/wan3.0-video-prime#video", "wan3.0-video-prime"],
 ]);
 
 const normalizeLegacyVideoModelId = (modelId: string | null | undefined): string | undefined => {
     if (!modelId) return undefined;
-    return ORDERED_WAN3_MODEL_ALIASES.get(modelId) ?? modelId;
+    return ORDERED_VIDEO_MODEL_ALIASES.get(modelId) ?? modelId;
 };
 
 export const LEGACY_VIDEO_I2V_MODELS = VIDEO_I2V_MODELS.filter((model) => {
     const normalized = normalizeLegacyVideoModelId(model.id);
-    return !normalized || !ORDERED_WAN3_VIDEO_MODEL_IDS.has(normalized);
+    return !normalized || !ORDERED_VIDEO_VIDEO_MODEL_IDS.has(normalized);
 });
 
-export const isOrderedWan3VideoModelId = (modelId: string | null | undefined): boolean => {
+export const requiresStoryboardVideoWorkbench = (modelId: string | null | undefined): boolean => {
     const normalized = normalizeLegacyVideoModelId(modelId);
-    return !!normalized && ORDERED_WAN3_VIDEO_MODEL_IDS.has(normalized);
+    return !!normalized && ORDERED_VIDEO_VIDEO_MODEL_IDS.has(normalized);
 };
 
 export const resolveLegacyVideoSidebarModelId = (modelId: string | null | undefined): string => {

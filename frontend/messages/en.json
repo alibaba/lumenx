@@ -1,4 +1,20 @@
 {
+  "happywanStudio": {
+    "operation": "Generation mode",
+    "frames": "Use storyboard frames",
+    "last": "Last frame only",
+    "text": "Text to video",
+    "reference": "Reference generation",
+    "edit": "Edit video",
+    "extend": "Extend video",
+    "media": "Add reference media",
+    "remove": "Remove",
+    "uploading": "Uploading…",
+    "uploadError": "Upload failed. Select the files again.",
+    "extendHint": "One-way extension returns the new segment. Specify the direction in your prompt.",
+    "audio": "Generate audio",
+    "default": "Model default"
+  },
   "motionRequest": {
     "results": "Motion reference requests",
     "read": "View original task",
@@ -1544,7 +1560,7 @@
     "refImagesHint": "Select 1-9 character reference images. Use character1, character2... in prompt.",
     "selectRefVideo": "Select Reference Video...",
     "noRefVideosAvailable": "No reference videos available. Generate Motion References in the Assets step first.",
-    "orderedWan3RequiresStoryboard": "Wan3 video generation uses the unified storyboard workbench. Open the Storyboard R2V panel to generate with Wan3."
+    "orderedModelRequiresStoryboard": "Open the storyboard workbench to generate with this video model."
   },
   "storyboardR2V": {
     "refineAborted": "Batch refinement stopped: {success} succeeded, {failed} failed",
@@ -2692,6 +2708,11 @@
       "close": "Close"
     },
     "pinned": {
+      "editVideo": "Edit video",
+      "extendVideo": "Extend video",
+      "useDefault": "Model default",
+      "enabled": "On",
+      "disabled": "Off",
       "placeholder": "Describe a shot, ask @node a question, or give a task…",
       "model": "Model",
       "aspect": "Aspect",

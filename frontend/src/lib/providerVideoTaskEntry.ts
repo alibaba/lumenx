@@ -1,9 +1,10 @@
 import type { VideoTask } from "@/lib/api";
-import { validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
+import { getCanonicalModeId } from "@/lib/modelCatalog";
+import { isHappyWanVideoModelId, validateOrderedVideoRoles, validateWan3GenerationParams } from "@/lib/wan3GenerationParams";
 
 export const LEGACY_PROVIDER_VIDEO_MODELS = Object.freeze(["wan2.6-i2v", "wan2.6-i2v-flash", "wan2.7-i2v"] as const);
 export const SUPPORTED_PROVIDER_VIDEO_MODELS = LEGACY_PROVIDER_VIDEO_MODELS;
-export const ORDERED_PROVIDER_VIDEO_MODELS = Object.freeze(["wan3.0-video", "wan3.0-video-prime"] as const);
+export const ORDERED_PROVIDER_VIDEO_MODELS = Object.freeze(["wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime"] as const);
 export const ORDERED_MEDIA_CONTRACT_VERSION = "ordered-media-v1" as const;
 
 export type LegacyProviderVideoModel = typeof LEGACY_PROVIDER_VIDEO_MODELS[number];
@@ -11,7 +12,7 @@ export type OrderedProviderVideoModel = typeof ORDERED_PROVIDER_VIDEO_MODELS[num
 export type SupportedProviderVideoModel = typeof SUPPORTED_PROVIDER_VIDEO_MODELS[number];
 export type ProviderVideoTaskModel = LegacyProviderVideoModel | OrderedProviderVideoModel;
 export type ProviderWorkbenchTab = "t2i_i2v" | "direct_r2v";
-export type ProviderVideoGenerationMode = "t2v" | "i2v" | "r2v";
+export type ProviderVideoGenerationMode = "t2v" | "i2v" | "r2v" | "v2v";
 
 const WAN27_ALLOWED_INPUT_KEYS = new Set([
     "batchSize",
@@ -44,6 +45,7 @@ const ORDERED_ALLOWED_INPUT_KEYS = new Set([
     "prompt",
     "promptExtend",
     "ratio",
+    "referenceTaskType",
     "referenceAudioUrls",
     "referenceImageUrls",
     "referenceVideoUrls",
@@ -78,6 +80,7 @@ const ORDERED_PAYLOAD_SCALAR_FIELDS = Object.freeze([
     "prompt_extend",
     "watermark",
     "generate_audio",
+    "reference_task_type",
     "seed",
 ] as const);
 
@@ -95,6 +98,7 @@ export interface ProviderVideoTaskInput {
     prompt: string;
     model: string;
     frameId: string;
+    referenceTaskType?: "auto" | "reference" | "edit" | "extend";
     generationMode?: ProviderVideoGenerationMode;
     contractVersion?: typeof ORDERED_MEDIA_CONTRACT_VERSION;
     duration?: number;
@@ -193,7 +197,7 @@ export function providerVideoTaskExpectationFromPayload(
     }
     const generationMode = payloadString(payloadRaw, "generation_mode");
     const workbenchTab = payloadString(payloadRaw, "workbench_tab");
-    if ((generationMode !== "t2v" && generationMode !== "i2v" && generationMode !== "r2v") || (workbenchTab !== "t2i_i2v" && workbenchTab !== "direct_r2v")) {
+    if ((generationMode !== "t2v" && generationMode !== "i2v" && generationMode !== "r2v" && generationMode !== "v2v") || (workbenchTab !== "t2i_i2v" && workbenchTab !== "direct_r2v")) {
         throw new ProviderVideoTaskEntryError("provider_receipt_invalid");
     }
     const base: ProviderVideoTaskReceiptExpectation = {
@@ -205,6 +209,7 @@ export function providerVideoTaskExpectationFromPayload(
         batchSize: payloadBatchSize(payloadRaw),
     };
     if (payloadRaw.contract_version !== ORDERED_MEDIA_CONTRACT_VERSION) {
+        if (generationMode === "v2v") throw new ProviderVideoTaskEntryError("provider_receipt_invalid");
         return base;
     }
     const model = payloadString(payloadRaw, "model");
@@ -313,13 +318,13 @@ function buildOrderedProviderVideoTaskInput(input: ProviderVideoTaskInput): Reco
     const prompt = requireString(input.prompt);
     const frameId = requireString(input.frameId);
     const mode = input.generationMode;
-    if (!frameId || !mode || !["t2v", "i2v", "r2v"].includes(mode)) {
+    if (!frameId || !mode || !["t2v", "i2v", "r2v", "v2v"].includes(mode)) {
         throw new ProviderVideoTaskEntryError("provider_payload_invalid");
     }
     if (input.workbenchTab !== "t2i_i2v" && input.workbenchTab !== "direct_r2v") {
         throw new ProviderVideoTaskEntryError("provider_workbench_unsupported");
     }
-    if (unicodeCodePointLength(prompt) > 20000 || (mode === "t2v" && !prompt.trim())) {
+    if (unicodeCodePointLength(prompt) > (isHappyWanVideoModelId(model) ? 25000 : 20000) || (mode === "t2v" && !prompt.trim())) {
         throw new ProviderVideoTaskEntryError("provider_payload_invalid");
     }
 
@@ -338,33 +343,24 @@ function buildOrderedProviderVideoTaskInput(input: ProviderVideoTaskInput): Reco
         workbench_tab: input.workbenchTab,
     };
 
-    if (mode === "t2v") {
-        if (imageUrl !== undefined || lastFrameUrl !== undefined || imageRefs.length || videoRefs.length || audioRefs.length) {
-            throw new ProviderVideoTaskEntryError("provider_payload_invalid");
-        }
-    } else if (mode === "i2v") {
-        if (imageUrl === undefined || imageRefs.length || videoRefs.length || audioRefs.length) {
-            throw new ProviderVideoTaskEntryError("provider_payload_invalid");
-        }
-        payload.image_url = imageUrl;
-        setIfDefined(payload, "last_frame_url", lastFrameUrl);
-    } else {
-        if (imageUrl !== undefined || lastFrameUrl !== undefined) {
-            throw new ProviderVideoTaskEntryError("provider_payload_invalid");
-        }
-        if (!imageRefs.length && !videoRefs.length && !audioRefs.length) {
-            throw new ProviderVideoTaskEntryError("provider_payload_invalid");
-        }
-        if (imageRefs.length > 10 || videoRefs.length > 5 || audioRefs.length > 5 || imageRefs.length + videoRefs.length + audioRefs.length > 20) {
-            throw new ProviderVideoTaskEntryError("provider_payload_invalid");
-        }
-        if (imageRefs.length) payload.reference_image_urls = imageRefs;
-        if (videoRefs.length) payload.reference_video_urls = videoRefs;
-        if (audioRefs.length) payload.reference_audio_urls = audioRefs;
+    const roles = [
+        ...(imageUrl ? ["first_frame"] : []),
+        ...(lastFrameUrl ? ["last_frame"] : []),
+        ...imageRefs.map(() => "reference_image"),
+        ...videoRefs.map(() => "reference_video"),
+        ...audioRefs.map(() => "reference_audio"),
+    ];
+    if (!validateOrderedVideoRoles(model, mode, roles, input.referenceTaskType)) {
+        throw new ProviderVideoTaskEntryError("provider_payload_invalid");
     }
+    setIfDefined(payload, "image_url", imageUrl);
+    setIfDefined(payload, "last_frame_url", lastFrameUrl);
+    if (imageRefs.length) payload.reference_image_urls = imageRefs;
+    if (videoRefs.length) payload.reference_video_urls = videoRefs;
+    if (audioRefs.length) payload.reference_audio_urls = audioRefs;
 
     const params = orderedParams(input);
-    if (!validateWan3GenerationParams(`wan/${model}#video`, params)) {
+    if (!validateWan3GenerationParams(model, params, mode)) {
         throw new ProviderVideoTaskEntryError("provider_payload_invalid");
     }
     for (const [key, value] of Object.entries(params)) {
@@ -481,7 +477,7 @@ function orderedTaskShapeMatches(task: Partial<VideoTask>, expected: ProviderVid
         if (!arrayEquals(task.reference_video_urls, [])) return false;
         if (!arrayEquals(task.reference_audio_urls, [])) return false;
     } else if (expected.generationMode === "i2v") {
-        if (task.image_url !== expected.imageUrl) return false;
+        if (task.image_url !== (expected.imageUrl ?? "")) return false;
         if (!optionalValueEquals(task.last_frame_url, expected.lastFrameUrl)) return false;
         if (!arrayEquals(task.reference_image_urls, [])) return false;
         if (!arrayEquals(task.reference_video_urls, [])) return false;
@@ -538,7 +534,7 @@ function validateOrderedProviderExecution(raw: unknown, expected: ProviderVideoT
     if (!isPlainRecord(intent)) {
         throw new ProviderVideoTaskEntryError("provider_receipt_invalid");
     }
-    if (intent.mode !== expected.generationMode || intent.model_id !== `wan/${expected.model}#video` || intent.catalog_mode !== "video") {
+    if (intent.mode !== expected.generationMode || intent.model_id !== getCanonicalModeId(expected.model ?? "") || intent.catalog_mode !== "video") {
         throw new ProviderVideoTaskEntryError("provider_receipt_invalid");
     }
     const media = record.media;
@@ -599,7 +595,7 @@ function declaredMediaTypeMatchesRole(value: unknown, role: string): boolean {
 function expectedOrderedMedia(expected: ProviderVideoTaskReceiptExpectation): Array<{ role: string; ordinal: number }> {
     if (expected.generationMode === "t2v") return [];
     if (expected.generationMode === "i2v") {
-        const media = [{ role: "first_frame", ordinal: 0 }];
+        const media = expected.imageUrl ? [{ role: "first_frame", ordinal: 0 }] : [];
         if (expected.lastFrameUrl !== undefined) media.push({ role: "last_frame", ordinal: 0 });
         return media;
     }
@@ -686,6 +682,7 @@ function orderedParams(input: ProviderVideoTaskInput): Record<string, unknown> {
     if (input.seed !== undefined) params.seed = input.seed;
     if (input.promptExtend !== undefined) params.prompt_extend = input.promptExtend;
     if (input.watermark !== undefined) params.watermark = input.watermark;
+    if (input.referenceTaskType !== undefined) params.reference_task_type = input.referenceTaskType;
     if (input.generateAudio !== undefined) params.audio = input.generateAudio;
     return params;
 }

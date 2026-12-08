@@ -679,6 +679,57 @@ describe('StoryboardR2V video submit readback', () => {
 describe('StoryboardR2V provider receipt video submit', () => {
 
 
+    it('submits a HappyWan tail-only shot and recognizes its committed receipt', async () => {
+        vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('request-happy-tail');
+        installProviderLock();
+        const initial = projectWithWan3I2V();
+        initial.model_settings!.i2v_model = 'happywan';
+        const frame = { ...initial.frames[0], image_url: '', t2i_image_urls: [] };
+        initial.frames = [frame];
+        const accepted = [orderedI2vTask('task-happy-tail', {
+            model: 'happywan', image_url: '', prompt_extend: undefined, duration: -1,
+            provider_execution: orderedProviderExecution('i2v', [orderedMedia('last_frame')], {
+                provider_model_id: 'happywan',
+                intent: { mode: 'i2v', model_id: 'happywan/happywan#video', catalog_mode: 'video', prompt: 'camera move', params: { duration: -1, resolution: '720P' } },
+            }),
+        })];
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: providerReceipt(accepted, 'request-happy-tail') });
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: enriched({ ...wan3I2VServerProject(accepted, 4), model_settings: initial.model_settings, frames: [frame] }) });
+        renderPage(initial);
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+        const payload = vi.mocked(axios.post).mock.calls[0][1] as Record<string, unknown>;
+        expect(payload).toMatchObject({ model: 'happywan', generation_mode: 'i2v', last_frame_url: 'uploads/closing.png' });
+        expect(payload).not.toHaveProperty('image_url');
+        expect(payload).not.toHaveProperty('prompt_extend');
+        await waitFor(() => expect(localStorage.getItem(providerStorageKey())).toBeNull());
+    });
+
+    it.each(['edit', 'extend'] as const)('submits the chosen HappyWan %s operation with the uploaded clip', async operation => {
+        installProviderLock();
+        const initial = projectWithWan3R2V();
+        initial.model_settings!.r2v_model = 'happywan-prime';
+        initial.frames = initial.frames.map(frame => ({ ...frame, visual_description: 'turn the windmill', action_description: 'turn the windmill', assembled_prompt: 'turn the windmill' }));
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+            url: 'uploads/source.mov', local_url: 'uploads/source.mov',
+        }), { status: 200 })));
+        vi.mocked(axios.post).mockImplementationOnce(() => new Promise(() => {}));
+        renderPage(initial);
+        const toggle = within(firstShot()).getByRole('button', { name: 'toggle shot' });
+        if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+        const mode = await screen.findByRole('combobox', { name: /Generation mode|生成方式/ });
+        fireEvent.change(mode, { target: { value: operation } });
+        fireEvent.change(screen.getByLabelText(/Add reference media|添加参考素材/), { target: { files: [new File(['data'], 'source.mov', { type: 'video/quicktime' })] } });
+        await screen.findByText('source.mov');
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({
+            model: 'happywan-prime', generation_mode: 'v2v', reference_task_type: operation,
+            reference_video_urls: ['uploads/source.mov'], ratio: 'adaptive',
+            ...(operation === 'edit' ? { duration: -1 } : {}),
+        });
+    });
+
     it('routes Wan3 I2V first/last through the ordered provider journal', async () => {
         vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('request-wan3-i2v');
         installProviderLock();
