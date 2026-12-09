@@ -41,7 +41,7 @@ import logging
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 if os.environ.get("LUMENX_TEST_ISOLATED") != "1":
     try:
         from dotenv import load_dotenv
@@ -934,6 +934,11 @@ def _configure_runtime(
 
 
 def _cleanup_runtime(target_app: FastAPI) -> None:
+    queue = getattr(target_app.state, "h3_queue", None)
+    if queue is not None:
+        queue.stop.set()
+        if queue.thread is not None:
+            queue.thread.join()
     dispatcher = getattr(target_app.state, "provider_recovery_dispatcher", None)
     if dispatcher is not None:
         dispatcher.request_stop()
@@ -1208,6 +1213,8 @@ def _lifespan_factory(
                 access_max_sessions=access_max_sessions,
                 access_cookie_secure=access_cookie_secure,
             )
+            if isinstance(getattr(target_app.state.pipeline, "data_dir", None), (str, os.PathLike)):
+                _configure_h3_queue(target_app, target_app.state.pipeline)
             with app_log_context(getattr(target_app.state, "app_log_id", None)):
                 yield
         finally:
@@ -4393,7 +4400,7 @@ class CreateVideoTaskRequest(BaseModel):
     workbench_tab: Optional[Literal["t2i_i2v", "direct_r2v"]] = None
 
 
-def process_video_task(active_pipeline: Any, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None):
+def process_video_task(active_pipeline: Any, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None, *, require_managed_endpoint: bool = False):
     """Background task to generate video.
 
     The pipeline method has its own try/except that flips status to
@@ -4404,7 +4411,8 @@ def process_video_task(active_pipeline: Any, script_id: str, task_id: str, endpo
     and the UI would show an eternal spinner.
     """
     try:
-        active_pipeline.process_video_task(script_id, task_id, endpoint=endpoint, access_token=access_token)
+        active_pipeline.process_video_task(script_id, task_id, endpoint=endpoint, access_token=access_token,
+                                           **({"require_managed_endpoint": True} if require_managed_endpoint else {}))
     except StorageError:
         raise
     except Exception as e:
@@ -4492,6 +4500,7 @@ def update_frame_workbench(
 
 @router.post("/projects/{script_id}/video_tasks/{task_id}/cancel", response_model=VideoTask)
 def cancel_video_task(script_id: str, task_id: str,
+    request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Cancel locally only when provider work is proven unsubmitted."""
@@ -4500,6 +4509,10 @@ def cancel_video_task(script_id: str, task_id: str,
     except ValueError:
         current = None
     task = next((item for item in current.video_tasks if item.id == task_id), None) if current else None
+    queue = getattr(request.app.state, "h3_queue", None)
+    if queue is not None and task_id in queue.task_ids():
+        check_project_access(script_id, request, pipeline)
+        raise HTTPException(status_code=409, detail="此镜头由 H3 批次管理，不能通过旧入口单独取消")
     if task is not None and task.provider_execution is not None:
         try:
             cancelled = pipeline.cancel_provider_video_task(script_id, task_id)
@@ -4775,6 +4788,54 @@ def create_provider_video_tasks(
     return signed_response(response, runtime=active_pipeline)
 
 
+def _xiangongyun_env(request: Request):
+    runtime = getattr(request.app.state, "runtime_environment", None)
+    return runtime.snapshot() if runtime is not None else os.environ
+
+
+def _xiangongyun_token(request: Request) -> Optional[str]:
+    platform = getattr(request.app.state, "platform_service", None)
+    if platform is not None:
+        actor = get_request_user(request)
+        return platform.resolve_xiangongyun_token(actor) if actor else None
+    env = _xiangongyun_env(request)
+    return env.get("XIANGONGYUN_ACCESS_TOKEN") or env.get("XIANGONG_ACCESS_TOKEN")
+
+
+def _xiangongyun_route(request, project_id, env):
+    from ...models.xiangongyun_comfyui import batch_contract, pilot_instance, pilot_scope
+    from ...models.xiangongyun_manager import XiangongyunManagerError
+
+    if getattr(request.app.state, "platform_service", None) is None:
+        return (*batch_contract(env), None)
+    actor = get_request_user(request)
+    actor_id = actor["id"] if actor else None
+    instance = pilot_instance(env, actor_id, project_id)
+    if not instance and pilot_scope(env, actor_id, project_id):
+        raise XiangongyunManagerError("该测试项目的 H3 灰度已停用")
+    return (*batch_contract(env, selected="comfyui" if instance else "legacy"), instance)
+
+
+def _configure_h3_queue(app, pipeline):
+    from .xiangongyun_scheduler import H3Queue
+    queue = H3Queue(Path(pipeline.data_dir) / ".h3-scheduler.sqlite3")
+    app.state.h3_queue = queue
+
+    def resolve(row):
+        env = app.state.runtime_environment.snapshot()
+        platform = getattr(app.state, "platform_service", None)
+        if platform is None:
+            return (env.get("XIANGONGYUN_ACCESS_TOKEN") or env.get("XIANGONG_ACCESS_TOKEN"), env)
+        actor = row["actor"]
+        project = pipeline.read_committed_script(row["project_id"])
+        if not project or (project.owner_user_id != actor and not platform.is_project_bound(
+                user_id=actor, product="studio", project_id=row["project_id"])):
+            return None, env
+        return platform.resolve_xiangongyun_token({"id": actor}), env
+
+    queue.start(pipeline, resolve)
+
+
 @router.post("/projects/{script_id}/video_tasks", response_model=List[VideoTask])
 def create_video_task(
     script_id: str,
@@ -4786,19 +4847,35 @@ def create_video_task(
     """Creates new video generation tasks."""
     check_project_access(script_id, http_request, active_pipeline)
     try:
-        model_lower = (request.model or "").lower()
-        is_xiangongyun = (
-            model_lower.startswith("xiangongyun")
-            or model_lower.startswith("h3-")
-            or model_lower.startswith("h3/")
-            or "xiangongyun" in model_lower
-        )
+        from ...models.xiangongyun import is_xiangongyun_model
+        is_xiangongyun = is_xiangongyun_model(request.model)
+        managed = is_xiangongyun and getattr(http_request.app.state, "platform_service", None) is not None
         xiangongyun_token: Optional[str] = None
+        if managed or (is_xiangongyun and not _xiangongyun_env(http_request).get("XIANGONGYUN_H3_ENDPOINT")):
+            raise HTTPException(status_code=422, detail="托管 H3 请从分镜的仙宫云批次入口加入算力队列")
         if is_xiangongyun:
-            user = get_request_user(http_request)
+            from ...models.xiangongyun_manager import (
+                H3NativeContract, XiangongyunClient, XiangongyunManagerError, STARTING_STATES, STOPPED_STATES,
+            )
+            xiangongyun_token = _xiangongyun_token(http_request)
+            env = _xiangongyun_env(http_request)
             platform = getattr(http_request.app.state, "platform_service", None)
-            if platform and user:
-                xiangongyun_token = platform.resolve_xiangongyun_token(user)
+            if platform is not None or not env.get("XIANGONGYUN_H3_ENDPOINT"):
+                if not xiangongyun_token:
+                    raise HTTPException(status_code=422, detail="未绑定仙宫云账号")
+                try:
+                    contract = H3NativeContract.from_env(env)
+                except XiangongyunManagerError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                base = env.get("XIANGONGYUN_OPEN_API_BASE")
+                client = XiangongyunClient(xiangongyun_token, **({"open_api_base": base} if base else {}))
+                try:
+                    matches = any(contract.accepts(instance) and instance.get("status") in
+                                  STARTING_STATES | STOPPED_STATES | {"running"} for instance in client.list_instances())
+                except XiangongyunManagerError as exc:
+                    raise HTTPException(status_code=502, detail="无法读取仙宫云实例") from exc
+                if not matches:
+                    raise HTTPException(status_code=422, detail="未找到匹配已验证原生 H3 合同的可用实例")
 
         tasks = []
         for _ in range(request.batch_size):
@@ -4841,10 +4918,13 @@ def create_video_task(
                 script_id,
                 task_id,
                 access_token=xiangongyun_token,
+                **({"require_managed_endpoint": True} if managed else {}),
             )
 
         return signed_response(tasks, runtime=active_pipeline)
 
+    except HTTPException:
+        raise
     except ValueError as e:
         # Validation failures from pipeline.create_video_task (model⇄
         # mode⇄refs mismatch, missing references for R2V, etc.) are
@@ -4874,126 +4954,11 @@ class XiangongyunBatchGenerateRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
     auto_shutdown: bool = True
     model: str = "xiangongyun-h3-r2v"
+    client_request_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
 
 
 class XiangongyunShutdownRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
-
-
-def run_xiangongyun_batch_worker(
-    active_pipeline: Any,
-    script_id: str,
-    batch_id: str,
-    access_token: str,
-    instance_id: str,
-    task_ids: List[str],
-    auto_shutdown: bool,
-):
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    from ...models.xiangongyun import XiangongyunH3Model
-    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry, XiangongyunManagerError
-    client = XiangongyunClient(access_token)
-
-    def _prewarm_images():
-        try:
-            script_obj = active_pipeline.get_script(script_id)
-            if not script_obj:
-                return
-            refs: List[str] = []
-            task_set = set(task_ids)
-            for vt in getattr(script_obj, "video_tasks", []) or []:
-                if getattr(vt, "id", None) in task_set:
-                    if getattr(vt, "image_url", None):
-                        refs.append(vt.image_url)
-                    refs.extend(getattr(vt, "reference_image_urls", []) or [])
-            unique_refs = list(dict.fromkeys(r for r in refs if r))
-            if not unique_refs:
-                return
-            prewarm_model = XiangongyunH3Model({"output_root": str(active_pipeline.data_dir), "access_token": access_token})
-            with ThreadPoolExecutor(max_workers=min(4, len(unique_refs))) as img_pool:
-                list(img_pool.map(prewarm_model._resolve_image_input, unique_refs))
-        except Exception as exc:
-            logger.debug(f"Prewarm images skipped: {exc}")
-
-    prewarm_thread = threading.Thread(target=_prewarm_images, daemon=True)
-    prewarm_thread.start()
-
-    try:
-        batch_registry.update_batch(batch_id, status="booting", current_step="正在检查或启动仙宫云实例...")
-        inst = client.get_instance(instance_id)
-        if not inst:
-            raise XiangongyunManagerError(f"未找到仙宫云实例 {instance_id}")
-
-        inst_status = str(inst.get("status", "")).lower()
-        if inst_status != "running":
-            from ...models.xiangongyun_manager import resolve_gpu_model_for_instance
-            matched_gpu = resolve_gpu_model_for_instance(inst)
-            batch_registry.update_batch(batch_id, status="booting", current_step=f"正在自动匹配算力 ({matched_gpu or 'H3 GPU'}) 并开机启动服务器 (约需1-2分钟)...")
-            client.boot_instance(instance_id, gpu_model=matched_gpu)
-        else:
-            batch_registry.update_batch(batch_id, status="booting", current_step="实例已开机，正在验证端口就绪...")
-
-        endpoint = client.wait_until_ready(instance_id, timeout_sec=300)
-        prewarm_thread.join(timeout=5.0)
-
-        # Collect any additional already-running GPU instances for parallel dispatch (zero extra cost)
-        endpoints = [endpoint]
-        try:
-            for extra_ep in client.list_running_endpoints():
-                if extra_ep not in endpoints:
-                    endpoints.append(extra_ep)
-        except Exception:
-            pass
-
-        worker_count = min(len(endpoints), max(1, len(task_ids)))
-        batch_registry.update_batch(
-            batch_id,
-            status="running",
-            current_step=f"服务器已就绪（{worker_count} 路并发），开始生成 {len(task_ids)} 个视频...",
-        )
-
-        completed_lock = threading.Lock()
-        completed_so_far = 0
-
-        def _run_one(idx: int, tid: str) -> None:
-            nonlocal completed_so_far
-            ep = endpoints[idx % len(endpoints)]
-            try:
-                active_pipeline.process_video_task(script_id, tid, endpoint=ep, access_token=access_token)
-            except Exception as e:
-                logger.error(f"Task {tid} in batch {batch_id} failed: {e}")
-            finally:
-                with completed_lock:
-                    completed_so_far += 1
-                    batch_registry.update_batch(
-                        batch_id,
-                        completed_count=completed_so_far,
-                        current_step=f"已完成 {completed_so_far}/{len(task_ids)} 个视频...",
-                    )
-
-        with ThreadPoolExecutor(max_workers=worker_count) as pool:
-            futures = [pool.submit(_run_one, idx, tid) for idx, tid in enumerate(task_ids)]
-            for fut in as_completed(futures):
-                fut.result()
-
-        if auto_shutdown:
-            batch_registry.update_batch(batch_id, status="completed", current_step="批次已完成，正在后台关机释放 GPU 算力...")
-            threading.Thread(target=client.shutdown_release_gpu, args=(instance_id,), daemon=True).start()
-        else:
-            batch_registry.update_batch(batch_id, status="completed", current_step="批次已完成，服务器保持运行")
-    except Exception as exc:
-        logger.exception(f"Xiangongyun batch {batch_id} execution failed: {exc}")
-        batch_registry.update_batch(batch_id, status="failed", error=str(exc), current_step=f"批次异常终止: {exc}")
-        for task_id in task_ids:
-            try:
-                active_pipeline.mark_video_task_failed(script_id, task_id, f"仙宫云批次失败: {exc}")
-            except Exception:
-                pass
-        if auto_shutdown:
-            try:
-                client.shutdown_release_gpu(instance_id)
-            except Exception:
-                pass
 
 
 @router.get("/projects/{script_id}/xiangongyun/status")
@@ -5002,57 +4967,81 @@ def get_xiangongyun_server_status(
     request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
-    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry
-    token = None
-    platform = getattr(request.app.state, "platform_service", None)
-    actor = get_request_user(request)
-    if platform and actor:
-        try:
-            token = platform.resolve_xiangongyun_token(actor)
-        except Exception:
-            token = None
-    if not token:
-        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+    from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
+    from ...models.xiangongyun_comfyui import ComfyH3Client
+    from .xiangongyun_scheduler import digest
+    check_project_access(script_id, request, active_pipeline)
+    token = _xiangongyun_token(request)
 
-    active_batch = batch_registry.find_active_batch_for_project(script_id)
+    env = _xiangongyun_env(request)
+    standalone = getattr(request.app.state, "platform_service", None) is None and bool(env.get("XIANGONGYUN_H3_ENDPOINT"))
+    try:
+        protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
+    except XiangongyunManagerError:
+        protocol = contract = pilot = None
+    capability = {
+        "account_bound": bool(token), "contract_configured": contract is not None,
+        "matching_instance": False, "inference_ready": None, "standalone": standalone,
+    }
+
+    capability["protocol"] = protocol
+    if protocol == "comfyui":
+        capability["workflow_digest"] = digest(contract.profile["workflow"])
+    if pilot:
+        capability["pilot_instance"] = pilot
+    active_batch = request.app.state.h3_queue.active(script_id)
     if not token:
         return signed_response({
             "verified": False,
             "balance": None,
             "instances": [],
-            "active_batch": active_batch,
+            "active_batch": active_batch, "capability": capability,
         }, runtime=active_pipeline)
 
     try:
-        client = XiangongyunClient(token)
+        base = _xiangongyun_env(request).get("XIANGONGYUN_OPEN_API_BASE")
+        client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
         balance = client.get_balance()
         raw_instances = client.list_instances()
+        from ...models.xiangongyun_manager import STARTING_STATES, STOPPED_STATES
+        matching = [item for item in raw_instances if contract and contract.accepts(item)
+                    and (not pilot or item["id"] == pilot)
+                    and str(item.get("status") or "").lower() in STARTING_STATES | STOPPED_STATES | {"running"}]
+        capability["matching_instance"] = bool(matching)
+        if pilot:
+            instance = matching[0] if matching else {}
+            capability["pilot_blocker"] = request.app.state.h3_queue.pilot_blocker(client, contract, pilot, instance)
+        running = next((item for item in matching if str(item.get("status") or "").lower() == "running"), None)
+        if running and contract:
+            endpoint = contract.endpoint(running["id"])
+            capability["inference_ready"] = (ComfyH3Client(endpoint, contract).ready() if protocol == "comfyui"
+                                             else client.probe_native(endpoint, contract)[0])
         safe_instances = [
             {
                 "id": str(item.get("id")),
                 "name": str(item.get("name") or "H3 算力实例"),
-                "gpu_model": str(item.get("gpu_model") or "RTX 4090"),
+                "gpu_model": str(item.get("gpu_model") or ""),
                 "status": str(item.get("status") or "stopped"),
                 "price_per_hour": item.get("price_per_hour"),
                 "ip": item.get("public_ip") or item.get("ip"),
-                "port": item.get("port") or 8000,
+                "port": item.get("port"),
             }
-            for item in raw_instances
+            for item in matching
         ]
         return signed_response({
             "verified": True,
             "balance": balance,
             "instances": safe_instances,
-            "active_batch": active_batch,
+            "active_batch": active_batch, "capability": capability,
         }, runtime=active_pipeline)
     except Exception as exc:
         logger.warning(f"Failed to fetch Xiangongyun status: {exc}")
         return signed_response({
             "verified": False,
-            "error": str(exc),
+            "error": "Unable to read Xiangongyun management status",
             "balance": None,
             "instances": [],
-            "active_batch": active_batch,
+            "active_batch": active_batch, "capability": capability,
         }, runtime=active_pipeline)
 
 
@@ -5060,10 +5049,12 @@ def get_xiangongyun_server_status(
 def get_xiangongyun_batch_status(
     script_id: str,
     batch_id: str,
+    request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
-    from ...models.xiangongyun_manager import batch_registry
-    batch = batch_registry.get_batch(batch_id)
+    check_project_access(script_id, request, active_pipeline)
+    queue = request.app.state.h3_queue
+    batch = queue.public(queue.get(batch_id))
     if not batch or batch.get("project_id") != script_id:
         raise HTTPException(status_code=404, detail="Batch not found")
     return signed_response(batch, runtime=active_pipeline)
@@ -5074,65 +5065,78 @@ def create_xiangongyun_batch(
     script_id: str,
     request: Request,
     batch_req: XiangongyunBatchGenerateRequest,
-    background_tasks: BackgroundTasks,
     active_pipeline: Any = Depends(get_pipeline),
 ):
-    from ...models.xiangongyun_manager import XiangongyunClient, batch_registry, MAX_BATCH_SIZE
+    from ...models.xiangongyun_manager import MAX_BATCH_SIZE
     if not batch_req.items:
         raise HTTPException(status_code=400, detail="至少需要选择 1 个分镜进行生成")
     if len(batch_req.items) > MAX_BATCH_SIZE:
         raise HTTPException(status_code=400, detail=f"仙宫云单批次最多支持 {MAX_BATCH_SIZE} 个分镜视频，请分批提交")
 
-    token = None
-    platform = getattr(request.app.state, "platform_service", None)
-    actor = get_request_user(request)
-    if platform and actor:
-        try:
-            token = platform.resolve_xiangongyun_token(actor)
-        except Exception:
-            token = None
-    if not token:
-        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+    check_project_access(script_id, request, active_pipeline)
+    script = active_pipeline.read_committed_script(script_id)
+    token = _xiangongyun_token(request)
 
     if not token:
         raise HTTPException(status_code=400, detail="未检测到仙宫云凭证，请先在平台设置中绑定仙宫云账号")
 
-    client = XiangongyunClient(token)
+    from ...models.xiangongyun_manager import XiangongyunManagerError
+    if batch_req.model not in {"xiangongyun-h3-i2v", "xiangongyun-h3-r2v"}:
+        raise HTTPException(status_code=422, detail="此批次仅支持仙宫云 H3 模型")
+    env = _xiangongyun_env(request)
     try:
-        balance = client.get_balance()
-        if balance <= 0:
-            raise HTTPException(status_code=400, detail=f"仙宫云账户余额不足 (当前: ¥{balance:.2f})，请先充值")
-        instances = client.list_instances()
-        target_instance_id = batch_req.instance_id
-        if not target_instance_id:
-            if instances:
-                from ...models.xiangongyun_manager import select_best_h3_instance
-                matched_inst = select_best_h3_instance(instances)
-                target_instance_id = str(matched_inst.get("id")) if matched_inst else str(instances[0].get("id"))
-            else:
-                from ...models.xiangongyun_manager import ensure_h3_instance
-                target_instance_id, _, _ = ensure_h3_instance(client)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=400 if "库存" in str(exc) else 502, detail=f"{exc}")
+        protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
+    except XiangongyunManagerError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
+                                   env, protocol, contract, pilot)
 
-    active_existing = batch_registry.find_active_batch_for_project(script_id)
-    if active_existing:
-        raise HTTPException(status_code=409, detail="当前项目已有正在执行的仙宫云批次，请等待其完成")
 
-    script = active_pipeline.get_script(script_id)
-    if not script:
-        raise HTTPException(status_code=404, detail="Project not found")
+def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
+                            env, protocol, contract, pilot):
+    from ...models.xiangongyun_manager import XiangongyunClient
+    from ...models.xiangongyun_comfyui import reference_bytes, reference_digest
+    from .xiangongyun_scheduler import H3QueueConflict, contract_key, digest
+    from .prompt_assembly import enrich_prompt_with_dialogue
 
-    task_ids: List[str] = []
-    created_tasks: List[Any] = []
+    if pilot and (len(batch_req.items) != 1 or not batch_req.auto_shutdown
+                  or not batch_req.client_request_id or batch_req.instance_id not in (None, pilot)
+                  or batch_req.items[0].duration != 5 or batch_req.items[0].resolution.lower() != "768p"
+                  or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
+        raise HTTPException(status_code=422, detail="H3 灰度仅允许指定实例、单镜 5 秒 1344×768、幂等键及自动释放")
+    frames = {frame.id: frame for frame in script.frames}
+    frame_ids = [item.frame_id for item in batch_req.items]
+    if len(set(frame_ids)) != len(frame_ids) or any(fid not in frames for fid in frame_ids):
+        raise HTTPException(status_code=400, detail="批次包含重复或不存在的分镜")
+    actor = get_request_user(request)
+    credential = digest(token)
+    native_key = contract_key(contract, env.get("XIANGONGYUN_OPEN_API_BASE"))
+    fingerprint = digest(batch_req.model_dump(exclude={"client_request_id"}))
+    batch_id = str(uuid.uuid4())
+    def normalize_image(value):
+        value = value.strip()
+        if not value:
+            return ""
+        try:
+            parsed = urlsplit(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="H3 参考图地址无效") from exc
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password:
+            return value
+        if not parsed.scheme and not parsed.netloc and not parsed.query and not parsed.fragment:
+            try:
+                path = Path(active_pipeline._output_ref_path(value))
+                if path.is_file():
+                    return path.relative_to(Path(active_pipeline.data_dir)).as_posix()
+            except (ValueError, OSError):
+                pass
+        raise HTTPException(status_code=422, detail="H3 参考图不是可用的项目媒体或 HTTP 图片地址")
+
+    created_tasks: List[VideoTask] = []
+    references = {}
     for item in batch_req.items:
-        frame = next((f for f in script.frames if f.id == item.frame_id), None)
-        if not frame:
-            raise HTTPException(status_code=400, detail=f"分镜 {item.frame_id} 不存在")
-
-        prompt = item.prompt or frame.prompt or ""
+        frame = frames[item.frame_id]
+        prompt = item.prompt or frame.video_prompt or frame.assembled_prompt or frame.action_description or ""
         image_url = item.image_url or frame.image_url or ""
         ref_images = list(item.reference_image_urls)
         if batch_req.model.endswith("-r2v") and not ref_images:
@@ -5155,9 +5159,9 @@ def create_xiangongyun_batch(
                         return val
                 return None
 
-            def _lookup_entity_url(entity_name: str) -> Optional[str]:
+            def _lookup_entity_url(entity_name: str, kind: str = "") -> Optional[str]:
                 for char in getattr(script, "characters", []) or []:
-                    if getattr(char, "name", None) == entity_name:
+                    if kind in {"", "character"} and getattr(char, "name", None) == entity_name:
                         url = _selected_asset_url(
                             char,
                             "reference_sheet", "full_body", "full_body_asset", "head_shot", "headshot_asset",
@@ -5166,26 +5170,25 @@ def create_xiangongyun_batch(
                         if url:
                             return url
                 for scene in getattr(script, "scenes", []) or []:
-                    if getattr(scene, "name", None) == entity_name:
+                    if kind in {"", "scene"} and getattr(scene, "name", None) == entity_name:
                         url = _selected_asset_url(scene, "image_asset", fallback_attrs=("image_url",))
                         if url:
                             return url
                 for prop in getattr(script, "props", []) or []:
-                    if getattr(prop, "name", None) == entity_name:
+                    if kind in {"", "prop"} and getattr(prop, "name", None) == entity_name:
                         url = _selected_asset_url(prop, "image_asset", fallback_attrs=("image_url",))
                         if url:
                             return url
                 return None
 
             import re
-            seen_slots: set[str] = set()
-            for m in re.finditer(r"\[(?:character\d+|scene|prop):([^\]]+)\]", prompt):
-                ename = m.group(1)
-                if ename in seen_slots:
-                    continue
-                seen_slots.add(ename)
-                url = _lookup_entity_url(ename)
-                if url:
+            for m in re.finditer(r"\[(character\d+|scene|prop):([^\]]+)\]", prompt):
+                slot, ename = m.groups()
+                kind = "character" if slot.startswith("character") else slot
+                url = _lookup_entity_url(ename, kind)
+                if not url:
+                    raise HTTPException(status_code=422, detail="分镜包含无法解析的参考图")
+                if url not in ref_images:
                     ref_images.append(url)
             if not ref_images:
                 for char in getattr(script, "characters", []) or []:
@@ -5198,63 +5201,107 @@ def create_xiangongyun_batch(
                         url = _lookup_entity_url(scene.name)
                         if url:
                             ref_images.append(url)
-            if not ref_images and frame.image_url:
-                ref_images.append(frame.image_url)
+            if not ref_images:
+                image_history = getattr(frame, "t2i_image_urls", None) or []
+                selected_index = getattr(frame, "t2i_selected_index", 0)
+                if image_history:
+                    try:
+                        selected_index = max(0, min(int(selected_index), len(image_history) - 1))
+                    except (TypeError, ValueError):
+                        selected_index = 0
+                    selected_image = image_history[selected_index]
+                else:
+                    selected_image = None
+                for candidate in (selected_image, getattr(frame, "rendered_image_url", None), frame.image_url):
+                    if candidate:
+                        ref_images.append(candidate)
+                        break
 
+        expected_mode = "r2v" if batch_req.model.endswith("-r2v") else "i2v"
+        spec = item.resolution.lower()
+        comfy = protocol == "comfyui"
+        if comfy and (expected_mode != "r2v" or not batch_req.auto_shutdown or
+                      item.duration not in contract.profile["durations"] or spec not in contract.profile["resolutions"] or
+                      not contract.accepts_reference_count(len(ref_images))):
+            raise HTTPException(status_code=422, detail="ComfyUI 路线需要兼容的参考图数量、规格及自动释放")
+        if (item.generation_mode != expected_mode or not 3 <= item.duration <= 15 or
+                (not comfy and spec != "768p") or not prompt.strip() or
+                (expected_mode == "r2v" and (not ref_images or len(ref_images) > 9 or not all(url.strip() for url in ref_images))) or
+                (expected_mode == "i2v" and (not image_url or ref_images))):
+            raise HTTPException(status_code=422, detail="H3 镜头模式、时长、768p 或参考图无效")
+        image_url = normalize_image(image_url) if expected_mode == "i2v" else ""
+        ref_images = [normalize_image(url) for url in ref_images]
+        task = VideoTask(
+            id=str(uuid.uuid4()), project_id=script_id, frame_id=item.frame_id,
+            image_url=image_url, prompt=enrich_prompt_with_dialogue(prompt, frame),
+            duration=item.duration, resolution=spec, generation_mode=expected_mode,
+            model=batch_req.model, reference_image_urls=ref_images,
+        )
+        if comfy:
+            saved = set()
+            def collect(value):
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        if key in {"url", "image_url", "rendered_image_url", "full_body_image_url",
+                                   "three_view_image_url", "avatar_url", "headshot_image_url", "t2i_image_urls"}:
+                            for item_ref in child if isinstance(child, list) else [child]:
+                                if isinstance(item_ref, str):
+                                    try:
+                                        saved.add(normalize_image(item_ref))
+                                    except HTTPException:
+                                        pass
+                        elif isinstance(child, (list, dict)):
+                            collect(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        collect(child)
+            for source in [frame, *script.characters, *script.scenes, *script.props]:
+                collect(source.model_dump())
+            try:
+                if any(ref not in saved or urlsplit(ref).scheme for ref in ref_images):
+                    raise ValueError
+                references[task.id] = [reference_digest(reference_bytes(active_pipeline.data_dir, ref)) for ref in ref_images]
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图") from exc
+        created_tasks.append(task)
+
+    row = dict(batch_id=batch_id, project_id=script_id, instance_id=None, frame_ids=frame_ids,
+               task_ids=[t.id for t in created_tasks], auto_shutdown=batch_req.auto_shutdown,
+               actor=actor["id"] if actor else None, credential=credential, contract=native_key,
+               fingerprint=fingerprint, key=batch_req.client_request_id or batch_id,
+               requested_instance=pilot or batch_req.instance_id, phase="admitting", status="queued",
+               current_step="等待兼容的 H3 算力", total_count=len(created_tasks), completed_count=0)
+    if protocol == "comfyui":
+        row.update(protocol=protocol, references=references, fingerprint=digest([fingerprint, native_key]))
+    queue = request.app.state.h3_queue
+    if getattr(request.app.state, "platform_service", None) is not None:
+        row["platform_scoped"] = True
+    if pilot:
+        row["fingerprint"] = digest([row["fingerprint"], pilot])
+        row["pilot"] = True
+
+    def preflight():
+        base = env.get("XIANGONGYUN_OPEN_API_BASE")
         try:
-            updated_script, task_id = active_pipeline.create_video_task(
-                script_id=script_id,
-                image_url=image_url,
-                prompt=prompt,
-                frame_id=item.frame_id,
-                duration=item.duration,
-                resolution=item.resolution,
-                model=batch_req.model,
-                generation_mode=item.generation_mode,
-                reference_image_urls=ref_images if batch_req.model.endswith("-r2v") else None,
-            )
-            task_ids.append(task_id)
-            new_task = next((t for t in updated_script.video_tasks if t.id == task_id), None)
-            if new_task:
-                created_tasks.append(new_task)
-            script = updated_script
-        except ValueError as exc:
-            for created_id in task_ids:
-                try:
-                    active_pipeline.mark_video_task_failed(script_id, created_id, "批次准备失败")
-                except Exception:
-                    pass
-            raise HTTPException(status_code=400, detail=f"分镜校验失败: {exc}")
+            client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
+            instance = client.get_instance(pilot) or {}
+            blocker = queue.pilot_blocker(client, contract, pilot, instance)
+            if not blocker and client.get_balance() <= 0:
+                blocker = "仙宫云余额不足"
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="无法只读核验灰度算力") from exc
+        if blocker:
+            raise HTTPException(status_code=422, detail=blocker)
 
-    batch_id = str(uuid.uuid4())
-    batch_info = batch_registry.register_batch(
-        batch_id=batch_id,
-        project_id=script_id,
-        frame_ids=[it.frame_id for it in batch_req.items],
-        task_ids=task_ids,
-        instance_id=target_instance_id,
-        auto_shutdown=batch_req.auto_shutdown,
-    )
-
-    background_tasks.add_task(
-        run_xiangongyun_batch_worker,
-        active_pipeline=active_pipeline,
-        script_id=script_id,
-        batch_id=batch_id,
-        access_token=token,
-        instance_id=target_instance_id,
-        task_ids=task_ids,
-        auto_shutdown=batch_req.auto_shutdown,
-    )
-
-    return signed_response({
-        "batch_id": batch_id,
-        "instance_id": target_instance_id,
-        "total_count": len(task_ids),
-        "task_ids": task_ids,
-        "tasks": created_tasks,
-        "status": batch_info["status"],
-    }, runtime=active_pipeline)
+    try:
+        row = queue.admit(row, lambda: active_pipeline.commit_h3_batch_members(script_id, script.revision, created_tasks),
+                          preflight=preflight if pilot else None)
+    except H3QueueConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    committed = active_pipeline.read_committed_script(script_id)
+    return signed_response({**queue.public(row), "tasks": [
+        task.model_dump(mode="json") for task in committed.video_tasks if task.id in row["task_ids"]
+    ]}, runtime=active_pipeline)
 
 
 @router.post("/projects/{script_id}/xiangongyun/server/shutdown")
@@ -5265,31 +5312,30 @@ def shutdown_xiangongyun_server(
     active_pipeline: Any = Depends(get_pipeline),
 ):
     from ...models.xiangongyun_manager import XiangongyunClient
-    token = None
-    platform = getattr(request.app.state, "platform_service", None)
-    actor = get_request_user(request)
-    if platform and actor:
-        try:
-            token = platform.resolve_xiangongyun_token(actor)
-        except Exception:
-            token = None
-    if not token:
-        token = os.environ.get("XIANGONGYUN_ACCESS_TOKEN") or os.environ.get("XIANGONG_ACCESS_TOKEN")
+    check_project_access(script_id, request, active_pipeline)
+    token = _xiangongyun_token(request)
 
     if not token:
         raise HTTPException(status_code=400, detail="未配置仙宫云 Access Token")
 
-    client = XiangongyunClient(token)
-    instance_id = body.instance_id if body else None
+    env = _xiangongyun_env(request)
+    base = env.get("XIANGONGYUN_OPEN_API_BASE")
+    client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
+    instance_id = body.instance_id if body and body.instance_id else None
     if not instance_id:
-        instances = client.list_instances()
-        running_inst = next((i for i in instances if str(i.get("status", "")).lower() == "running"), None)
-        if not running_inst:
-            return signed_response({"status": "no_running_instance", "message": "未发现正在运行的仙宫云实例"}, runtime=active_pipeline)
-        instance_id = str(running_inst["id"])
+        batch = request.app.state.h3_queue.active(script_id)
+        instance_id = batch.get("instance_id") if batch else None
+    if not instance_id or not client.get_instance(instance_id):
+        raise HTTPException(status_code=422, detail="请指定当前仙宫云账号下要释放的实例")
+    from .xiangongyun_scheduler import H3QueueConflict
+    try:
+        res = request.app.state.h3_queue.manual_release(instance_id, lambda: client.shutdown_release_gpu(instance_id))
+    except H3QueueConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not isinstance(res, dict) or res.get("success") is not True:
+        raise HTTPException(status_code=502, detail="仙宫云未确认受理 GPU 释放请求")
+    return signed_response({"status": "shutdown_requested", "instance_id": instance_id}, runtime=active_pipeline)
 
-    res = client.shutdown_release_gpu(instance_id)
-    return signed_response({"status": "shutdown_requested", "instance_id": instance_id, "result": res}, runtime=active_pipeline)
 
 
 _IMAGE_REQUEST_VALIDATION_DETAILS = (

@@ -467,11 +467,16 @@ class ComicGenPipeline:
         """
         with self._save_lock:
             self.assert_storage_available()
+            scheduled = set()
+            queue_path = self.data_dir / ".h3-scheduler.sqlite3"
+            if queue_path.is_file():
+                from .xiangongyun_scheduler import H3Queue
+                scheduled = H3Queue(queue_path).task_ids()
             recovered = 0
             storage_names = set()
             for script in self.scripts.values():
                 for task in script.video_tasks or []:
-                    if task.status not in {"pending", "processing"}:
+                    if task.id in scheduled or task.status not in {"pending", "processing"}:
                         continue
                     record = task.provider_execution
                     if record is not None and record.handle is not None and (
@@ -3561,6 +3566,25 @@ class ComicGenPipeline:
             raise ValueError("Script not found")
         raise NotImplementedError("Legacy script-wide video generation is unsupported; use POST /projects/{id}/video_tasks")
 
+    def commit_h3_batch_members(self, script_id, revision, tasks):
+        with self._save_lock:
+            self.assert_storage_available()
+            script = self.scripts.get(script_id)
+            if script is None or script.revision != revision:
+                raise StorageConflictError("Project changed while preparing H3 batch")
+            script.video_tasks.extend(tasks)
+            self._commit_storage("projects.json")
+
+    def mark_h3_task_uncertain(self, script_id, task_id):
+        with self._save_lock:
+            self.assert_storage_available()
+            script = self.scripts.get(script_id)
+            task = next((t for t in script.video_tasks if t.id == task_id), None) if script else None
+            if task and task.status in {"pending", "processing"}:
+                task.status = "needs_confirmation"
+                task.error = "H3 生成结果待核验；不会自动重发"
+                self._commit_storage("projects.json")
+
     def create_video_task(self, script_id: str, image_url: str, prompt: str, duration: int = 5, seed: int = None, resolution: str = "720p", generate_audio: bool = False, audio_url: str = None, prompt_extend: bool = True, negative_prompt: str = None, model: str = "wan2.7-i2v", frame_id: str = None, shot_type: str = "single", generation_mode: str = "i2v", reference_video_urls: list = None, reference_image_urls: list = None, ratio: str = None, watermark: Optional[bool] = None, mode: str = None, sound: str = None, cfg_scale: float = None, vidu_audio: bool = None, movement_amplitude: str = None, workbench_tab: Optional[str] = None) -> Tuple[Script, str]:
         """Creates a new video generation task."""
         if _is_ordered_wan3_legacy_video_task_model(model):
@@ -5964,8 +5988,10 @@ class ComicGenPipeline:
                     if self._video_task_runs.get(key) is token:
                         del self._video_task_runs[key]
 
-    def process_video_task(self, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None):
+    def process_video_task(self, script_id: str, task_id: str, endpoint: Optional[str] = None, access_token: Optional[str] = None, *, require_managed_endpoint: bool = False, h3_execute=None, h3_resume=False, h3_short_edge=None, h3_dimensions=None):
         """Processes a video task with an in-process claim and short-lock commits."""
+        from ...models.xiangongyun_comfyui import ComfyPending
+
         key = (script_id, task_id)
         token = object()
         claimed = False
@@ -5990,7 +6016,7 @@ class ComicGenPipeline:
                         task.error = "provider_execution_not_enabled"
                         self._commit_storage(*self._video_task_storage_names(None))
                     return
-                if task.status != "pending":
+                if task.status != "pending" and not (h3_execute and h3_resume and task.status == "processing"):
                     return
                 if key in self._video_task_runs:
                     return
@@ -6000,6 +6026,7 @@ class ComicGenPipeline:
                 self._video_task_owner_snapshot(script, task)
                 self._video_task_runs[key] = token
                 claimed = True
+                previous_status = task.status
                 task.status = "processing"
                 task.error = None
                 owner_source = None
@@ -6008,7 +6035,7 @@ class ComicGenPipeline:
                 try:
                     self._commit_storage(*self._video_task_storage_names(owner_source))
                 except BaseException:
-                    task.status = "pending"
+                    task.status = previous_status
                     task.error = None
                     if task.asset_id:
                         try:
@@ -6051,7 +6078,7 @@ class ComicGenPipeline:
             if request.image_url:
                 img_path = self._download_temp_image(request.image_url)
 
-            output_filename = f"video_{task_id}_{uuid.uuid4().hex[:12]}.mp4"
+            output_filename = (f"video_h3_{task_id}.mp4" if h3_execute else f"video_{task_id}_{uuid.uuid4().hex[:12]}.mp4")
             output_path = self._output_path("video", output_filename)
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
@@ -6074,21 +6101,22 @@ class ComicGenPipeline:
                 or model_name_lower.startswith("vidu/vidu")
             )
             use_mulerouter = backend == "mulerouter" and model_name_lower.startswith("seedance")
-            use_xiangongyun = (
-                model_name_lower.startswith("xiangongyun")
-                or model_name_lower.startswith("h3-")
-                or model_name_lower.startswith("h3/")
-                or "xiangongyun" in model_name_lower
-            )
+            from ...models.xiangongyun import is_xiangongyun_model
+            use_xiangongyun = is_xiangongyun_model(model_name)
 
-            if use_xiangongyun:
-                if not endpoint and not access_token and self._xiangongyun_model is not None:
+            if h3_execute:
+                h3_execute(request, output_path)
+            elif use_xiangongyun:
+                if not require_managed_endpoint and not endpoint and not access_token and self._xiangongyun_model is not None:
                     active_model = self._xiangongyun_model
                 else:
                     from ...models.xiangongyun import XiangongyunH3Model
-                    cfg: Dict[str, Any] = {"output_root": str(self.data_dir)}
+                    cfg: Dict[str, Any] = {"output_root": str(self.data_dir), "require_managed_endpoint": require_managed_endpoint}
+                    if require_managed_endpoint and not access_token:
+                        raise RuntimeError("未绑定仙宫云账号")
                     if endpoint:
                         cfg["endpoint"] = endpoint
+                        cfg["managed_endpoint"] = True
                     if access_token:
                         cfg["access_token"] = access_token
                     active_model = XiangongyunH3Model(cfg, env=video_env)
@@ -6204,6 +6232,25 @@ class ComicGenPipeline:
 
             if not os.path.isfile(output_path) or os.path.getsize(output_path) <= 0:
                 raise ProjectGenerationError("Video generation did not create a non-empty output file")
+            if use_xiangongyun:
+                from ...utils.media_probe import MediaProbeError, probe_media_file
+
+                try:
+                    metadata = probe_media_file(Path(output_path), "video")
+                except MediaProbeError as exc:
+                    raise ProjectGenerationError("无法核验 H3 成片的实际时长") from exc
+                if h3_short_edge is not None and (not metadata.width or not metadata.height
+                        or min(metadata.width, metadata.height) != h3_short_edge or "mp4" not in metadata.format_names):
+                    raise ProjectGenerationError("H3 原片不是预期短边尺寸的 MP4")
+                if h3_dimensions is not None and [metadata.width, metadata.height] != list(h3_dimensions):
+                    raise ProjectGenerationError("H3 原片宽高不符")
+                if h3_short_edge is not None and metadata.stream_duration is None:
+                    raise ProjectGenerationError("无法确认 H3 原片视频流时长")
+                actual = metadata.stream_duration or metadata.duration
+                if abs(actual - request.duration) > 0.5:
+                    raise ProjectGenerationError(
+                        f"H3 成片时长不符：请求 {request.duration} 秒，实测 {actual:.2f} 秒"
+                    )
 
             with self._save_lock:
                 current_script, current, _, owner = self._check_video_task_context(context, token)
@@ -6227,7 +6274,7 @@ class ComicGenPipeline:
                 elif owner_source == "global":
                     storage_names.append("library_assets.json")
                 self._commit_storage(*storage_names)
-        except StorageConflictError:
+        except (StorageConflictError, ComfyPending):
             raise
         except StorageError:
             raise
@@ -6244,7 +6291,8 @@ class ComicGenPipeline:
                         current = None
                         current_script = None
                     if current and current.status == "processing":
-                        current.status = "failed"
+                        from ...models.xiangongyun import H3GenerationUncertain
+                        current.status = "needs_confirmation" if isinstance(exc, H3GenerationUncertain) else "failed"
                         if not current.error:
                             current.error = str(exc)
                         owner_source = None

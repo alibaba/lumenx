@@ -60,6 +60,7 @@ class FrozenMediaMetadata:
     height: int | None = None
     fps: float | None = None
     format_names: tuple[str, ...] = ()
+    stream_duration: float | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,8 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
     if any(type(value) is not int or value <= 0 for value in (width, height)):
         raise MediaProbeError("Invalid media dimensions")
     fps = _frame_rate(stream.get("avg_frame_rate")) or _frame_rate(stream.get("r_frame_rate"))
-    return FrozenMediaMetadata(kind="video", duration=duration, width=width, height=height, fps=fps, format_names=formats)
+    return FrozenMediaMetadata(kind="video", duration=duration, width=width, height=height, fps=fps, format_names=formats,
+                               stream_duration=_positive_number(stream["duration"]) if stream.get("duration") not in (None, "N/A") else None)
 
 
 def probe_image_file(

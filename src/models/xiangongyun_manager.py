@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+from dataclasses import dataclass, field
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -27,6 +29,46 @@ _ORIG_REQUESTS_POST = requests.post
 class XiangongyunManagerError(RuntimeError):
     """Base error for Xiangongyun management operations."""
     pass
+
+
+class H3BootStockRejected(XiangongyunManagerError):
+    """The provider explicitly rejected allocation; no GPU was acquired."""
+
+
+STARTING_STATES = {"booting", "starting", "deploying", "creating"}
+STOPPED_STATES = {"shutdown", "stopped"}
+
+
+@dataclass(frozen=True)
+class H3NativeContract:
+    image_id: str
+    port: int
+    ready_path: str
+    instance_ids: frozenset[str]
+    inference_token: str = field(default="", repr=False)
+
+    @classmethod
+    def from_env(cls, env):
+        image = env.get("XIANGONGYUN_H3_NATIVE_IMAGE_ID", "").strip()
+        port = env.get("XIANGONGYUN_H3_NATIVE_PORT", "").strip()
+        path = env.get("XIANGONGYUN_H3_NATIVE_READY_PATH", "").strip()
+        if (not image or not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535
+                or not re.fullmatch(r"/[A-Za-z0-9_/-]+", path) or "//" in path):
+            raise XiangongyunManagerError("未配置已验证的仙宫云原生 H3 镜像、推理端口或就绪路径；未启动生成")
+        return cls(image, int(port), path, frozenset(
+            x.strip() for x in env.get("XIANGONGYUN_H3_NATIVE_INSTANCE_IDS", "").split(",") if x.strip()
+        ), env.get("XIANGONGYUN_H3_INFERENCE_TOKEN", ""))
+
+    def accepts(self, instance):
+        iid = instance.get("id")
+        image = instance.get("image_id")
+        return bool(isinstance(iid, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", iid)
+                    and (image == self.image_id if image else iid in self.instance_ids))
+
+    def endpoint(self, instance_id):
+        if not isinstance(instance_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", instance_id):
+            raise XiangongyunManagerError("仙宫云原生 H3 实例 ID 格式无效")
+        return f"https://{instance_id}-{self.port}.container.x-gpu.com"
 
 
 class XiangongyunClient:
@@ -109,11 +151,9 @@ class XiangongyunClient:
                 return inst
         return None
 
-    def boot_instance(self, instance_id: str, gpu_model: Optional[str] = None) -> Dict[str, Any]:
-        """Boot a stopped/shutdown instance."""
+    def boot_instance(self, instance_id: str) -> Dict[str, Any]:
+        """Boot an existing instance by ID; its GPU is already bound by the provider."""
         payload: Dict[str, Any] = {"id": instance_id}
-        if gpu_model:
-            payload["gpu_model"] = gpu_model
         try:
             resp = self._post(
                 f"{self.open_api_base}/open/instance/boot",
@@ -128,7 +168,11 @@ class XiangongyunClient:
             result = resp.json()
             if isinstance(result, dict) and result.get("success") is False:
                 msg = result.get("message") or result.get("msg") or "未知错误"
+                if any(word in msg for word in ("可用GPU不足", "GPU型号暂时不可用")):
+                    raise H3BootStockRejected(msg)
                 raise XiangongyunManagerError(f"仙宫云开机拒绝: {msg}")
+            if not isinstance(result, dict) or result.get("success") is not True:
+                raise XiangongyunManagerError("仙宫云开机回执未确认")
             return result
         except Exception as exc:
             if isinstance(exc, XiangongyunManagerError):
@@ -172,6 +216,100 @@ class XiangongyunClient:
             if isinstance(exc, XiangongyunManagerError):
                 raise
             raise XiangongyunManagerError(f"无法连接仙宫云 GPU 库存接口: {exc}") from exc
+
+    def has_available_gpu_for_instance(self, instance: Dict[str, Any]) -> bool:
+        """Check current stock for a stopped instance's exact GPU and data center."""
+        instance_model = str(instance.get("gpu_model") or instance.get("gpu") or "").strip().lower()
+        if not instance_model:
+            return False
+        instance_dc = str(instance.get("data_center_name") or instance.get("data_center") or "").strip().lower()
+        def matches(model: str) -> bool:
+            normalized = model.strip().lower()
+            return normalized == instance_model or normalized.endswith(instance_model) or instance_model.endswith(normalized)
+        for gpu in self.list_gpus():
+            provider_model = str(gpu.get("gpu_model") or gpu.get("name") or "")
+            if not matches(provider_model):
+                continue
+            data_centers = gpu.get("data_centers")
+            if isinstance(data_centers, list) and data_centers:
+                for data_center in data_centers:
+                    if not isinstance(data_center, dict):
+                        continue
+                    dc_name = str(data_center.get("name") or data_center.get("data_center_name") or "").strip().lower()
+                    if instance_dc and dc_name and dc_name != instance_dc:
+                        continue
+                    if int(data_center.get("available") or 0) > 0:
+                        return True
+                continue
+            if int(gpu.get("available") or 0) > 0:
+                return True
+        return False
+
+    def pilot_preflight(self, instance):
+        """Gate one pilot boot on instance facts, the hourly cap, balance and same-datacenter stock.
+
+        An instance-level restore quote is used when the provider returns one; otherwise the
+        instance's own hourly rate is the cap basis and the real charge is checked after the run.
+        """
+        from decimal import Decimal, InvalidOperation
+
+        model = str(instance.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
+        dc = instance.get('data_center_id')
+        if (instance.get('status') != 'shutdown' or model not in {'rtx 4090 d', 'rtx 4090 d 24g'}
+                or (dc is not None and (type(dc) is not int or dc <= 0))
+                or type(instance.get('gpu_used')) is not int or instance['gpu_used'] != 1):
+            return '无法确认原实例已关机且绑定单张指定 GPU 和机房'
+        quote = instance.get('restore_quote')
+        if isinstance(quote, dict) and quote.get('includes_image_fee') is True and quote.get('currency') == 'CNY':
+            source, raw = '含镜像费恢复报价', quote.get('price_per_hour')
+        else:
+            source, raw = '实例小时费率', instance.get('price_per_hour')
+        try:
+            price = Decimal(str(raw))
+        except InvalidOperation:
+            return f'无法确认原实例{source}'
+        if not price.is_finite() or not 0 < price <= Decimal('2.39'):
+            return f'原实例{source}无效或超出 ¥2.39/小时'
+        try:
+            balance = Decimal(str(self.get_balance()))
+        except (InvalidOperation, TypeError, ValueError):
+            return '无法确认账户余额'
+        if not balance.is_finite() or balance < price * 2:
+            return '账户余额不足以覆盖两小时实例费用'
+        stock = self.list_gpus()
+        if dc is None:
+            instance_dc_name = str(instance.get('data_center_name') or '').strip().lower()
+            candidates = set()
+            if instance_dc_name:
+                for gpu in stock:
+                    name = str(gpu.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
+                    if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != 24:
+                        continue
+                    centers = gpu.get('data_centers')
+                    if not isinstance(centers, list):
+                        continue
+                    for center in centers:
+                        center_name = str(center.get('name') or center.get('data_center_name') or '').strip().lower()
+                        center_id = center.get('data_center_id')
+                        available = center.get('available')
+                        if (center_name == instance_dc_name and type(center_id) is int and center_id > 0
+                                and type(available) is int and available > 0):
+                            candidates.add(center_id)
+            if len(candidates) != 1:
+                return '无法确认原机房的 24 GB GPU 库存'
+            dc = candidates.pop()
+
+        for gpu in stock:
+            name = str(gpu.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
+            if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != 24:
+                continue
+            centers = gpu.get('data_centers')
+            if isinstance(centers, list) and any(
+                isinstance(c, dict) and type(c.get('data_center_id')) is int and c['data_center_id'] == dc
+                and type(c.get('available')) is int and c['available'] > 0 for c in centers
+            ):
+                return None
+        return '无法确认原机房的 24 GB GPU 库存'
 
     def select_available_gpu_for_deploy(self, preferred_dc_id: int = 1) -> Optional[Tuple[str, int]]:
         """Select the best in-stock GPU model and data_center_id (preferring 48G for H3)."""
@@ -247,67 +385,63 @@ class XiangongyunClient:
                 raise
             raise XiangongyunManagerError(f"自动部署实例网络异常: {exc}") from exc
 
-    def list_running_endpoints(self) -> List[str]:
-        """Return all currently running instance endpoint URLs."""
-        endpoints: List[str] = []
-        for inst in self.list_instances():
-            if str(inst.get("status") or "").lower() == "running":
-                ip = inst.get("public_ip") or inst.get("ip")
-                port = inst.get("port") or 8000
-                if ip:
-                    endpoints.append(f"http://{ip}:{port}")
-        return endpoints
+    def probe_native(self, endpoint: str, contract: H3NativeContract) -> tuple[bool, str]:
+        try:
+            headers = {"Authorization": f"Bearer {contract.inference_token}"} if contract.inference_token else {}
+            response = self._get(endpoint + contract.ready_path, timeout=2, allow_redirects=False,
+                                 **({"headers": headers} if headers else {}))
+            return response.status_code == 200, f"HTTP {response.status_code}"
+        except requests.RequestException as exc:
+            return False, type(exc).__name__
 
     def wait_until_ready(
-        self,
-        instance_id: str,
-        timeout_sec: int = 300,
+        self, instance_id: str, timeout_sec: int = 300,
         poll_interval: Optional[float] = None,
         probe_fn: Optional[Callable[[str], bool]] = None,
+        *, contract: H3NativeContract, newly_deployed: bool = False,
     ) -> str:
-        """Poll instance until it is running and service endpoint responds.
-        
-        Returns the resolved endpoint URL (e.g. 'http://1.2.3.4:8000').
-        """
-        start_time = time.time()
-        logger.info(f"Waiting for Xiangongyun instance {instance_id} to become ready...")
-
-        while time.time() - start_time < timeout_sec:
+        start = time.monotonic()
+        endpoint = contract.endpoint(instance_id)
+        status, probe = "未出现", "尚未探测"
+        while (elapsed := time.monotonic() - start) < timeout_sec:
             inst = self.get_instance(instance_id)
             if inst:
-                status = str(inst.get("status", "")).lower()
+                status = str(inst.get("status") or "未知").lower()
                 if status == "running":
-                    ip = inst.get("public_ip") or inst.get("ip")
-                    port = inst.get("port") or 8000
-                    if ip:
-                        endpoint = f"http://{ip}:{port}"
-                        # Check endpoint accessibility if probe_fn is provided, else check /health
-                        is_ready = False
-                        if probe_fn:
-                            is_ready = probe_fn(endpoint)
-                        else:
-                            try:
-                                h_resp = self._get(f"{endpoint}/health", timeout=1.5)
-                                if h_resp.status_code in {200, 404, 405}:
-                                    is_ready = True
-                            except Exception:
-                                # Port might still be initializing container startup
-                                is_ready = False
-
-                        if is_ready:
-                            logger.info(f"Xiangongyun instance {instance_id} ready at {endpoint}")
-                            return endpoint
-
+                    if not contract.accepts(inst) and not (newly_deployed and not inst.get("image_id")):
+                        raise XiangongyunManagerError("仙宫云实例未匹配已验证的原生 H3 映射")
+                    ready, probe = ((probe_fn(endpoint), "自定义就绪探测") if probe_fn
+                                    else self.probe_native(endpoint, contract))
+                    if ready:
+                        return endpoint
                 elif status in {"error", "failed", "aborted"}:
-                    raise XiangongyunManagerError(f"仙宫云实例启动失败，状态异常: {status}")
+                    raise XiangongyunManagerError(f"仙宫云实例启动失败：{status}")
+            interval = poll_interval if poll_interval is not None else (1.5 if elapsed < 30 else 2.5)
+            time.sleep(max(0, min(interval, timeout_sec - (time.monotonic() - start))))
+        stage = "推理服务未就绪" if status == "running" else "实例启动超时"
+        raise XiangongyunManagerError(f"仙宫云{stage}（{timeout_sec} 秒，最后状态：{status}，探测：{probe}）")
 
-            elapsed = time.time() - start_time
-            sleep_for = poll_interval if poll_interval is not None else (1.5 if elapsed < 30 else 2.5)
-            time.sleep(sleep_for)
-
-        raise XiangongyunManagerError(
-            f"仙宫云实例开机超时（超过 {timeout_sec} 秒未就绪）。请登录仙宫云控制台检查实例日志。"
-        )
+    def release_and_verify(self, instance_id: str, timeout_sec: int = 180) -> str:
+        deadline = time.monotonic() + timeout_sec
+        requested = False
+        while time.monotonic() < deadline:
+            try:
+                status = str((self.get_instance(instance_id) or {}).get("status") or "").lower()
+                if status == "shutdown":
+                    return "released"
+                # Release once the asynchronous boot finishes; a release sent while
+                # still booting may be accepted without actually stopping the GPU.
+                if status in {"running", "stopped", "error", "failed", "aborted"} and not requested:
+                    requested = True  # A lost response does not permit replay.
+                    response = self.shutdown_release_gpu(instance_id)
+                    if not isinstance(response, dict) or response.get("success") is not True:
+                        return "release_failed"
+            except XiangongyunManagerError:
+                pass
+            time.sleep(max(0, min(5, deadline - time.monotonic())))
+        # "release_pending" means no release was ever sent because the boot had not finished;
+        # "release_unconfirmed" means one was sent and must never be replayed.
+        return "release_unconfirmed" if requested else "release_pending"
 
 
 _H3_PREFERRED_GPU_KEYWORDS = ("4090", "a100", "l40", "h100", "h800", "4090d")
@@ -356,7 +490,7 @@ def ensure_h3_instance(client: XiangongyunClient) -> Tuple[str, Optional[str], b
             inst_id = str(best.get("id"))
             gpu_model = resolve_gpu_model_for_instance(best)
             if str(best.get("status") or "").lower() != "running":
-                client.boot_instance(inst_id, gpu_model=gpu_model)
+                client.boot_instance(inst_id)
             return inst_id, gpu_model, False
 
     available = client.select_available_gpu_for_deploy()
@@ -421,7 +555,7 @@ class XiangongyunBatchRegistry:
     def find_active_batch_for_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             for b in self._batches.values():
-                if b["project_id"] == project_id and b["status"] in {"queued", "booting", "running"}:
+                if b["project_id"] == project_id and (b["status"] in {"queued", "booting", "running"} or b.get("release_status") in {"pending", "releasing"}):
                     return dict(b)
             return None
 

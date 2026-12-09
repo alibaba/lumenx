@@ -1,0 +1,120 @@
+{
+  "MiniMaxH3AudioConditioningT8": {
+    "input": {
+      "required": {
+        "clip": null,
+        "video_vae": null,
+        "audio_vae": null,
+        "prompt": null,
+        "width": null,
+        "height": null,
+        "length": null,
+        "task_type": null,
+        "audio_mode": null,
+        "audio_denoise_strength": null,
+        "add_source_as_reference": null,
+        "prompt_primary_audio_ordinal": null,
+        "strict_prompt_tags": null,
+        "ref_image_size": null,
+        "reference_video_policy": null
+      },
+      "optional": {
+        "drive_audio": null,
+        "final_audio": null,
+        "first_frame": null,
+        "last_frame": null,
+        "ref_images": [
+          "COMFY_AUTOGROW_V3",
+          {
+            "template": {
+              "input": {
+                "required": {
+                  "ref_image": [
+                    "IMAGE",
+                    {}
+                  ]
+                }
+              },
+              "prefix": "ref_image_",
+              "min": 0,
+              "max": 9
+            }
+          }
+        ],
+        "ref_videos": null,
+        "ref_video_audios": null,
+        "ref_audios": null,
+        "allow_above_reference_area": null
+      }
+    }
+  },
+  "PingguoH3ReferencePromptAdapter": {
+    "input": {
+      "required": {
+        "prompt": null
+      },
+      "optional": {
+        "image_0": null,
+        "image_1": null,
+        "image_2": null,
+        "image_3": null,
+        "image_4": null,
+        "image_5": null,
+        "image_6": null,
+        "image_7": null,
+        "image_8": null,
+        "video_0": null,
+        "video_1": null,
+        "video_2": null
+      }
+    }
+  },
+  "LoadImage": {
+    "input": {
+      "required": {
+        "image": null
+      },
+      "optional": {}
+    }
+  },
+  "VHS_VideoCombine": {
+    "input": {
+      "required": {
+        "images": null,
+        "frame_rate": null,
+        "loop_count": null,
+        "filename_prefix": null,
+        "format": [
+          [
+            "video/h264-mp4"
+          ],
+          {
+            "formats": {
+              "video/h264-mp4": [
+                [
+                  "pix_fmt"
+                ],
+                [
+                  "crf"
+                ],
+                [
+                  "save_metadata"
+                ],
+                [
+                  "trim_to_audio"
+                ]
+              ]
+            }
+          }
+        ],
+        "pingpong": null,
+        "save_output": null
+      },
+      "optional": {
+        "audio": null,
+        "meta_batch": null,
+        "vae": null
+      }
+    }
+  }
+}

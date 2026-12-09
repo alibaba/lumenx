@@ -1,0 +1,488 @@
+{
+  "image_id": "4750495f-12bf-4bd7-93f4-f05b20dcbb77",
+  "port": 8188,
+  "min_references": 1,
+  "durations": [5, 15],
+  "resolutions": {"768p": 768},
+  "dimensions": {"768p": [1344, 768]},
+  "output_node": "270",
+  "output_key": "gifs",
+  "slots": {
+    "prompt": [
+      "268",
+      "value"
+    ],
+    "seconds": [
+      "294",
+      "value"
+    ],
+    "width": [
+      "292",
+      "width"
+    ],
+    "height": [
+      "292",
+      "height"
+    ],
+    "references": [
+      [
+        "318",
+        "image"
+      ],
+      [
+        "319",
+        "image"
+      ],
+      [
+        "320",
+        "image"
+      ],
+      [
+        "321",
+        "image"
+      ],
+      [
+        "322",
+        "image"
+      ],
+      [
+        "323",
+        "image"
+      ]
+    ]
+  },
+  "workflow": {
+    "268": {
+      "inputs": {
+        "value": ""
+      },
+      "class_type": "PrimitiveStringMultiline",
+      "_meta": {
+        "title": "Input Text (Prompt)"
+      }
+    },
+    "270": {
+      "inputs": {
+        "frame_rate": 24,
+        "loop_count": 0,
+        "filename_prefix": "studio_h3",
+        "format": "video/h264-mp4",
+        "pix_fmt": "yuv420p",
+        "crf": 19,
+        "save_metadata": false,
+        "trim_to_audio": false,
+        "pingpong": false,
+        "save_output": true,
+        "images": [
+          "288",
+          0
+        ],
+        "audio": [
+          "288",
+          1
+        ]
+      },
+      "class_type": "VHS_VideoCombine",
+      "_meta": {
+        "title": "Video Combine 🎥🅥🅗🅢"
+      }
+    },
+    "280": {
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "class_type": "CLIPLoader",
+      "_meta": {
+        "title": "加载CLIP"
+      }
+    },
+    "281": {
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      },
+      "class_type": "VAELoader",
+      "_meta": {
+        "title": "加载VAE"
+      }
+    },
+    "282": {
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      },
+      "class_type": "VAELoader",
+      "_meta": {
+        "title": "加载VAE"
+      }
+    },
+    "283": {
+      "inputs": {
+        "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+        "values.a": [
+          "294",
+          0
+        ]
+      },
+      "class_type": "ComfyMathExpression",
+      "_meta": {
+        "title": "数学表达式"
+      }
+    },
+    "284": {
+      "inputs": {
+        "lora_name": "H3/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "strength_model": 1,
+        "model": [
+          "291",
+          0
+        ]
+      },
+      "class_type": "LoraLoaderBypassModelOnly",
+      "_meta": {
+        "title": "lora only"
+      }
+    },
+    "285": {
+      "inputs": {
+        "steps": 8,
+        "shift_video": 12,
+        "shift_audio": 3,
+        "sampler_name": "dual_clock_euler",
+        "scheduler": "native_flow",
+        "model": [
+          "450",
+          0
+        ],
+        "av_latent": [
+          "292",
+          1
+        ]
+      },
+      "class_type": "MiniMaxH3DualClockSamplerT8",
+      "_meta": {
+        "title": "STABLE 4 video / 4 audio"
+      }
+    },
+    "286": {
+      "inputs": {
+        "model": [
+          "285",
+          0
+        ],
+        "conditioning": [
+          "292",
+          0
+        ]
+      },
+      "class_type": "BasicGuider",
+      "_meta": {
+        "title": "基本引导器"
+      }
+    },
+    "287": {
+      "inputs": {
+        "noise_seed": 424242
+      },
+      "class_type": "RandomNoise",
+      "_meta": {
+        "title": "随机噪波"
+      }
+    },
+    "288": {
+      "inputs": {
+        "av_latent": [
+          "289",
+          0
+        ],
+        "video_vae": [
+          "281",
+          0
+        ],
+        "audio_vae": [
+          "282",
+          0
+        ]
+      },
+      "class_type": "MiniMaxH3AVDecodeT8",
+      "_meta": {
+        "title": "MiniMax H3 AV Decode (T8)"
+      }
+    },
+    "289": {
+      "inputs": {
+        "noise": [
+          "287",
+          0
+        ],
+        "guider": [
+          "286",
+          0
+        ],
+        "sampler": [
+          "285",
+          1
+        ],
+        "sigmas": [
+          "460",
+          0
+        ],
+        "latent_image": [
+          "292",
+          1
+        ]
+      },
+      "class_type": "SamplerCustomAdvanced",
+      "_meta": {
+        "title": "自定义采样器（高级）"
+      }
+    },
+    "290": {
+      "inputs": {
+        "unet_name": "Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors",
+        "weight_dtype": "default"
+      },
+      "class_type": "UNETLoader",
+      "_meta": {
+        "title": "UNet加载器"
+      }
+    },
+    "291": {
+      "inputs": {
+        "model": [
+          "290",
+          0
+        ]
+      },
+      "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+      "_meta": {
+        "title": "MiniMax H3 Mem Eff Sage Attention Patch"
+      }
+    },
+    "292": {
+      "inputs": {
+        "prompt": [
+          "430",
+          0
+        ],
+        "width": 1344,
+        "height": 768,
+        "length": [
+          "283",
+          1
+        ],
+        "task_type": "Ref2VA",
+        "audio_mode": "native",
+        "audio_denoise_strength": 1,
+        "add_source_as_reference": false,
+        "prompt_primary_audio_ordinal": 0,
+        "strict_prompt_tags": true,
+        "ref_image_size": "match",
+        "reference_video_policy": "official_2_to_15s",
+        "allow_above_reference_area": false,
+        "clip": [
+          "280",
+          0
+        ],
+        "video_vae": [
+          "281",
+          0
+        ],
+        "audio_vae": [
+          "282",
+          0
+        ],
+        "ref_images.ref_image_0": [
+          "318",
+          0
+        ],
+        "ref_images.ref_image_1": [
+          "319",
+          0
+        ],
+        "ref_images.ref_image_2": [
+          "320",
+          0
+        ],
+        "ref_images.ref_image_3": [
+          "321",
+          0
+        ],
+        "ref_images.ref_image_4": [
+          "322",
+          0
+        ],
+        "ref_images.ref_image_5": [
+          "323",
+          0
+        ]
+      },
+      "class_type": "MiniMaxH3AudioConditioningT8",
+      "_meta": {
+        "title": "MiniMax H3 Audio Conditioning (T8)"
+      }
+    },
+    "294": {
+      "inputs": {
+        "value": 15
+      },
+      "class_type": "PrimitiveFloat",
+      "_meta": {
+        "title": "Float (duration)"
+      }
+    },
+    "318": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 1"
+      }
+    },
+    "319": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 2"
+      }
+    },
+    "320": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 3"
+      }
+    },
+    "321": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 4"
+      }
+    },
+    "322": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 5"
+      }
+    },
+    "323": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "参考图 6"
+      }
+    },
+    "430": {
+      "inputs": {
+        "prompt": [
+          "268",
+          0
+        ],
+        "image_0": [
+          "318",
+          0
+        ],
+        "image_1": [
+          "319",
+          0
+        ],
+        "image_2": [
+          "320",
+          0
+        ],
+        "image_3": [
+          "321",
+          0
+        ],
+        "image_4": [
+          "322",
+          0
+        ],
+        "image_5": [
+          "323",
+          0
+        ]
+      },
+      "class_type": "PingguoH3ReferencePromptAdapter",
+      "_meta": {
+        "title": "PingguoH3ReferencePromptAdapter"
+      }
+    },
+    "431": {
+      "inputs": {
+        "media_map": [
+          "292",
+          4
+        ],
+        "conditioning_report": [
+          "292",
+          5
+        ],
+        "prompt_mapping": [
+          "430",
+          1
+        ]
+      },
+      "class_type": "PingguoH3MigrationReport",
+      "_meta": {
+        "title": "PingguoH3MigrationReport"
+      }
+    },
+    "450": {
+      "inputs": {
+        "lora_name": "H3/h3-realism-people-t2v-i2v-r2v.safetensors",
+        "strength_model": 0.8,
+        "model": [
+          "284",
+          0
+        ]
+      },
+      "class_type": "LoraLoaderModelOnly",
+      "_meta": {
+        "title": "LoraLoaderModelOnly"
+      }
+    },
+    "459": {
+      "inputs": {
+        "mode": "标准 · 8步"
+      },
+      "class_type": "PinngooH3CinematicMode",
+      "_meta": {
+        "title": "Pinngoo H3 · 标准 / 细化（只改此处）"
+      }
+    },
+    "460": {
+      "inputs": {
+        "extra_tail_steps": [
+          "459",
+          0
+        ],
+        "spacing": "video_sigma_linear",
+        "shift_video": 12,
+        "shift_audio": 3,
+        "profile": "turbo_standard8",
+        "sigmas": [
+          "285",
+          2
+        ]
+      },
+      "class_type": "MiniMaxH3AVTailDetailScheduleT8Advanced",
+      "_meta": {
+        "title": "音画采样档位 · 标准直通 / 尾段细化"
+      }
+    }
+  }
+}

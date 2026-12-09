@@ -7,7 +7,6 @@ supporting I2V (image-to-video) and R2V (reference-to-video) with native audio/d
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
 import os
 import shutil
@@ -48,8 +47,6 @@ def _http_post(url: str, **kwargs):
 _CACHE_LOCK = threading.Lock()
 _IMAGE_B64_CACHE: OrderedDict[Tuple[str, float, int], str] = OrderedDict()
 _IMAGE_B64_CACHE_MAX = 64
-_ENDPOINT_CACHE: Dict[str, Tuple[float, str]] = {}
-_ENDPOINT_CACHE_TTL = 15.0
 
 # Path to standard test fixture MP4 for offline/simulation mode
 FIXTURE_MP4_PATH = os.path.abspath(
@@ -60,6 +57,15 @@ FIXTURE_MP4_PATH = os.path.abspath(
 MINIMAL_MP4_BYTES = (
     b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41\x00\x00\x00\x08free"
 )
+
+
+def is_xiangongyun_model(name: str | None) -> bool:
+    normalized = (name or "").lower()
+    return normalized == "h3" or normalized.startswith(("xiangongyun", "h3-", "h3/"))
+
+
+class H3GenerationUncertain(RuntimeError):
+    """No trustworthy terminal inference response was received."""
 
 
 class XiangongyunH3Model(VideoGenModel):
@@ -80,43 +86,22 @@ class XiangongyunH3Model(VideoGenModel):
         ).rstrip("/")
         self.endpoint = (
             self.config.get("endpoint")
-            or self._env.get("XIANGONGYUN_H3_ENDPOINT", "")
+            or ("" if self.config.get("require_managed_endpoint") else self._env.get("XIANGONGYUN_H3_ENDPOINT", ""))
         ).rstrip("/")
         self.model_name = self.config.get("params", {}).get("model_name", "xiangongyun-h3-i2v")
         self.simulate = bool(int(self._env.get("XIANGONGYUN_SIMULATE", "0")))
 
     def find_running_instance_endpoint(self) -> Optional[str]:
-        """Query Xiangongyun OpenAPI for running GPU instances if access_token is set."""
         if not self.access_token:
             return None
-        cache_key = hashlib.sha256(f"{self.open_api_base}:{self.access_token}".encode("utf-8")).hexdigest()
-        now = time.monotonic()
-        with _CACHE_LOCK:
-            cached = _ENDPOINT_CACHE.get(cache_key)
-            if cached and now - cached[0] < _ENDPOINT_CACHE_TTL:
-                return cached[1]
-        try:
-            resp = _http_get(
-                f"{self.open_api_base}/open/instances",
-                headers={"Authorization": f"Bearer {self.access_token}", "Accept": "application/json"},
-                timeout=5,
-            )
-            if resp.status_code == 200:
-                payload = resp.json()
-                data = payload.get("data") if isinstance(payload, dict) else None
-                if isinstance(data, dict):
-                    instances = data.get("list") or []
-                    for inst in instances:
-                        if isinstance(inst, dict) and inst.get("status") == "running":
-                            ip = inst.get("public_ip") or inst.get("ip")
-                            port = inst.get("port") or 8000
-                            if ip:
-                                endpoint = f"http://{ip}:{port}"
-                                with _CACHE_LOCK:
-                                    _ENDPOINT_CACHE[cache_key] = (time.monotonic(), endpoint)
-                                return endpoint
-        except Exception as exc:
-            logger.debug(f"Failed to query Xiangongyun instances: {exc}")
+        from .xiangongyun_manager import H3NativeContract, XiangongyunClient
+        contract = H3NativeContract.from_env(self._env)
+        client = XiangongyunClient(self.access_token, self.open_api_base)
+        for instance in client.list_instances():
+            if instance.get("status") == "running" and contract.accepts(instance):
+                endpoint = contract.endpoint(instance["id"])
+                if client.probe_native(endpoint, contract)[0]:
+                    return endpoint
         return None
 
     def _resolve_image_input(self, image_ref: Optional[str]) -> Optional[str]:
@@ -196,8 +181,6 @@ class XiangongyunH3Model(VideoGenModel):
 
         # Resolve live execution endpoint
         endpoint = self.endpoint
-        if not endpoint:
-            endpoint = self.find_running_instance_endpoint() or ""
 
         # Simulation / offline test fallback
         if self.simulate:
@@ -212,11 +195,24 @@ class XiangongyunH3Model(VideoGenModel):
 
         if not endpoint:
             if not self.access_token:
-                raise RuntimeError("仙宫云 H3 模型未配置 Access Token 或 Endpoint，请先在平台凭证中绑定仙宫云账号。")
-            from .xiangongyun_manager import XiangongyunClient, ensure_h3_instance
-            client = XiangongyunClient(self.access_token, open_api_base=self.open_api_base)
-            instance_id, _, _ = ensure_h3_instance(client)
-            endpoint = client.wait_until_ready(instance_id, timeout_sec=300)
+                raise RuntimeError("仙宫云 H3 模型未配置 Access Token 或 Endpoint")
+            from .xiangongyun_manager import (
+                H3NativeContract, XiangongyunClient, STOPPED_STATES, STARTING_STATES,
+            )
+            contract = H3NativeContract.from_env(self._env)
+            client = XiangongyunClient(self.access_token, self.open_api_base)
+            candidates = [i for i in client.list_instances() if contract.accepts(i)]
+            for states in ({"running"}, STARTING_STATES, STOPPED_STATES):
+                instance = next((i for i in candidates if i.get("status") in states), None)
+                if instance:
+                    break
+            if not instance:
+                raise RuntimeError("未找到匹配已验证原生 H3 合同的实例；请配置实例或使用批量入口部署")
+            if instance["status"] in STOPPED_STATES:
+                if not client.has_available_gpu_for_instance(instance):
+                    raise RuntimeError("仙宫云当前没有可分配的匹配 GPU 库存")
+                client.boot_instance(instance["id"])
+            endpoint = client.wait_until_ready(instance["id"], contract=contract)
 
         # Live API dispatch
         image_payload = self._resolve_image_input(img_path or img_url)
@@ -244,11 +240,20 @@ class XiangongyunH3Model(VideoGenModel):
             "Content-Type": "application/json",
             "Accept": "application/json, video/mp4",
         }
-        if self.access_token:
-            headers["Authorization"] = f"Bearer {self.access_token}"
+        inference_token = self._env.get("XIANGONGYUN_H3_INFERENCE_TOKEN")
+        if self.config.get("managed_endpoint") or not self.endpoint:
+            if inference_token:
+                headers["Authorization"] = f"Bearer {inference_token}"
+        elif inference_token or self.access_token:
+            headers["Authorization"] = f"Bearer {inference_token or self.access_token}"
 
         api_url = f"{endpoint}/v1/video/generation"
-        response = _http_post(api_url, json=payload, headers=headers, timeout=600)
+        try:
+            response = _http_post(api_url, json=payload, headers=headers, timeout=600, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise H3GenerationUncertain("H3 生成请求结果未知，请勿重发") from exc
+        if response.status_code >= 500:
+            raise H3GenerationUncertain(f"H3 生成结果未知 (HTTP {response.status_code})")
         if response.status_code != 200:
             raise RuntimeError(
                 f"Xiangongyun H3 generation failed with HTTP {response.status_code}: {response.text[:300]}"
