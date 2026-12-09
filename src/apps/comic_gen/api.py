@@ -30,6 +30,7 @@ from typing import Optional, Dict, List, Any, Annotated, Literal, Callable
 import asyncio
 import math
 import time
+from dataclasses import dataclass
 from functools import partial
 import json
 import hashlib
@@ -593,6 +594,7 @@ def _configure_runtime(
     access_session_ttl_seconds: int | None = None,
     access_max_sessions: int | None = None,
     access_cookie_secure: bool | None = None,
+    runtime_values: dict[str, str] | None = None,
 ) -> FastAPI:
     output_dir = Path(data_dir).expanduser().resolve()
     user_root = Path(user_data_dir).expanduser().resolve() if user_data_dir is not None else None
@@ -608,7 +610,8 @@ def _configure_runtime(
         target_app.state.app_log_id = log_id
         target_app.state.owned_log_handlers = [handler]
     with app_log_context(getattr(target_app.state, "app_log_id", None)):
-        configured_values = dict(_load_runtime_config(user_data_dir=user_root, load_config=load_config).snapshot())
+        configured_values = (dict(runtime_values) if runtime_values is not None else
+                             dict(_load_runtime_config(user_data_dir=user_root, load_config=load_config).snapshot()))
         # CLI credentials are execution authority, never a portable project setting.
         # Include the storage root and login realm so two apps cannot share a profile.
         profile_scope = json.dumps([
@@ -924,11 +927,12 @@ def _configure_runtime(
 
 
 def _cleanup_runtime(target_app: FastAPI) -> None:
-    queue = getattr(target_app.state, "h3_queue", None)
-    if queue is not None:
-        queue.stop.set()
-        if queue.thread is not None:
-            queue.thread.join()
+    for name in ("h3_staging_queue", "h3_queue"):
+        queue = getattr(target_app.state, name, None)
+        if queue is not None:
+            queue.stop.set()
+            if queue.thread is not None:
+                queue.thread.join()
     dispatcher = getattr(target_app.state, "provider_recovery_dispatcher", None)
     if dispatcher is not None:
         dispatcher.request_stop()
@@ -984,6 +988,10 @@ def _cleanup_runtime(target_app: FastAPI) -> None:
         handler.close()
     for name in (
         "pipeline",
+        "h3_queue",
+        "h3_staging_queue",
+        "h3_staging_readonly",
+        "offline_h3",
         "playground_storage",
         "playground_service",
         "playground_video_execution",
@@ -1166,6 +1174,15 @@ def _export_ref_in_playground_payloads(playground_storage: Any, target_ref: str)
     return payload_contains_managed_ref(history, target_ref, output_root) or payload_contains_managed_ref(templates, target_ref, output_root)
 
 
+@dataclass(frozen=True)
+class OfflineH3Adapters:
+    environment: dict[str, str]
+    platform: PlatformService
+    readonly: Callable
+    provider: Callable
+    comfy: Callable
+
+
 def _lifespan_factory(
     *,
     data_dir: str | os.PathLike[str],
@@ -1182,6 +1199,7 @@ def _lifespan_factory(
     access_session_ttl_seconds: int | None,
     access_max_sessions: int | None,
     access_cookie_secure: bool | None,
+    offline_h3: OfflineH3Adapters | None,
 ):
     @asynccontextmanager
     async def lifespan(target_app: FastAPI):
@@ -1202,8 +1220,11 @@ def _lifespan_factory(
                 access_session_ttl_seconds=access_session_ttl_seconds,
                 access_max_sessions=access_max_sessions,
                 access_cookie_secure=access_cookie_secure,
+                runtime_values=offline_h3.environment if offline_h3 is not None else None,
             )
-            if isinstance(getattr(target_app.state.pipeline, "data_dir", None), (str, os.PathLike)):
+            if offline_h3 is not None:
+                _configure_offline_h3(target_app, target_app.state.pipeline, offline_h3)
+            elif isinstance(getattr(target_app.state.pipeline, "data_dir", None), (str, os.PathLike)):
                 _configure_h3_queue(target_app, target_app.state.pipeline)
             with app_log_context(getattr(target_app.state, "app_log_id", None)):
                 yield
@@ -1230,7 +1251,11 @@ def create_app(
     access_max_sessions: int | None = None,
     access_cookie_secure: bool | None = None,
     paid_admission_callbacks_factory: Callable[..., dict[str, Any]] | None = None,
+    offline_h3: OfflineH3Adapters | None = None,
 ) -> FastAPI:
+    if offline_h3 is not None and (load_config or recover_orphan_tasks or warmup_demucs or
+                                   not Path(data_dir).is_absolute() or pipeline_instance is None):
+        raise ValueError("Offline H3 requires an explicit isolated pipeline and data directory")
     access_state = AppAccessState()
     target_app = FastAPI(
         title="AI Comic Gen API",
@@ -1249,11 +1274,14 @@ def create_app(
             access_session_ttl_seconds=access_session_ttl_seconds,
             access_max_sessions=access_max_sessions,
             access_cookie_secure=access_cookie_secure,
+            offline_h3=offline_h3,
         ),
     )
     target_app.state.app_access = access_state
     target_app.include_router(router)
-    if PlatformConfig.from_env().enabled:
+    if offline_h3 is not None:
+        target_app.state.platform_service = offline_h3.platform
+    elif PlatformConfig.from_env().enabled:
         target_app.include_router(platform_router, prefix="/api/platform")
         target_app.state.platform_service = PlatformService(PlatformConfig.from_env())
         if paid_admission_callbacks_factory is not None:
@@ -4505,8 +4533,8 @@ def cancel_video_task(script_id: str, task_id: str,
     except ValueError:
         current = None
     task = next((item for item in current.video_tasks if item.id == task_id), None) if current else None
-    queue = getattr(request.app.state, "h3_queue", None)
-    if queue is not None and task_id in queue.task_ids():
+    queues = (getattr(request.app.state, name, None) for name in ("h3_queue", "h3_staging_queue"))
+    if any(queue is not None and task_id in queue.task_ids() for queue in queues):
         check_project_access(script_id, request, pipeline)
         raise HTTPException(status_code=409, detail="此镜头由 H3 批次管理，不能通过旧入口单独取消")
     if task is not None and task.provider_execution is not None:
@@ -4832,6 +4860,44 @@ def _configure_h3_queue(app, pipeline):
     queue.start(pipeline, resolve)
 
 
+def _configure_offline_h3(app, pipeline, adapters):
+    from .xiangongyun_scheduler import H3Queue
+
+    root = Path(pipeline.data_dir).resolve()
+    platform = getattr(app.state, "platform_service", None)
+    if (root != app.state.data_dir or (root / ".h3-scheduler.sqlite3").exists() or platform is None or
+            not all(callable(adapter) for adapter in (adapters.readonly, adapters.provider, adapters.comfy))):
+        raise ValueError("Offline H3 requires isolated project storage, platform bindings and explicit adapters")
+    queue = H3Queue(root / ".h3-staging.sqlite3", admission_only=True)
+    app.state.offline_h3 = True
+    app.state.h3_staging_queue = queue
+    app.state.h3_staging_readonly = adapters.readonly
+
+    def resolve(row):
+        env = app.state.runtime_environment.snapshot()
+        actor = row["actor"]
+        project = pipeline.read_committed_script(row["project_id"])
+        if not project or (project.owner_user_id != actor and not platform.is_project_bound(
+                user_id=actor, product="studio", project_id=row["project_id"])):
+            return None, env
+        return platform.resolve_xiangongyun_token({"id": actor}), env
+
+    queue.start_staging(pipeline, resolve, provider_factory=adapters.provider, comfy_factory=adapters.comfy)
+
+
+def _h3_staging_scope(request, script_id, pipeline, *, env=None):
+    from ...models.xiangongyun_comfyui import PREFIX
+
+    if env is None:
+        env = _xiangongyun_env(request)
+    prefix = PREFIX + "STAGING_"
+    actor = get_request_user(request)
+    if not actor or actor.get("id") != env.get(prefix + "ACTOR") or script_id != env.get(prefix + "PROJECT"):
+        raise HTTPException(status_code=404, detail="H3 预发布项目不可用")
+    check_project_access(script_id, request, pipeline)
+    return actor, env, prefix
+
+
 @router.post("/projects/{script_id}/video_tasks", response_model=List[VideoTask])
 def create_video_task(
     script_id: str,
@@ -4848,7 +4914,8 @@ def create_video_task(
         is_xiangongyun = is_xiangongyun_model(request.model)
         managed = is_xiangongyun and getattr(http_request.app.state, "platform_service", None) is not None
         xiangongyun_token: Optional[str] = None
-        if managed or (is_xiangongyun and not _xiangongyun_env(http_request).get("XIANGONGYUN_H3_ENDPOINT")):
+        if managed or (is_xiangongyun and (getattr(http_request.app.state, "offline_h3", False)
+                                         or not _xiangongyun_env(http_request).get("XIANGONGYUN_H3_ENDPOINT"))):
             raise HTTPException(status_code=422, detail="托管 H3 请从分镜的仙宫云批次入口加入算力队列")
         if is_xiangongyun:
             from ...models.xiangongyun_manager import (
@@ -4971,6 +5038,25 @@ def get_xiangongyun_server_status(
     from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
     from ...models.xiangongyun_comfyui import ComfyH3Client
     from .xiangongyun_scheduler import digest
+    if getattr(request.app.state, "offline_h3", False):
+        actor, env, prefix = _h3_staging_scope(request, script_id, active_pipeline)
+        from ...models.xiangongyun_comfyui import batch_contract
+
+        bound = bool(_xiangongyun_token(request))
+        try:
+            batch_contract(env, selected="comfyui")
+            configured = True
+        except XiangongyunManagerError:
+            configured = False
+        active, blocked = request.app.state.h3_staging_queue.staging_status(script_id, actor["id"])
+        return JSONResponse({
+            "verified": bound, "balance": None, "instances": [], "active_batch": active,
+            "capability": {
+                "staging": True, "account_bound": bound, "contract_configured": configured,
+                "matching_instance": False, "inference_ready": None, "standalone": False,
+                "admission_open": env.get(prefix + "ENABLED") == "1", "reservation_blocked": blocked,
+            },
+        })
     check_project_access(script_id, request, active_pipeline)
     token = _xiangongyun_token(request)
 
@@ -5053,6 +5139,14 @@ def get_xiangongyun_batch_status(
     request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(request.app.state, "offline_h3", False):
+        actor, _, _ = _h3_staging_scope(request, script_id, active_pipeline)
+        queue = request.app.state.h3_staging_queue
+        row = queue.get(batch_id)
+        if (not row or not row.get("admission_only") or row["phase"] == "admitting" or
+                (row["project_id"], row["actor"]) != (script_id, actor["id"])):
+            raise HTTPException(status_code=404, detail="Batch not found")
+        return JSONResponse(queue.public(row))
     check_project_access(script_id, request, active_pipeline)
     queue = request.app.state.h3_queue
     batch = queue.public(queue.get(batch_id))
@@ -5068,6 +5162,8 @@ def create_xiangongyun_batch(
     batch_req: XiangongyunBatchGenerateRequest,
     active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(request.app.state, "offline_h3", False):
+        raise HTTPException(status_code=409, detail="H3 预发布仅使用隔离接纳入口")
     from ...models.xiangongyun_manager import MAX_BATCH_SIZE
     if not batch_req.items:
         raise HTTPException(status_code=400, detail="至少需要选择 1 个分镜进行生成")
@@ -5117,10 +5213,7 @@ def create_xiangongyun_staging_admission(
             (live_queue is not None and Path(queue.path).resolve() == Path(live_queue.path).resolve()) or
             Path(queue.path).resolve() == (Path(active_pipeline.data_dir) / ".h3-scheduler.sqlite3").resolve()):
         raise HTTPException(status_code=404, detail="H3 预发布接纳未启用")
-    actor = get_request_user(request)
-    if not actor or actor.get("id") != env.get(prefix + "ACTOR") or script_id != env.get(prefix + "PROJECT"):
-        raise HTTPException(status_code=404, detail="H3 预发布接纳未启用")
-    check_project_access(script_id, request, active_pipeline)
+    actor, _, _ = _h3_staging_scope(request, script_id, active_pipeline, env=env)
     instance = env.get(prefix + "INSTANCE", "")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", instance):
         raise HTTPException(status_code=422, detail="H3 预发布实例未配置")
@@ -5343,7 +5436,7 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         if staging_queue is None:
             row["pilot"] = True
         else:
-            row.update(admission_only=True, status="admission_held", current_step="仅接纳，不会派发")
+            row.update(admission_only=True, status="admission_held", current_step="已接纳，等待预发布调度")
             estimate, batch_budget, daily_budget = budget_limits or (None, None, None)
             row.update(estimated_cost_cny=str(estimate), cost_date=__import__('datetime').date.today().isoformat())
 
@@ -5399,6 +5492,8 @@ def shutdown_xiangongyun_server(
     body: Optional[XiangongyunShutdownRequest] = None,
     active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(request.app.state, "offline_h3", False):
+        raise HTTPException(status_code=409, detail="H3 预发布仅使用隔离接纳入口")
     from ...models.xiangongyun_manager import XiangongyunClient
     check_project_access(script_id, request, active_pipeline)
     token = _xiangongyun_token(request)

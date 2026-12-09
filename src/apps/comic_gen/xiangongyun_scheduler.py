@@ -39,6 +39,7 @@ class H3Queue:
         self.path = path
         self.admission_only = admission_only
         self.lock = threading.RLock()
+        self.staging_dispatch_lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
         with self.db() as db:
@@ -73,6 +74,18 @@ class H3Queue:
             rows = [r for r in self.rows(db) if r['project_id'] == project and r['phase'] != 'admitting']
             return self.public(next((r for r in rows if r['phase'] != 'done'), rows[-1] if rows else None))
 
+    @staticmethod
+    def staging_blocks_admission(row):
+        return row['phase'] != 'done' or row.get('release_status') not in {'released', 'not_started'}
+
+    def staging_status(self, project, actor):
+        with self.db() as db:
+            rows = self.rows(db)
+        owned = [row for row in rows if row['project_id'] == project and row['actor'] == actor
+                 and row.get('admission_only') and row['phase'] != 'admitting']
+        latest = {**self.public(owned[-1]), 'client_request_id': owned[-1]['key']} if owned else None
+        return latest, any(self.staging_blocks_admission(row) for row in rows)
+
     def update(self, row, **fields):
         with self.db() as db:
             self.put(db, {**row, **fields})
@@ -96,7 +109,7 @@ class H3Queue:
             with self.db() as db:
                 occupied = False
                 for old in self.rows(db):
-                    if staging and (old.get('phase') != 'done' or old.get('release_status') not in {'released', 'not_started'}):
+                    if staging and self.staging_blocks_admission(old):
                         # Check this after replay so polling or duplicate submission can recover the original receipt.
                         occupied = True
                     if old['project_id'] != row['project_id']:
@@ -134,21 +147,30 @@ class H3Queue:
     def start(self, pipeline, resolve):
         if self.admission_only:
             raise RuntimeError("Admission-only H3 queues cannot start a worker")
+        self._start(lambda: self.tick(pipeline, resolve))
+
+    def start_staging(self, pipeline, resolve, *, provider_factory, comfy_factory):
+        if not self.admission_only or not callable(provider_factory) or not callable(comfy_factory):
+            raise ValueError('Staging dispatch requires an isolated queue and explicit adapters')
+        self._start(lambda: self.tick_staging(pipeline, resolve, provider_factory=provider_factory,
+                                             comfy_factory=comfy_factory), interval=1)
+
+    def _start(self, tick, *, interval=5):
         def loop():
             while not self.stop.is_set():
                 try:
-                    self.tick(pipeline, resolve)
+                    tick()
                 except Exception:
                     logger.exception('H3 scheduler tick failed')
-                self.stop.wait(5)
+                self.stop.wait(interval)
         self.thread = threading.Thread(target=loop, daemon=True, name='studio-h3-scheduler')
         self.thread.start()
 
     def tick_staging(self, pipeline, resolve, *, provider_factory, comfy_factory):
-        # Staging has no default provider constructors and is never started by the app lifecycle.
+        # Staging has no default provider constructors.
         if not self.admission_only or not callable(provider_factory) or not callable(comfy_factory):
             raise ValueError('Staging dispatch requires an isolated queue and explicit adapters')
-        with self.lock:
+        with self.staging_dispatch_lock:
             self._tick(pipeline, resolve, staging_adapters=(provider_factory, comfy_factory))
 
     def tick(self, pipeline, resolve):

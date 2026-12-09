@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import socket
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -263,3 +264,106 @@ def test_staging_rechecks_stock_before_boot_and_frees_definite_unused_reservatio
     s.center['available'] = 1
     s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '0.15'
     assert s.post(key='next').status_code == 200
+
+
+def test_app_owned_staging_lifecycle_routes_two_batches(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_comfyui, xiangongyun_manager
+
+    s = setup
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', s.forbidden)
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', s.forbidden)
+    monkeypatch.setattr(xiangongyun_comfyui, 'ComfyH3Client', s.forbidden)
+    monkeypatch.setattr(xiangongyun_manager, 'XiangongyunClient', s.forbidden)
+    s.pipeline._writer_lock = None
+    platform = s.app.state.platform_service
+    platform.set_artifact_resolver = MagicMock()
+    s.provider.boot_instance = MagicMock(side_effect=lambda _: s.instance.update(status='running'))
+    s.provider.wait_until_ready = MagicMock(return_value='https://fixture.invalid')
+    s.provider.release_and_verify = MagicMock(return_value='released')
+    comfy = MagicMock()
+    comfy.submit.side_effect = ['prompt-1', 'prompt-2']
+    comfy.result.side_effect = ['output-1', 'output-2']
+    project = s.pipeline.read_committed_script.return_value
+
+    def process(_, task_id, *, h3_execute, **kwargs):
+        task = next(task for task in project.video_tasks if task.id == task_id)
+        task.status = 'processing'
+        h3_execute(task, f'{task_id}.mp4')
+        task.status = 'completed'
+        task.video_url = f'{task_id}.mp4'
+
+    s.pipeline.process_video_task.side_effect = process
+    staging_enabled = PREFIX + 'STAGING_ENABLED'
+    app = api.create_app(data_dir=tmp_path, user_data_dir=tmp_path, load_config=False,
+                         pipeline_instance=s.pipeline, offline_h3=api.OfflineH3Adapters(
+                             environment={**s.env, staging_enabled: '0'}, platform=platform,
+                             readonly=lambda _: s.provider, provider=lambda _: s.provider,
+                             comfy=lambda *_: comfy))
+    base = '/projects/p/xiangongyun'
+    actor = {'Authorization': 'Bearer actor'}
+
+    def post(client, key):
+        return client.post(f'{base}/staging_admission', headers=actor,
+                           json={'client_request_id': key, 'items': [{'frame_id': 'f'}]})
+
+    def follow(client, receipt, release):
+        deadline = time.monotonic() + 5
+        while True:
+            response = client.get(f"{base}/batch/{receipt['batch_id']}", headers=actor)
+            assert response.status_code == 200, response.text
+            current = response.json()
+            if current['release_status'] == release:
+                return current
+            assert time.monotonic() < deadline, current
+            time.sleep(0.02)
+
+    with TestClient(app) as client:
+        queue = app.state.h3_staging_queue
+        assert queue.thread.is_alive()
+        assert not hasattr(app.state, 'h3_queue')
+        s.pipeline.close.side_effect = lambda: not queue.thread.is_alive() or pytest.fail('worker still alive')
+        assert client.get(f'{base}/status').status_code == 404
+        assert client.get(f'{base}/status', headers={'Authorization': 'Bearer other'}).status_code == 404
+        assert client.get('/projects/other/xiangongyun/status', headers=actor).status_code == 404
+        assert client.get(f'{base}/status', headers=actor).json()['capability']['admission_open'] is False
+        assert post(client, 'first').status_code == 404
+        assert client.post(f'{base}/batch_generate', headers=actor, json={'items': [{'frame_id': 'f'}]}).status_code == 409
+        assert client.post(f'{base}/server/shutdown', headers=actor).status_code == 409
+        assert client.post('/projects/p/video_tasks', headers=actor,
+                           json={'image_url': '', 'prompt': 'Train', 'model': 'xiangongyun-h3-r2v'}).status_code == 422
+        runtime = app.state.runtime_environment
+        runtime.update({staging_enabled: '1'}, persist=lambda *_: None)
+        first = post(client, 'first')
+        assert first.status_code == 200, first.text
+        first = first.json()
+        assert first['status'] == 'admission_held'
+        assert first['tasks'][0]['reference_image_urls'] == ['ref.png']
+        first_path = f"{base}/batch/{first['batch_id']}"
+        assert client.get(first_path, headers={'Authorization': 'Bearer other'}).status_code == 404
+        assert client.post(f"/projects/p/video_tasks/{first['task_ids'][0]}/cancel", headers=actor).status_code == 409
+        runtime.update({staging_enabled: '0'}, persist=lambda *_: None)
+        assert follow(client, first, 'release_requested')['status'] == 'completed'
+        status = client.get(f'{base}/status', headers=actor).json()
+        assert status['active_batch']['client_request_id'] == 'first'
+        assert status['active_batch']['batch_id'] == first['batch_id']
+        assert status['capability']['reservation_blocked'] is True
+        assert status['capability']['admission_open'] is False
+        assert post(client, 'second').status_code == 404
+        runtime.update({staging_enabled: '1'}, persist=lambda *_: None)
+        assert post(client, 'second').status_code == 409
+        s.instance.update(status='shutdown')
+        follow(client, first, 'released')
+        assert client.get(f'{base}/status', headers=actor).json()['capability']['reservation_blocked'] is False
+        second = post(client, 'second')
+        assert second.status_code == 200, second.text
+        second = second.json()
+        assert second['batch_id'] != first['batch_id']
+        follow(client, second, 'release_requested')
+        s.instance.update(status='shutdown')
+        assert follow(client, second, 'released')['status'] == 'completed'
+        assert len(project.video_tasks) == 2
+        assert s.provider.boot_instance.call_count == comfy.submit.call_count == s.provider.release_and_verify.call_count == 2
+    assert queue.stop.is_set()
+    assert not queue.thread.is_alive()
+    s.pipeline.close.assert_called_once()
