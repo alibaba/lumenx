@@ -92,4 +92,4 @@ python3 docs/agents/tools/check_lumenx_refactor_docs.py
 
 架构边界由 `tests/test_core_dependency_boundaries.py` 与 `frontend/src/__tests__/product-boundaries.test.ts` 保护。浏览器工具在 `docs/agents/tools/`，它们既是运行夹具也有自身回归；工具测试通过不等于已完成真实浏览器旅程。发布前还需按实际源码与安装入口核验依赖可重建性和所声明的环境。
 
-- F11／F15 H3 预发布接纳：[离线 HTTP 与队列回归](../../../../tests/test_xiangongyun_staging_admission.py) 覆盖默认关闭、授权、规格、媒体、费用与库存门禁、幂等、并发、接纳恢复、预算超限及释放后顺序重复接纳。只使用替身，不证明真实开机、生成或释放。
+- F11／F15 H3 预发布接纳：[离线 HTTP 与队列回归](../../../../tests/test_xiangongyun_staging_admission.py) 覆盖默认关闭、授权、规格、媒体、费用与库存门禁、幂等、并发、接纳恢复、预算超限及释放后顺序重复接纳。新增显式替身调度的顺序双批、重开 SQLite 后原回执恢复、停接纳后收尾、独立关机读回、账单金额缺失时保留预算和未知提交不重发。只使用替身，不证明真实开机、生成或释放。

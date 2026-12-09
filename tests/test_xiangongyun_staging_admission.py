@@ -166,3 +166,100 @@ def test_existing_pilot_still_rejects_second_key_after_release(setup, monkeypatc
     assert client.post(url, headers=headers, json=payload).json()['batch_id'] == row['batch_id']
     assert client.post(url, headers=headers, json=payload | {'client_request_id': 'next'}).status_code == 409
     s.pipeline.commit_h3_batch_members.assert_called_once()
+
+
+def test_two_batches_execute_through_original_receipts_and_verified_release(setup, monkeypatch):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models.xiangongyun_comfyui import ComfyPending
+
+    s = setup
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', s.forbidden)
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', s.forbidden)
+    s.provider.boot_instance = MagicMock(side_effect=lambda _: s.instance.update(status='running'))
+    s.provider.wait_until_ready = MagicMock(return_value='https://fixture.invalid')
+    s.provider.release_and_verify = MagicMock(return_value='released')
+    comfy = MagicMock()
+    comfy.submit.side_effect = ['prompt-1', 'prompt-2']
+    comfy.result.side_effect = [ComfyPending(), 'output-1', 'output-2']
+    media = []
+    comfy.download.side_effect = lambda descriptor, output: media.append((descriptor, output))
+    project = s.pipeline.read_committed_script.return_value
+
+    def process(pid, tid, *, h3_execute, **kwargs):
+        task = next(task for task in project.video_tasks if task.id == tid)
+        task.status = 'processing'
+        h3_execute(task, f'{tid}.mp4')
+        task.status = 'completed'
+        task.video_url = f'{tid}.mp4'
+
+    s.pipeline.process_video_task.side_effect = process
+    queue = s.app.state.h3_staging_queue
+
+    def tick():
+        queue.tick_staging(s.pipeline, lambda _: ('fixture', s.env.copy()),
+                           provider_factory=lambda _: s.provider, comfy_factory=lambda *_: comfy)
+
+    first = s.post().json()
+    tick()
+    assert queue.get(first['batch_id'])['prompt_id'] == 'prompt-1'
+    # A fresh scheduler resumes the receipt even while new admission is paused.
+    queue = s.app.state.h3_staging_queue = H3Queue(queue.path, admission_only=True)
+    s.env[PREFIX + 'STAGING_ENABLED'] = '0'
+    assert s.post(key='key-2').status_code == 404
+    tick()
+    assert queue.get(first['batch_id'])['phase'] == 'observing_release'
+    s.env[PREFIX + 'STAGING_ENABLED'] = '1'
+    assert s.post(key='key-2').status_code == 409
+    tick()
+    s.provider.release_and_verify.assert_called_once_with('gpu-1')
+    s.instance.update(status='shutdown')
+    tick()
+    assert queue.get(first['batch_id'])['release_status'] == 'released'
+    s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '0.20'
+    assert '日预算' in s.post(key='key-2').json()['detail']  # No bill yet: keep the estimate.
+    s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '1.00'
+    second = s.post(key='key-2').json()
+    tick()
+    s.instance.update(status='shutdown')
+    tick()
+    assert queue.get(second['batch_id'])['phase'] == 'done'
+    assert [task.status for task in project.video_tasks] == ['completed', 'completed']
+    assert media == [('output-1', first['task_ids'][0] + '.mp4'), ('output-2', second['task_ids'][0] + '.mp4')]
+    assert [call.args for call in comfy.result.call_args_list] == [('prompt-1',), ('prompt-1',), ('prompt-2',)]
+    assert s.provider.boot_instance.call_count == comfy.submit.call_count == s.provider.release_and_verify.call_count == 2
+
+
+def test_staging_uncertain_submit_is_never_replayed(setup):
+    s = setup
+    s.provider.boot_instance = MagicMock(side_effect=lambda _: s.instance.update(status='running'))
+    s.provider.wait_until_ready = MagicMock(return_value='https://fixture.invalid')
+    s.provider.release_and_verify = MagicMock(side_effect=s.forbidden)
+    comfy = MagicMock()
+    comfy.submit.side_effect = TimeoutError('submit outcome unknown')
+    project = s.pipeline.read_committed_script.return_value
+    s.pipeline.process_video_task.side_effect = lambda _pid, _tid, **kw: kw['h3_execute'](project.video_tasks[0], 'unused')
+    first = s.post().json()
+    queue = s.app.state.h3_staging_queue
+    for _ in range(2):
+        queue.tick_staging(s.pipeline, lambda _: ('fixture', s.env.copy()),
+                           provider_factory=lambda _: s.provider, comfy_factory=lambda *_: comfy)
+    assert queue.get(first['batch_id'])['phase'] == 'uncertain'
+    assert s.post(key='next').status_code == 409
+    comfy.submit.assert_called_once()
+    s.provider.boot_instance.assert_called_once()
+    s.provider.release_and_verify.assert_not_called()
+
+
+def test_staging_rechecks_stock_before_boot_and_frees_definite_unused_reservation(setup):
+    s = setup
+    accepted = s.post().json()
+    queue = s.app.state.h3_staging_queue
+    s.center['available'] = 0
+    queue.tick_staging(s.pipeline, lambda _: ('fixture', s.env.copy()),
+                       provider_factory=lambda _: s.provider, comfy_factory=s.forbidden)
+    row = queue.get(accepted['batch_id'])
+    assert (row['phase'], row['release_status'], row['actual_cost_cny']) == ('done', 'not_started', '0')
+    s.pipeline.process_video_task.assert_not_called()
+    s.center['available'] = 1
+    s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '0.15'
+    assert s.post(key='next').status_code == 200

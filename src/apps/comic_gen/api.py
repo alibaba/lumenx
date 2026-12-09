@@ -5366,8 +5366,14 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         estimate, batch_budget, daily_budget = budget_limits
         reserved = sum((queue._money(item.get("estimated_cost_cny")) or Decimal("0"))
                        for item in rows if item.get("phase") != "done")
-        spent = sum((queue._money(item.get("actual_cost_cny")) or Decimal("0"))
-                    for item in rows if item.get("cost_date") == candidate.get("cost_date"))
+        spent = Decimal("0")
+        for item in rows:
+            if item.get("phase") != "done" or item.get("cost_date") != candidate.get("cost_date"):
+                continue
+            actual = queue._money(item.get("actual_cost_cny"))
+            if actual is None:
+                actual = queue._money(item.get("estimated_cost_cny"))
+            spent += actual if actual is not None else Decimal("0")
         if estimate > batch_budget or reserved + estimate > batch_budget:
             raise HTTPException(status_code=422, detail="H3 预发布单批预算不足")
         if spent + reserved + estimate > daily_budget:

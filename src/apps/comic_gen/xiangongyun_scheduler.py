@@ -7,12 +7,11 @@ import logging
 import sqlite3
 import threading
 import time
-from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from ...models.xiangongyun_manager import STOPPED_STATES, XiangongyunClient
 from ...models.xiangongyun import H3GenerationUncertain
-from ...models.xiangongyun_comfyui import (ComfyH3Client, ComfyPending, ComfyTerminalError, batch_contract, pilot_instance, reference_bytes, reference_digest)
+from ...models.xiangongyun_comfyui import (ComfyH3Client, ComfyPending, ComfyTerminalError, PREFIX, batch_contract, pilot_instance, reference_bytes, reference_digest)
 
 logger = logging.getLogger(__name__)
 PUBLIC = ('batch_id', 'project_id', 'instance_id', 'frame_ids', 'task_ids', 'auto_shutdown',
@@ -87,16 +86,6 @@ class H3Queue:
             return None
         return amount if amount.is_finite() and amount >= 0 else None
 
-    def budget_snapshot(self, *, today=None):
-        today = today or date.today().isoformat()
-        with self.db() as db:
-            rows = self.rows(db)
-        reserved = sum((self._money(row.get('estimated_cost_cny')) or Decimal('0'))
-                       for row in rows if row.get('phase') != 'done')
-        spent = sum((self._money(row.get('actual_cost_cny')) or Decimal('0'))
-                    for row in rows if row.get('cost_date', today) == today)
-        return reserved, spent
-
     def admit(self, row, commit, preflight=None, budget_check=None):
         staging = bool(row.get('admission_only'))
         if staging != self.admission_only:
@@ -107,7 +96,7 @@ class H3Queue:
             with self.db() as db:
                 occupied = False
                 for old in self.rows(db):
-                    if staging and (old.get('phase'), old.get('release_status')) != ('done', 'released'):
+                    if staging and (old.get('phase') != 'done' or old.get('release_status') not in {'released', 'not_started'}):
                         # Check this after replay so polling or duplicate submission can recover the original receipt.
                         occupied = True
                     if old['project_id'] != row['project_id']:
@@ -155,7 +144,17 @@ class H3Queue:
         self.thread = threading.Thread(target=loop, daemon=True, name='studio-h3-scheduler')
         self.thread.start()
 
+    def tick_staging(self, pipeline, resolve, *, provider_factory, comfy_factory):
+        # Staging has no default provider constructors and is never started by the app lifecycle.
+        if not self.admission_only or not callable(provider_factory) or not callable(comfy_factory):
+            raise ValueError('Staging dispatch requires an isolated queue and explicit adapters')
+        with self.lock:
+            self._tick(pipeline, resolve, staging_adapters=(provider_factory, comfy_factory))
+
     def tick(self, pipeline, resolve):
+        self._tick(pipeline, resolve)
+
+    def _tick(self, pipeline, resolve, *, staging_adapters=None):
         with self.lock, self.db() as db:
             rows = self.rows(db)
         for row in rows:
@@ -182,8 +181,13 @@ class H3Queue:
                     else:
                         self.update(row, phase='uncertain', status='failed', error='批次接纳记录不完整，需核验')
                 continue
-            if self.admission_only or row.get('admission_only') or phase in {'admission_held', 'uncertain'}:
+            staging = bool(row.get('admission_only'))
+            if staging != bool(staging_adapters) or (self.admission_only and not staging) or phase == 'uncertain':
                 continue
+            if phase == 'admission_held':
+                if not staging:
+                    continue
+                phase = 'queued'
             if phase in {'generating', 'comfy_submitting'}:
                 pipeline.mark_h3_task_uncertain(row['project_id'], row.get('current_task'))
                 self.update(row, phase='uncertain', status='failed', release_status='release_unconfirmed',
@@ -196,6 +200,11 @@ class H3Queue:
                 _, contract = batch_contract(env, protocol, selected=protocol if row.get('pilot') or row.get('platform_scoped') else None)
                 if row.get('pilot') and phase == 'queued' and pilot_instance(env, row['actor'], row['project_id']) != row['requested_instance']:
                     raise ValueError('灰度已停止或配置有变化')
+                if staging and phase == 'queued':
+                    prefix = PREFIX + 'STAGING_'
+                    if (env.get(prefix + 'ACTOR'), env.get(prefix + 'PROJECT'), env.get(prefix + 'INSTANCE')) != (
+                            row['actor'], row['project_id'], row['requested_instance']):
+                        raise ValueError('预发布绑定已变更')
                 allowed = bool(token and digest(token) == row['credential'] and contract_key(contract, base) == row['contract'])
             except Exception:
                 allowed = False
@@ -205,11 +214,16 @@ class H3Queue:
                 else:
                     self.fail(pipeline, row, '仙宫云凭证、项目权限或原生合同已变更')
                 continue
-            client = XiangongyunClient(token, **({'open_api_base': base} if base else {}))
+            if staging:
+                provider_factory, comfy_factory = staging_adapters
+                client = provider_factory(token)
+            else:
+                client = XiangongyunClient(token, **({'open_api_base': base} if base else {}))
+                comfy_factory = ComfyH3Client
             if phase in {'comfy_reading', 'comfy_next'}:
                 instance = client.get_instance(row['instance_id']) or {}
                 if contract.accepts(instance) and instance.get('status') == 'running':
-                    self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']))
+                    self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']), comfy_factory=comfy_factory)
                 else:
                     self.update(row, current_step='等待原 H3 实例状态核验')
                 continue
@@ -230,7 +244,7 @@ class H3Queue:
             if phase in {'releasing', 'observing_release'}:
                 self.observe_release(row, client)
                 continue
-            if row.get('pilot'):
+            if row.get('pilot') or staging:
                 try:
                     instance = client.get_instance(row['requested_instance']) or {}
                     reason = self.pilot_blocker(client, contract, row['requested_instance'], instance)
@@ -242,7 +256,8 @@ class H3Queue:
                     self.fail(pipeline, row, reason)
                     continue
                 with self.lock, self.db() as db:
-                    occupied = any(r.get('instance_id') == row['requested_instance'] and r['phase'] != 'done' for r in self.rows(db))
+                    occupied = any(r['batch_id'] != row['batch_id'] and r.get('instance_id') == row['requested_instance']
+                                   and r['phase'] != 'done' for r in self.rows(db))
                     if not occupied:
                         row.update(instance_id=row['requested_instance'], phase='booting', status='booting',
                                    current_step='正在启动指定的 H3 灰度实例', release_status='pending')
@@ -250,7 +265,7 @@ class H3Queue:
                 if occupied:
                     self.fail(pipeline, row, '灰度实例已有在途任务')
                 else:
-                    self.run(pipeline, row, token, contract, client)
+                    self.run(pipeline, row, token, contract, client, comfy_factory=comfy_factory)
                 continue
             try:
                 if client.get_balance() <= 0:
@@ -280,6 +295,8 @@ class H3Queue:
         for task in row['task_ids']:
             pipeline.mark_video_task_failed(row['project_id'], task, reason)
         fields = {'release_status': None} if row.get('pilot') else {}
+        if row.get('admission_only'):
+            fields = {'release_status': 'not_started', 'actual_cost_cny': '0'}
         self.update(row, phase='done', status='failed', current_step='批次未执行', error=reason, **fields)
 
     @staticmethod
@@ -288,13 +305,14 @@ class H3Queue:
             return '无法确认指定灰度实例及镜像'
         return client.pilot_preflight(instance)
 
-    def run(self, pipeline, row, token, contract, client):
+    def run(self, pipeline, row, token, contract, client, *, comfy_factory=None):
+        comfy_factory = comfy_factory or ComfyH3Client
         pid, iid = row['project_id'], row['instance_id']
         try:
             instance = client.get_instance(iid) or {}
         except Exception:
             instance = {}
-        if row.get('pilot'):
+        if row.get('pilot') or row.get('admission_only'):
             try:
                 reason = self.pilot_blocker(client, contract, iid, instance)
             except Exception:
@@ -310,7 +328,7 @@ class H3Queue:
             client.boot_instance(iid)
         except Exception as exc:
             from ...models.xiangongyun_manager import H3BootStockRejected
-            if isinstance(exc, H3BootStockRejected) and row.get('pilot'):
+            if isinstance(exc, H3BootStockRejected) and (row.get('pilot') or row.get('admission_only')):
                 self.fail(pipeline, row, '原机房 24 GB 库存已变化；不再尝试开机')
             elif isinstance(exc, H3BootStockRejected):
                 self.update(row, phase='queued', status='queued', instance_id=None, release_status=None,
@@ -323,7 +341,7 @@ class H3Queue:
         try:
             if row.get('protocol') == 'comfyui':
                 endpoint = client.wait_until_ready(iid, timeout_sec=COMFY_READY_TIMEOUT_SEC, contract=contract,
-                    probe_fn=lambda url: ComfyH3Client(url, contract).ready())
+                    probe_fn=lambda url: comfy_factory(url, contract).ready())
             else:
                 endpoint = client.wait_until_ready(iid, contract=contract)
         except Exception as exc:
@@ -331,7 +349,7 @@ class H3Queue:
             return
         if row.get('protocol') == 'comfyui':
             self.update(row, phase='comfy_next', status='running')
-            self.run_comfy(pipeline, row, contract, client, endpoint)
+            self.run_comfy(pipeline, row, contract, client, endpoint, comfy_factory=comfy_factory)
             return
         for n, task in enumerate(row['task_ids'], 1):
             if self.stop.is_set():
@@ -359,14 +377,14 @@ class H3Queue:
             self.update(row, completed_count=n)
         self.finish(row, client, 'completed', None)
 
-    def run_comfy(self, pipeline, row, contract, client, endpoint):
+    def run_comfy(self, pipeline, row, contract, client, endpoint, *, comfy_factory=None):
         pid = row['project_id']
         index = row['completed_count']
         if index == len(row['task_ids']):
             self.finish(row, client, 'completed', None)
             return
         tid = row['task_ids'][index]
-        provider = ComfyH3Client(endpoint, contract)
+        provider = (comfy_factory or ComfyH3Client)(endpoint, contract)
         receipt = row.get('prompt_id')
         if not receipt and self.stop.is_set():
             return
@@ -437,7 +455,11 @@ class H3Queue:
             result = client.release_and_verify(row['instance_id'])
         except Exception:
             result = 'release_unconfirmed'
-        self.update(row, phase='done' if result == 'released' else 'observing_release', release_status=result)
+        if row.get('admission_only') and result == 'released':
+            self.update(row, phase='observing_release', release_status='release_requested')
+            self.observe_release(row, client)
+        else:
+            self.update(row, phase='done' if result == 'released' else 'observing_release', release_status=result)
 
     def observe_release(self, row, client):
         try:
@@ -445,13 +467,15 @@ class H3Queue:
         except Exception:
             instance = {}
         status = str(instance.get('status', '')).lower()
-        if status == 'shutdown':
+        if status == 'shutdown' and (not row.get('admission_only') or instance.get('id') == row['instance_id']):
             self.update(row, phase='done', release_status='released')
         elif row['phase'] == 'releasing':
             self.update(row, phase='observing_release', release_status='release_unconfirmed')
         elif row.get('release_status') == 'release_pending' and status in RELEASEABLE_STATES:
             # The first window expired while the instance was still booting, so no release was
             # ever sent. Send exactly one now; an unknown outcome is never replayed.
+            if row.get('admission_only'):
+                self.update(row, release_status='release_unconfirmed')
             try:
                 response = client.shutdown_release_gpu(row['instance_id'])
             except Exception:
