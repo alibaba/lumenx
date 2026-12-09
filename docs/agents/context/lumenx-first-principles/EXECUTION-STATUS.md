@@ -504,3 +504,5 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 2026-12-09 H3 预发布接纳（`feature/skill-runtime-production` / `09cbd72` 基线）：`api.py`、`xiangongyun_scheduler.py` 和 `test_xiangongyun_staging_admission.py` 新增默认关闭的独立接纳入口和不可派发队列；替身验证同项目在原批确认终结和释放后接受第二批，原有 pilot 仍限一次。隔离 H3、调度、管理端、ComfyUI 及预发布套件共 82 项通过。新增单批/日预算超限拒绝、释放后顺序重复接纳和预算拒绝不写入任务的回归。预发布队列仍停在 `admission_held`，未验证第二次真实生成。未部署、未改生产、未调用真实供应商、未开机。
 
 - H3 预发布顺序执行离线切片（`feature/skill-runtime-production` / `b03cc90` 基线）：`xiangongyun_scheduler.py` 增加显式注入替身的隔离调度入口，`api.py` 在缺少实际金额时保留当日已结束批次的估算占用。`test_xiangongyun_staging_admission.py` 验证双批顺序执行、原回执恢复、停止新接纳后继续追踪、确认释放前拒绝第二批、未知提交不重发及库存变化时不启动。隔离 H3 回归 85 项通过。未接真实预发布算力、未改生产、未启动 GPU。
+
+- H3 Studio 预发布离线接线（`5aa1c83` / `276cb14`）：隔离应用启停预发布 worker，Studio 可接纳单镜、读取原批次并跟踪释放；替身验证同项目两批顺序完成和响应不明时不重发。H3 后端定向离线回归 86 项通过。未部署、未调用真实供应商、未启动 GPU。
