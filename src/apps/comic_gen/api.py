@@ -5092,8 +5092,68 @@ def create_xiangongyun_batch(
                                    env, protocol, contract, pilot)
 
 
+@router.post("/projects/{script_id}/xiangongyun/staging_admission")
+def create_xiangongyun_staging_admission(
+    script_id: str,
+    request: Request,
+    batch_req: XiangongyunBatchGenerateRequest,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...models.xiangongyun_comfyui import PREFIX, batch_contract
+    from ...models.xiangongyun_manager import XiangongyunManagerError
+    from .xiangongyun_scheduler import H3Queue
+    import re
+
+    env = _xiangongyun_env(request)
+    prefix = PREFIX + "STAGING_"
+    state = request.app.state
+    platform = getattr(state, "platform_service", None)
+    queue = getattr(state, "h3_staging_queue", None)
+    readonly = getattr(state, "h3_staging_readonly", None)
+    live_queue = getattr(state, "h3_queue", None)
+    if (env.get(prefix + "ENABLED") != "1" or platform is None or
+            not isinstance(queue, H3Queue) or not queue.admission_only or not callable(readonly) or
+            (live_queue is not None and Path(queue.path).resolve() == Path(live_queue.path).resolve()) or
+            Path(queue.path).resolve() == (Path(active_pipeline.data_dir) / ".h3-scheduler.sqlite3").resolve()):
+        raise HTTPException(status_code=404, detail="H3 预发布接纳未启用")
+    actor = get_request_user(request)
+    if not actor or actor.get("id") != env.get(prefix + "ACTOR") or script_id != env.get(prefix + "PROJECT"):
+        raise HTTPException(status_code=404, detail="H3 预发布接纳未启用")
+    check_project_access(script_id, request, active_pipeline)
+    instance = env.get(prefix + "INSTANCE", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", instance):
+        raise HTTPException(status_code=422, detail="H3 预发布实例未配置")
+    if batch_req.model != "xiangongyun-h3-r2v" or not (batch_req.client_request_id or "").strip():
+        raise HTTPException(status_code=422, detail="H3 预发布仅支持带幂等键的 R2V")
+    token = platform.resolve_xiangongyun_token(actor)
+    if not token:
+        raise HTTPException(status_code=400, detail="未检测到账号绑定的仙宫云凭证")
+    try:
+        protocol, contract = batch_contract(env, selected="comfyui")
+    except XiangongyunManagerError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from decimal import Decimal, InvalidOperation
+    def money(name):
+        try:
+            value = Decimal(str(env[prefix + name]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            raise HTTPException(status_code=503, detail="H3 预发布预算未配置")
+        if not value.is_finite() or value <= 0:
+            raise HTTPException(status_code=503, detail="H3 预发布预算未配置")
+        return value
+    estimate = money("ESTIMATE_CNY")
+    batch_budget = money("BATCH_BUDGET_CNY")
+    daily_budget = money("DAILY_BUDGET_CNY")
+    script = active_pipeline.read_committed_script(script_id)
+    return _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
+                                   env, protocol, contract, instance, staging_queue=queue, readonly=readonly,
+                                   budget_limits=(estimate, batch_budget, daily_budget))
+
+
 def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
-                            env, protocol, contract, pilot):
+                            env, protocol, contract, pilot, *, staging_queue=None, readonly=None,
+                            budget_limits=None):
+    from decimal import Decimal
     from ...models.xiangongyun_manager import XiangongyunClient
     from ...models.xiangongyun_comfyui import reference_bytes, reference_digest
     from .xiangongyun_scheduler import H3QueueConflict, contract_key, digest
@@ -5222,7 +5282,8 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         comfy = protocol == "comfyui"
         if comfy and (expected_mode != "r2v" or not batch_req.auto_shutdown or
                       item.duration not in contract.profile["durations"] or spec not in contract.profile["resolutions"] or
-                      not contract.accepts_reference_count(len(ref_images))):
+                      not contract.accepts_reference_count(len(ref_images)) or
+                      (staging_queue is not None and len(ref_images) != 1)):
             raise HTTPException(status_code=422, detail="ComfyUI 路线需要兼容的参考图数量、规格及自动释放")
         if (item.generation_mode != expected_mode or not 3 <= item.duration <= 15 or
                 (not comfy and spec != "768p") or not prompt.strip() or
@@ -5273,17 +5334,23 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                current_step="等待兼容的 H3 算力", total_count=len(created_tasks), completed_count=0)
     if protocol == "comfyui":
         row.update(protocol=protocol, references=references, fingerprint=digest([fingerprint, native_key]))
-    queue = request.app.state.h3_queue
+    queue = staging_queue if staging_queue is not None else request.app.state.h3_queue
     if getattr(request.app.state, "platform_service", None) is not None:
         row["platform_scoped"] = True
     if pilot:
         row["fingerprint"] = digest([row["fingerprint"], pilot])
-        row["pilot"] = True
+        if staging_queue is None:
+            row["pilot"] = True
+        else:
+            row.update(admission_only=True, status="admission_held", current_step="仅接纳，不会派发")
+            estimate, batch_budget, daily_budget = budget_limits or (None, None, None)
+            row.update(estimated_cost_cny=str(estimate), cost_date=__import__('datetime').date.today().isoformat())
 
     def preflight():
         base = env.get("XIANGONGYUN_OPEN_API_BASE")
         try:
-            client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
+            client = (readonly(token) if staging_queue is not None else
+                      XiangongyunClient(token, **({"open_api_base": base} if base else {})))
             instance = client.get_instance(pilot) or {}
             blocker = queue.pilot_blocker(client, contract, pilot, instance)
             if not blocker and client.get_balance() <= 0:
@@ -5293,9 +5360,23 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         if blocker:
             raise HTTPException(status_code=422, detail=blocker)
 
+    def budget_check(candidate, rows):
+        if staging_queue is None:
+            return
+        estimate, batch_budget, daily_budget = budget_limits
+        reserved = sum((queue._money(item.get("estimated_cost_cny")) or Decimal("0"))
+                       for item in rows if item.get("phase") != "done")
+        spent = sum((queue._money(item.get("actual_cost_cny")) or Decimal("0"))
+                    for item in rows if item.get("cost_date") == candidate.get("cost_date"))
+        if estimate > batch_budget or reserved + estimate > batch_budget:
+            raise HTTPException(status_code=422, detail="H3 预发布单批预算不足")
+        if spent + reserved + estimate > daily_budget:
+            raise HTTPException(status_code=422, detail="H3 预发布日预算不足")
+
     try:
         row = queue.admit(row, lambda: active_pipeline.commit_h3_batch_members(script_id, script.revision, created_tasks),
-                          preflight=preflight if pilot else None)
+                          preflight=preflight if pilot else None,
+                          budget_check=budget_check if staging_queue is not None else None)
     except H3QueueConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     committed = active_pipeline.read_committed_script(script_id)

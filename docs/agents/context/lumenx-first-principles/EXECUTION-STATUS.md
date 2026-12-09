@@ -500,3 +500,5 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 2026-12-04 部署至影伴生产。静态产物由上述源码构建，三个后端文件合入生产现有版本并保留热修复。重启 `lumenx.service`，本次发布无需数据库迁移。
 - 发布验证通过前端定向回归 17 项、生产 Python 文件语法编译、HTTPS `/health` 和 `/runtime/environment`（200）、匿名访问 `/config/env` 和 `/api/platform/admin/compute-center`（401）。线上首页及其引用的 14 个 JS 文件与构建产物一致。Orca 浏览器核验访客打开钱包深链仅见登录表单，打开工作区设置深链显示登录提示。管理员线上登录与保存、真实算力中心对接未验收。
 - 回滚副本保存在生产服务器 `/www/server/lumenx-portal-release-20261203T235636Z-X6QORZ` 的 `backend-before/` 和 `static-before/`。
+
+- 2026-12-09 H3 预发布接纳（`feature/skill-runtime-production` / `09cbd72` 基线）：`api.py`、`xiangongyun_scheduler.py` 和 `test_xiangongyun_staging_admission.py` 新增默认关闭的独立接纳入口和不可派发队列；替身验证同项目在原批确认终结和释放后接受第二批，原有 pilot 仍限一次。隔离 H3、调度、管理端、ComfyUI 及预发布套件共 82 项通过。新增单批/日预算超限拒绝、释放后顺序重复接纳和预算拒绝不写入任务的回归。预发布队列仍停在 `admission_held`，未验证第二次真实生成。未部署、未改生产、未调用真实供应商、未开机。

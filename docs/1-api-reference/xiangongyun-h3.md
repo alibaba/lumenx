@@ -39,3 +39,11 @@ MiniMax H3 自部署量化版（`minimax_h3_selfhost`）部署于仙宫云 GPU �
 | 收尾 | 限定灰度已关闭，服务重启后健康检查通过，无遗留定时巡检。 |
 
 这次验收只覆盖既有实例上的单镜 5 秒 ComfyUI R2V，不代表其他时长、分辨率、多参考图、并发或原生 Ref2VA 已通过生产验收。完整取证见[执行台账](../agents/context/lumenx-first-principles/EXECUTION-STATUS.md)。
+
+## 预发布重复接纳与预算门禁（已实现，离线验证；未接生产）
+
+预发布接纳现在支持同一项目的顺序重复接纳。第一批必须处于 `done` 且 `release_status=released`，第二批才会接受；释放未确认、批次仍在途或接纳记录不完整时拒绝新批次。相同幂等键和指纹继续返回原回执，同键异参继续冲突。预发布队列仍停在 `admission_held`，禁止启动 worker，因此这里验证的是可重复接纳状态和门禁，不是第二次真实生成。
+
+接纳前要求显式配置单批预算、日预算和本批估算费用。预算按未完成批次的预留额及当天已记录的实际扣款累计，超出任一门槛即拒绝，且在项目任务提交前返回。离线替身覆盖单批超限、日预算超限和预算拒绝时不写入任务。预算字段只存在预发布配置，生产灰度和旧入口不读取。
+
+离线回归共 **82 项通过**，覆盖重复接纳、释放前拒绝、预算门禁、幂等、并发、恢复、正式 pilot 一次性约束，以及现有 H3、调度、管理端和 ComfyUI 回归。验证命令：`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_xiangongyun_staging_admission.py tests/test_xiangongyun_h3.py tests/test_xiangongyun_scheduler.py tests/test_xiangongyun_manager.py tests/test_xiangongyun_comfyui.py -q`。本切片未改生产、未启用预发布配置、未调用真实供应商、未开机、未提交生成请求。

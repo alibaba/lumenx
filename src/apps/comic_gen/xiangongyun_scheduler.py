@@ -7,6 +7,8 @@ import logging
 import sqlite3
 import threading
 import time
+from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from ...models.xiangongyun_manager import STOPPED_STATES, XiangongyunClient
 from ...models.xiangongyun import H3GenerationUncertain
@@ -34,8 +36,9 @@ class H3QueueConflict(ValueError):
 
 
 class H3Queue:
-    def __init__(self, path):
+    def __init__(self, path, *, admission_only=False):
         self.path = path
+        self.admission_only = admission_only
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.thread = None
@@ -76,12 +79,37 @@ class H3Queue:
             self.put(db, {**row, **fields})
         row.update(fields)
 
-    def admit(self, row, commit, preflight=None):
+    @staticmethod
+    def _money(value):
+        try:
+            amount = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        return amount if amount.is_finite() and amount >= 0 else None
+
+    def budget_snapshot(self, *, today=None):
+        today = today or date.today().isoformat()
+        with self.db() as db:
+            rows = self.rows(db)
+        reserved = sum((self._money(row.get('estimated_cost_cny')) or Decimal('0'))
+                       for row in rows if row.get('phase') != 'done')
+        spent = sum((self._money(row.get('actual_cost_cny')) or Decimal('0'))
+                    for row in rows if row.get('cost_date', today) == today)
+        return reserved, spent
+
+    def admit(self, row, commit, preflight=None, budget_check=None):
+        staging = bool(row.get('admission_only'))
+        if staging != self.admission_only:
+            raise H3QueueConflict('批次与队列的执行模式不匹配')
         # The Studio directory writer lock excludes other app processes. This
         # lock serializes app requests with admission repair in the worker.
         with self.lock:
             with self.db() as db:
+                occupied = False
                 for old in self.rows(db):
+                    if staging and (old.get('phase'), old.get('release_status')) != ('done', 'released'):
+                        # Check this after replay so polling or duplicate submission can recover the original receipt.
+                        occupied = True
                     if old['project_id'] != row['project_id']:
                         continue
                     if old['actor'] == row['actor'] and old['key'] == row['key']:
@@ -90,13 +118,17 @@ class H3Queue:
                         return old
                     if row.get('pilot') and old.get('pilot'):
                         raise H3QueueConflict('该灰度项目已接纳一次测试')
-                    if old['phase'] != 'done':
+                    if not staging and old['phase'] != 'done':
                         raise H3QueueConflict('当前项目已有待处理或待核验的仙宫云批次')
+                if occupied:
+                    raise H3QueueConflict('预发布原批次尚未终结并确认释放')
                 if preflight is not None:
                     preflight()
+                if budget_check is not None:
+                    budget_check(row, self.rows(db))
                 self.put(db, row)
             commit()
-            self.update(row, phase='queued')
+            self.update(row, phase='admission_held' if staging else 'queued')
             return row
 
     def manual_release(self, instance, action):
@@ -111,6 +143,8 @@ class H3Queue:
             return {task for r in self.rows(db) if r['phase'] != 'done' for task in r['task_ids']}
 
     def start(self, pipeline, resolve):
+        if self.admission_only:
+            raise RuntimeError("Admission-only H3 queues cannot start a worker")
         def loop():
             while not self.stop.is_set():
                 try:
@@ -141,14 +175,14 @@ class H3Queue:
                         project = None
                     ids = {t.id for t in project.video_tasks} if project else set()
                     if all(t in ids for t in row['task_ids']):
-                        self.update(row, phase='queued')
+                        self.update(row, phase='admission_held' if row.get('admission_only') else 'queued')
                     elif not ids.intersection(row['task_ids']):
                         with self.db() as db:
                             db.execute('DELETE FROM batches WHERE id=?', (row['batch_id'],))
                     else:
                         self.update(row, phase='uncertain', status='failed', error='批次接纳记录不完整，需核验')
                 continue
-            if phase == 'uncertain':
+            if self.admission_only or row.get('admission_only') or phase in {'admission_held', 'uncertain'}:
                 continue
             if phase in {'generating', 'comfy_submitting'}:
                 pipeline.mark_h3_task_uncertain(row['project_id'], row.get('current_task'))
