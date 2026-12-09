@@ -24,3 +24,18 @@ MiniMax H3 自部署量化版（`minimax_h3_selfhost`）部署于仙宫云 GPU �
   - `GET /open/whoami`: 查询账户昵称、手机号及 UUID
   - `GET /open/balance`: 查询账户余额
   - `GET /open/instances`: 查询 GPU 实例池状态（`name`, `gpu_model`, `status: running/stopped`, `price_per_hour`）
+
+## 2026-12-09 生产限定灰度验收通过
+
+仅通过生产影伴 Studio 提交一次 `POST /projects/{id}/xiangongyun/batch_generate`，返回 HTTP 200。逐镜分辨率修复上线后，单镜请求使用 `xiangongyun-h3-r2v`、5 秒、`768p`、已保存分镜参考图、自动释放和客户端幂等键。未使用 Pinngoo 网站提交，也未重发生成或关机请求。
+
+| 核对项 | 生产实测结果 |
+| --- | --- |
+| 接纳与完成 | 批次 `0d602ef2-66cf-4539-bbea-5d371a54f450` 完成 1/1，无错误；影伴任务 `8dd9408f-3c52-406b-97b0-c007c1663558`，ComfyUI 原任务 `d506b14a-a1ef-49fe-900a-36e925eae6da`。 |
+| 原始 MP4 | 保留 `video_h3_8dd9408f-3c52-406b-97b0-c007c1663558.mp4`。`ffprobe` 实测 H.264、1344×768、5.166667 秒、124 帧，含 AAC 音轨。 |
+| 分镜写回 | 持久化项目修订 22 中，镜头 `frame_aa10ccd0` 的视频路径和 `selected_video_id` 均指向本次结果。 |
+| GPU 释放 | 影伴原批次为 `done` / `released`；仙宫云独立读回既有单卡 RTX 4090 D 24 GB 实例 `wtk4sbzl1iq2apfk` 为 `shutdown`。 |
+| 费用 | 验收前余额 ¥12.93417784；确认释放并关闭灰度后余额 ¥12.78166696，净扣款 ¥0.15251088。此数值为账户余额差额，不是供应商逐项账单或未来报价。 |
+| 收尾 | 限定灰度已关闭，服务重启后健康检查通过，无遗留定时巡检。 |
+
+这次验收只覆盖既有实例上的单镜 5 秒 ComfyUI R2V，不代表其他时长、分辨率、多参考图、并发或原生 Ref2VA 已通过生产验收。完整取证见[执行台账](../agents/context/lumenx-first-principles/EXECUTION-STATUS.md)。
