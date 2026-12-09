@@ -7,8 +7,10 @@ from dotenv import load_dotenv
 
 from .utils import get_logger
 
-# Load environment variables from .env file
-load_dotenv()
+# Isolated regression processes must never read the repository's real .env.
+# Their runner supplies a sanitized environment explicitly.
+if os.environ.get("LUMENX_TEST_ISOLATED") != "1":
+    load_dotenv()
 
 logger = get_logger(__name__)
 

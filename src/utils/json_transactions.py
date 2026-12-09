@@ -25,6 +25,29 @@ from .json_storage import (
 logger = logging.getLogger(__name__)
 
 
+def _validate_json_depth(contents: str, maximum: int = 512) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in contents:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > maximum:
+                raise ValueError("JSON nesting is too deep")
+        elif char in "]}":
+            depth -= 1
+
+
 class JsonFileTransaction:
     def __init__(self, root: str | Path, filenames: Iterable[str]):
         self.root = Path(root).resolve()
@@ -70,6 +93,7 @@ class JsonFileTransaction:
                 if not isinstance(contents, str):
                     raise CorruptStorageError(f'Invalid transaction before image: {name}')
                 try:
+                    _validate_json_depth(contents)
                     # Serialization rejects non-finite values. Reject duplicate
                     # keys as well; recovery must never silently lose a field.
                     def unique(pairs):

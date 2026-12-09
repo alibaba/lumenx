@@ -16,6 +16,31 @@ if TYPE_CHECKING:
 
 ImageReceiptWriter = Callable[["ProviderHandle"], object]
 _MAX_JSON_BYTES = 256 * 1024
+_MAX_JSON_DEPTH = 512
+
+
+def _validate_json_depth(data: bytes) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in data:
+        char = chr(byte)
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting is too deep")
+        elif char in "]}":
+            depth -= 1
 
 
 def _read_json_object(
@@ -57,6 +82,7 @@ def _read_json_object(
         return result
 
     try:
+        _validate_json_depth(data)
         result = json.loads(
             data.decode("utf-8"), parse_constant=reject_non_json_constant,
             object_pairs_hook=unique_object if reject_duplicate_keys else None,

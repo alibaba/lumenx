@@ -754,6 +754,8 @@ class AtelierGenerationAttempt(BaseModel):
             data.pop("input_media", None)
         if data.get("first_frame_source") is None:
             data.pop("first_frame_source", None)
+        if data.get("skill_binding") is None:
+            data.pop("skill_binding", None)
         return data
 
 
@@ -1274,4 +1276,6 @@ class AtelierProject(BaseModel):
             data.pop("paid_admission_intents", None)
         if data.get("import_provenance") is None:
             data.pop("import_provenance", None)
+        if data.get("owner_user_id") is None:
+            data.pop("owner_user_id", None)
         return data
