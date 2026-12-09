@@ -146,7 +146,7 @@ def test_failed_startup_releases_owned_logging(api, monkeypatch, tmp_path):
 def test_background_video_helper_keeps_explicit_owner_on_failure(api):
     calls = []
     class Pipeline:
-        def process_video_task(self, script_id, task_id):
+        def process_video_task(self, script_id, task_id, **kwargs):
             calls.append(('process', script_id, task_id))
             raise RuntimeError('provider failed')
         def mark_video_task_failed(self, script_id, task_id, reason):

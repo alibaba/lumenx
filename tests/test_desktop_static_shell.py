@@ -17,9 +17,11 @@ def write_static_shell(root: Path) -> Path:
 
 def test_local_server_serves_configured_static_shell(monkeypatch, tmp_path):
     main = importlib.import_module("main")
+    api = importlib.import_module("src.apps.comic_gen.api")
     app_root = tmp_path / "bundle"
     write_static_shell(app_root)
     monkeypatch.setattr(main, "get_application_path", lambda: app_root)
+    monkeypatch.setattr(api, "_project_root", lambda: app_root)
 
     server = main.create_local_server(data_dir=tmp_path / "user-data", use_user_config=False)
 

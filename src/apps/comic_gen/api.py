@@ -323,16 +323,6 @@ def _ensure_output_dirs(data_dir: Path) -> None:
 
 
 def _mount_output_routes(target_app: FastAPI, data_dir: Path) -> None:
-    import mimetypes
-    from starlette.staticfiles import StaticFiles
-    static_shell_dir = Path(__file__).resolve().parent.parent.parent.parent / "static"
-    if static_shell_dir.is_dir() and (static_shell_dir / "index.html").is_file():
-        existing_static = {getattr(route, "path", None) for route in target_app.router.routes}
-        if "/static" not in existing_static:
-            mimetypes.add_type("text/css", ".css")
-            mimetypes.add_type("application/javascript", ".js")
-            target_app.mount("/static", StaticFiles(directory=str(static_shell_dir), html=True), name="static")
-
     output_prefixes = (
         "uploads",
         "assets",
@@ -4411,8 +4401,14 @@ def process_video_task(active_pipeline: Any, script_id: str, task_id: str, endpo
     and the UI would show an eternal spinner.
     """
     try:
-        active_pipeline.process_video_task(script_id, task_id, endpoint=endpoint, access_token=access_token,
-                                           **({"require_managed_endpoint": True} if require_managed_endpoint else {}))
+        kwargs = {}
+        if endpoint is not None:
+            kwargs["endpoint"] = endpoint
+        if access_token is not None:
+            kwargs["access_token"] = access_token
+        if require_managed_endpoint:
+            kwargs["require_managed_endpoint"] = True
+        active_pipeline.process_video_task(script_id, task_id, **kwargs)
     except StorageError:
         raise
     except Exception as e:
@@ -4845,7 +4841,8 @@ def create_video_task(
     active_pipeline: Any = Depends(get_pipeline),
 ):
     """Creates new video generation tasks."""
-    check_project_access(script_id, http_request, active_pipeline)
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_project_access(script_id, http_request, active_pipeline)
     try:
         from ...models.xiangongyun import is_xiangongyun_model
         is_xiangongyun = is_xiangongyun_model(request.model)
@@ -4912,13 +4909,17 @@ def create_video_task(
                 tasks.append(created_task)
 
             # Add background processing
+            process_kwargs = {}
+            if xiangongyun_token is not None:
+                process_kwargs["access_token"] = xiangongyun_token
+            if managed:
+                process_kwargs["require_managed_endpoint"] = True
             background_tasks.add_task(
                 process_video_task,
                 active_pipeline,
                 script_id,
                 task_id,
-                access_token=xiangongyun_token,
-                **({"require_managed_endpoint": True} if managed else {}),
+                **process_kwargs,
             )
 
         return signed_response(tasks, runtime=active_pipeline)

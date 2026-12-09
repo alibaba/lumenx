@@ -6707,6 +6707,8 @@ class ComicGenPipeline:
         try:
             options = DialogueAudioOptions.model_validate({**context[1].dialogue_audio_options.model_dump(), **patch})
             serialize_json(options.model_dump())
+        except UnsupportedAudioParameters:
+            raise
         except (ValueError, TypeError, StorageError) as exc:
             raise ProjectContextError("Audio overrides must have valid types, finite values and UTF-8 text") from exc
         if not _effective_dialogue_text(context[1]):

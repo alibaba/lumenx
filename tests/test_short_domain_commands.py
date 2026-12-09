@@ -39,7 +39,7 @@ def pipeline(tmp_path, monkeypatch):
         props=[Prop(id="prop1", name="prop", description="old")],
         frames=[
             StoryboardFrame(
-                id="f1", scene_id="s1", character_ids=["c1"], prop_ids=["prop1"],
+                id="f1", scene_id="s1", character_ids=[], prop_ids=["prop1"],
                 camera_movement_structured=CameraMovementData(primary="pan", description="old move"),
                 composition_data={"layers": [{"name": "original"}]},
                 image_asset=ImageAsset(selected_id="image1", variants=[ImageVariant(id="image1", url="image.png")]),

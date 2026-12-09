@@ -1598,7 +1598,14 @@ class StudioAssetImageService:
             raise ValueError(f'studio_{channel}_parameter_not_supported')
         if full_body and command.aspect_ratio is not None and command.aspect_ratio not in ASPECT_RATIO_TO_SIZE:
             raise ValueError('studio_image_aspect_ratio_invalid')
-        if command.negative_prompt and not qwen_edit:
+        art_direction = root.art_direction or {}
+        style_config = (getattr(art_direction, "style_config", None)
+                        if not isinstance(art_direction, dict)
+                        else art_direction.get("style_config"))
+        style_negative = (getattr(style_config, "negative_prompt", None)
+                          if not isinstance(style_config, dict)
+                          else style_config.get("negative_prompt"))
+        if not qwen_edit and (command.negative_prompt or (command.apply_style and style_negative)):
             raise ValueError('studio_image_negative_prompt_not_supported' if wan_edit else 'studio_gpt_image_negative_prompt_not_supported')
         params = command.model_dump(exclude={
             'client_request_id', 'asset_id', 'asset_type', 'seed', 'watermark',
