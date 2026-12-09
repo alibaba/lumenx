@@ -8,6 +8,7 @@ vi.mock('@/lib/platformApi', () => ({
   platformApi: {
     wallet: vi.fn(),
     transactions: vi.fn(),
+    creditExchangeRate: vi.fn(),
     convertCredits: vi.fn(),
     withdraw: vi.fn(),
   },
@@ -38,6 +39,7 @@ describe('WalletSettings Component', () => {
       user_id: 'user-1',
       simulated_balance_cents: 350000,
     });
+    vi.mocked(platformApi.creditExchangeRate).mockResolvedValue({ credits_per_yuan: 120 });
     vi.mocked(platformApi.transactions).mockResolvedValue(mockTransactions);
     vi.mocked(platformApi.convertCredits).mockResolvedValue({
       converted_cents: 10000,
@@ -78,14 +80,14 @@ describe('WalletSettings Component', () => {
     expect(screen.getByText('收益兑换平台算力')).toBeDefined();
 
     // 提交兑换
-    const submitBtn = screen.getByRole('button', { name: /确认兑换到账/ });
-    fireEvent.click(submitBtn);
+    await screen.findByText(/每 1 元商单收益可兑换 120/);
+    fireEvent.click(screen.getByRole('button', { name: /确认兑换到账/ }));
 
     await waitFor(() => {
-      expect(platformApi.convertCredits).toHaveBeenCalledWith(10000); // 默认 100 元 = 10000 cents
+      expect(platformApi.convertCredits).toHaveBeenCalledWith(10000, 120);
     });
 
-    expect(await screen.findByText(/兑换成功！已将 ¥100 商单收益兑换为 12,000 点平台算力/)).toBeDefined();
+    expect(await screen.findByText(/兑换成功！¥100\.00 商单收益已兑换为 12,000 算力积分/)).toBeDefined();
   });
 
   it('handles withdrawal application successfully', async () => {

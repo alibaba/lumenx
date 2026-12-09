@@ -59,7 +59,7 @@ function createButton() {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    window.location.hash = '';
+    window.location.hash = '#/workspace';
     localStorage.clear();
 });
 
@@ -87,7 +87,7 @@ describe('workspace create series readback', () => {
 
         await act(async () => fireEvent.click(createButton()));
 
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
         expect(screen.getByRole('dialog')).toBeInTheDocument();
         expect(toast.error).toHaveBeenCalled();
         expect(api.listSeries).toHaveBeenCalledTimes(1);
@@ -107,7 +107,7 @@ describe('workspace create series readback', () => {
 
         await waitFor(() => expect(api.createSeriesV2).toHaveBeenCalledTimes(1));
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
 
         await act(async () => readback.resolve([created]));
         await waitFor(() => expect(window.location.hash).toBe('#/series/created'));
@@ -124,7 +124,7 @@ describe('workspace create series readback', () => {
         await act(async () => fireEvent.click(createButton()));
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent(/同步|sync|读取|read/i);
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
         vi.mocked(api.listSeries).mockResolvedValue([created]);
 
         await act(async () => fireEvent.click(within(alert).getByRole('button', { name: /同步|Sync|重试|Retry/ })));
@@ -147,7 +147,7 @@ describe('workspace create series readback', () => {
 
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent(/同步|sync|读取|read/i);
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
         expect(useProjectStore.getState().readWatermarks[currentReadEnvironment()]?.series.created).toBe(7);
         expect(useProjectStore.getState().seriesList).toEqual([]);
 
@@ -172,7 +172,7 @@ describe('workspace create series readback', () => {
 
         await waitFor(() => expect(api.createSeriesV2).toHaveBeenCalledTimes(1));
         await act(async () => pending.resolve(created));
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
     });
 
     it('keeps an acknowledged receipt across close and reopen and retries only the list read', async () => {
@@ -210,7 +210,7 @@ describe('workspace create series readback', () => {
 
         await act(async () => pending.resolve(created));
 
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
         expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
 
@@ -227,7 +227,7 @@ describe('workspace create series readback', () => {
 
         await act(async () => pending.resolve(created));
 
-        expect(window.location.hash).toBe('');
+        expect(window.location.hash).toBe('#/workspace');
     });
 
     it('blocks duplicate create submissions while the first create is in flight', async () => {

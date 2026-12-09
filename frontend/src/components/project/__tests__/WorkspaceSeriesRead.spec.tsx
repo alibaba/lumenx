@@ -18,7 +18,7 @@ vi.mock('@/lib/api', async importOriginal => { const actual = await importOrigin
 const series = (revision: number): Series => ({ id: 's', revision, title: 'Series', description: '', characters: [], scenes: [], props: [], episode_ids: ['episode'], created_at: 1, updated_at: revision });
 
 beforeEach(() => {
-    vi.clearAllMocks(); window.location.hash = ''; localStorage.clear();
+    vi.clearAllMocks(); window.location.hash = '#/workspace'; localStorage.clear();
     useProjectStore.setState({ projects: [], seriesList: [], currentProject: null, readWatermarks: {}, runningOps: {} });
     vi.mocked(api.getProjects).mockResolvedValue([]);
     vi.mocked(api.listSeries).mockResolvedValue([series(1)]);

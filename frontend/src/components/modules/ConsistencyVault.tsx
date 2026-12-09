@@ -24,6 +24,7 @@ import { VideoVariantSelector } from "../common/VideoVariantSelector";
 import UploadAssetModal from "../modals/UploadAssetModal";
 import StepHeader from "@/components/shared/StepHeader";
 import WorkflowActionButton from "@/components/shared/WorkflowActionButton";
+import { DEFAULT_VAULT_NEGATIVE } from "@/lib/negativePromptDefaults";
 
 export default function ConsistencyVault() {
     const tv = useTranslations("vault");
@@ -494,8 +495,6 @@ export default function ConsistencyVault() {
         </div >
     );
 }
-
-const DEFAULT_VAULT_NEGATIVE = "low quality, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry";
 
 type ImageControls = {
     applyStyle: boolean; setApplyStyle: (value: boolean) => void;

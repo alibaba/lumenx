@@ -8,6 +8,10 @@ import { renderWithIntl } from '../series/__tests__/test-utils';
 import { NextIntlClientProvider } from 'next-intl';
 import zhMessages from '../../../messages/zh.json';
 
+vi.mock('@/lib/transport', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/transport')>();
+  return { ...actual, isLocalDeployment: () => true };
+});
 vi.mock('@/components/common/GroupedModelGrid', () => ({ default: () => null }));
 vi.mock('./UpdateChecker', () => ({ default: () => null }));
 vi.mock('@/store/toastStore', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
@@ -19,6 +23,7 @@ vi.mock('@/lib/api', async importOriginal => {
       ...actual.api,
       getEnvConfig: vi.fn(),
       triggerMulerunLogin: vi.fn(),
+      cancelMulerunLogin: vi.fn().mockResolvedValue(undefined),
       fetchPromptDefaults: vi.fn(),
       healthCheck: vi.fn(),
       checkSystem: vi.fn(),
@@ -239,7 +244,7 @@ describe('SettingsPage MuleRun login polling', () => {
 
     await act(async () => { clickLoginButton(); });
     const callsAfterInitialLoad = vi.mocked(api.getEnvConfig).mock.calls.length;
-    screen.getByRole('button', { name: '一键登录 MuleRun' });
+    screen.getByRole('button', { name: /一键登录 MuleRun|取消等待/ });
 
     await advance(3000);
     const callsBeforeUnmount = vi.mocked(api.getEnvConfig).mock.calls.length;
@@ -274,7 +279,7 @@ describe('SettingsPage MuleRun login polling', () => {
     await advance(3000);
     await advance(117000);
 
-    expect(toast.error).toHaveBeenCalledWith('登录失败');
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('MuleRun 登录等待超时'));
     await act(async () => { latePoll.resolve(envConfig({ MULERUN_CLI_LOGGED_IN: true })); });
 
     expect(screen.queryByText('MuleRun 已登录')).not.toBeInTheDocument();
@@ -334,7 +339,7 @@ describe('SettingsPage MuleRun login polling', () => {
     await act(async () => { clickLoginButton(); });
     await advance(120000);
 
-    expect(toast.error).toHaveBeenCalledWith('登录失败');
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('MuleRun 登录等待超时'));
   });
 });
 

@@ -23,6 +23,7 @@ import { useProjectStore, type Character, type Project } from "@/store/projectSt
 import { Image as PhotoIcon } from "lucide-react";
 import { getAssetUrl } from "@/lib/utils";
 import { confirmProjectAck, ProjectReadbackError, readProjectOnce } from "@/lib/projectReadback";
+import { DEFAULT_VAULT_NEGATIVE } from "@/lib/negativePromptDefaults";
 
 
 /** Use the saved choice and raw reference; the backend validates managed-root ownership. */
@@ -433,8 +434,7 @@ export default function CharacterWorkbench({ asset, onClose, onUpdateDescription
 
     // New State for Style Control
     const [applyStyle, setApplyStyle] = useState(true);
-    // User's own negative prompt (initially empty)
-    const [negativePrompt, setNegativePrompt] = useState("");
+    const [negativePrompt, setNegativePrompt] = useState(DEFAULT_VAULT_NEGATIVE);
     // Art Direction Style expanded state (collapsed by default to save space)
     const [showStyleExpanded, setShowStyleExpanded] = useState(false);
     const inheritedStyleCurrent = currentSeries?.id === currentProject?.series_id && (!freshFullBody

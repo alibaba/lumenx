@@ -205,11 +205,28 @@ export default function AppAccessGate({ children }: AppAccessGateProps) {
         return <>{children}</>;
     }
 
-    // Always render children directly so that visitors can freely browse without being blocked
-    const childContent = <div key={childrenKey} className="contents">{children}</div>;
+    const childContent = hasMountedChildren ? (
+        <div key={childrenKey} hidden={state !== "ready"} className="contents">{children}</div>
+    ) : null;
 
-    if (state !== "login") {
+    if (state === "ready") {
         return <>{childContent}</>;
+    }
+
+    if (state === "error") {
+        return (
+            <>
+                {childContent}
+                <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
+                    <section className="w-full max-w-md rounded-3xl border border-white/10 bg-white/[0.06] p-6 shadow-2xl">
+                        <div role="alert" className="text-sm text-amber-100">{t("sessionError")}</div>
+                        <button type="button" onClick={() => void checkSession()} className="mt-5 w-full rounded-2xl bg-primary px-4 py-3 text-sm font-semibold text-white">
+                            {t("retry")}
+                        </button>
+                    </section>
+                </div>
+            </>
+        );
     }
 
     return (
