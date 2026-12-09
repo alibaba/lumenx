@@ -437,24 +437,28 @@ export interface XiangongyunInstance {
     status: string;
     price_per_hour?: number;
     ip?: string;
-    port?: number;
+    port?: number | null;
 }
 
 export interface XiangongyunBatchStatus {
     batch_id: string;
     project_id: string;
-    instance_id: string;
+    instance_id: string | null;
     frame_ids: string[];
     task_ids: string[];
     auto_shutdown: boolean;
-    status: "queued" | "booting" | "running" | "completed" | "failed" | "cancelled";
+    client_request_id?: string;
+    status: "admission_held" | "queued" | "booting" | "running" | "completed" | "failed" | "cancelled";
     current_step: string;
+    release_status?: "pending" | "release_pending" | "releasing" | "release_requested" | "not_started" | "released" | "release_failed" | "release_unconfirmed" | "not_owned";
     completed_count: number;
     total_count: number;
     error?: string | null;
 }
 
 export interface XiangongyunServerStatusResponse {
+    capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
+        staging?: boolean; admission_open?: boolean; reservation_blocked?: boolean };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];
@@ -474,6 +478,7 @@ export interface XiangongyunBatchGenerateItem {
 
 export interface XiangongyunBatchGenerateRequest {
     items: XiangongyunBatchGenerateItem[];
+    client_request_id?: string;
     instance_id?: string;
     auto_shutdown?: boolean;
     model?: string;
@@ -481,7 +486,7 @@ export interface XiangongyunBatchGenerateRequest {
 
 export interface XiangongyunBatchGenerateResponse {
     batch_id: string;
-    instance_id: string;
+    instance_id: string | null;
     total_count: number;
     task_ids: string[];
     tasks: VideoTask[];
@@ -731,9 +736,11 @@ export const api = {
 
     batchGenerateXiangongyun: async (
         projectId: string,
-        data: XiangongyunBatchGenerateRequest
+        data: XiangongyunBatchGenerateRequest,
+        staging = false,
     ): Promise<XiangongyunBatchGenerateResponse> => {
-        const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/batch_generate`, data);
+        const route = staging ? "staging_admission" : "batch_generate";
+        const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/${route}`, data);
         return res.data;
     },
 

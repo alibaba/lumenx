@@ -1753,6 +1753,7 @@
     "computeRoutePreviewReadOnly": "只读预览 · 不扣费",
     "computeRoutePreviewFailed": "路由预估暂时不可用",
     "savingGenerationSettings": "正在保存生成设置…",
+    "h3AutomaticUnavailable": "没有已验证的 H3 自动生成路径。请使用 WebUI 或检查算力状态。",
     "generationSettingsBlocked": "请先处理未保存的分镜编辑，再生成。",
     "t2iUploadErrNotFound": "镜头还未保存到服务器，先添加描述再上传首帧。",
     "t2iUploadErrServer": "服务端处理失败。",

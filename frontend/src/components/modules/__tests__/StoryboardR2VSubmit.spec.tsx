@@ -404,11 +404,102 @@ const videoSubmitKey = (projectId = 'a', frameId = 'f1') =>
 beforeEach(() => {
     vi.resetAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
 });
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('StoryboardR2V video submit readback', () => {
+    it('builds a 768p H3 batch from a saved shot despite the shared 720p default', async () => {
+        localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
+        const initial = projectWithVideoTasks();
+        const savedFrame = {
+            ...initial.frames[0], visual_description: 'Toy train', duration: 5,
+            workbench_tab_mode: 'direct_r2v' as const, rendered_image_url: 'uploads/storyboard.png',
+        };
+        vi.mocked(axios.get).mockImplementation(async (url) => ({ data: url.endsWith('/xiangongyun/status') ? {
+            verified: true, balance: 10, instances: [], active_batch: null,
+            capability: { contract_configured: true },
+        } : enriched(ack([savedFrame], initial.id, initial.revision)) }));
+        vi.mocked(axios.post).mockResolvedValue({ data: { batch_id: 'mock-batch', task_ids: [], total_count: 1 } });
+        renderPage({ ...initial, workflow_mode: 'r2v', frames: [savedFrame] });
+        fireEvent.click(screen.getByRole('button', { name: /选择待生成/ }));
+        const button = screen.getByRole('button', { name: /启动服务器并批量生成/ });
+        await waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        expect(axios.post).toHaveBeenCalledExactlyOnceWith(
+            `${API_URL}/projects/${initial.id}/xiangongyun/batch_generate`,
+            expect.objectContaining({ model: 'xiangongyun-h3-r2v', auto_shutdown: true, items: [
+                expect.objectContaining({ duration: 5, resolution: '768p', generation_mode: 'r2v', reference_image_urls: ['uploads/storyboard.png'] }),
+            ] }),
+        );
+    });
+    it.each([false, true])('follows the original staging receipt through release (ambiguous POST: %s)', async (ambiguous) => {
+        localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
+        const initial = projectWithVideoTasks();
+        const savedFrame = {
+            ...initial.frames[0], visual_description: 'Toy train', duration: 5,
+            workbench_tab_mode: 'direct_r2v' as const, rendered_image_url: 'uploads/storyboard.png',
+        };
+        const base = `${API_URL}/projects/${initial.id}/xiangongyun`;
+        let clientKey: string | undefined;
+        let released = false;
+        let statusCanFindReceipt = !ambiguous;
+        const receipt = () => ({
+            batch_id: 'staging-batch', project_id: initial.id, task_ids: [], total_count: 1,
+            completed_count: 1, status: 'completed', current_step: '批次结束',
+            release_status: released ? 'released' : 'release_requested', client_request_id: clientKey,
+        });
+        vi.mocked(axios.get).mockImplementation(async (url) => ({ data:
+            url === `${base}/status` ? {
+                verified: true, balance: null, instances: [],
+                active_batch: clientKey && statusCanFindReceipt ? receipt() : null,
+                capability: { staging: true, contract_configured: true, admission_open: true,
+                    reservation_blocked: !!clientKey && !released },
+            } : url === `${base}/batch/staging-batch` ? receipt()
+                : enriched(ack([savedFrame], initial.id, initial.revision)),
+        }));
+        vi.mocked(axios.post).mockImplementation(async (_, body: any) => {
+            clientKey = body.client_request_id;
+            if (ambiguous) throw new Error('Response interrupted');
+            return { data: { ...receipt(), status: 'admission_held' } };
+        });
+        renderPage({ ...initial, workflow_mode: 'r2v', frames: [savedFrame] });
+        const button = await screen.findByRole('button', { name: /提交 H3 预发布批次/ });
+        expect(screen.queryByRole('button', { name: '关机释放GPU' })).toBeNull();
+        expect(screen.getByRole('checkbox', { name: /生成后自动关机/ })).toBeDisabled();
+        const select = () => fireEvent.click(screen.getByRole('button', { name: /选择待生成/ }));
+        select();
+        expect(button).toBeEnabled();
+        fireEvent.click(button);
+        expect(axios.post).toHaveBeenCalledExactlyOnceWith(`${base}/staging_admission`, {
+            model: 'xiangongyun-h3-r2v', auto_shutdown: true, client_request_id: expect.any(String), items: [
+                expect.objectContaining({ duration: 5, resolution: '768p', generation_mode: 'r2v' }),
+            ],
+        });
+        expect((vi.mocked(axios.post).mock.calls[0][1] as any).items[0]).not.toHaveProperty('reference_image_urls');
+        if (ambiguous) {
+            await screen.findByText(/正在核对原批次接纳结果/);
+            expect(button).toBeDisabled();
+            fireEvent.click(button);
+            expect(axios.post).toHaveBeenCalledTimes(1);
+            statusCanFindReceipt = true;
+            fireEvent.click(screen.getByTitle('刷新服务器状态'));
+        } else {
+            await screen.findByText(/等待预发布调度/);
+            select();
+        }
+        await screen.findByText(/正在核实仙宫云 GPU 释放状态/, undefined, { timeout: 2500 });
+        expect(button).toBeDisabled();
+        fireEvent.click(button);
+        expect(axios.post).toHaveBeenCalledTimes(1);
+        released = true;
+        await screen.findByText(/已确认仙宫云 GPU 释放/, undefined, { timeout: 2500 });
+        await waitFor(() => expect(button).toBeEnabled());
+        expect(axios.get).toHaveBeenCalledWith(`${base}/batch/staging-batch`);
+        expect(axios.post).toHaveBeenCalledTimes(1);
+    });
+
     it('edits and reads back the project compute budget with revision CAS', async () => {
         const initial = projectWithVideoTasks();
         vi.mocked(axios.put).mockResolvedValueOnce({ data: { id: initial.id, revision: 4, compute_budget_cny: 12.5 } });

@@ -14,6 +14,7 @@ import { debugLog } from "@/lib/debugLog";
 import type { BatchSummary } from "./storyboard-r2v/shot-panel/CandidatesSection";
 import { getR2vRouteModelId, isR2vImageBased, VIDEO_I2V_MODELS, VIDEO_R2V_MODELS, DEFAULT_I2V_MODEL_ID, DEFAULT_R2V_MODEL_ID } from "@/lib/modelCatalog";
 import ShotCard, { type ShotNode } from "./storyboard-r2v/ShotCard";
+import { shotDurationOptions } from "./storyboard-r2v/shotDurationOptions";
 import { buildAssembledPrompt } from "./storyboard-r2v/buildAssembledPrompt";
 import DialogueAudioRow from "./storyboard-r2v/DialogueAudioRow";
 import StoryboardGenerateDialog from "./storyboard-r2v/StoryboardGenerateDialog";
@@ -161,6 +162,7 @@ export default function StoryboardR2V() {
 function StoryboardR2VSession() {
     const currentProject = useProjectStore((state) => state.currentProject);
     const t = useTranslations("storyboardR2V");
+    const [h3Status, setH3Status] = useState<{ projectId: string; automatic: boolean } | null>(null);
     const tStep = useTranslations("stepHeader");
     const tCommand = useTranslations('frameCommands');
     const projectId = currentProject?.id;
@@ -421,6 +423,7 @@ function StoryboardR2VSession() {
     // for ablation testing). Users who want N varied takes leave it
     // empty.
     const [shotSeeds, setShotSeeds] = useState<Record<string, number | undefined>>({});
+    const [h3ShotResolutions, setH3ShotResolutions] = useState<Record<string, string>>({});
 
     // Per-shot batch count (the "抽卡 ×N" knob). Decoupled from
     // videoConfig because users typically pick the model + duration
@@ -1557,6 +1560,8 @@ function StoryboardR2VSession() {
         const projectId = currentProject.id;
         const frameId = shot.id;
         const tabMode = shot.tabMode;
+        const requestedModel = params?.model ?? (tabMode === "direct_r2v" ? videoConfig.r2vModel : videoConfig.model);
+        if (/^(xiangongyun|h3(?:$|[-/]))/i.test(requestedModel) && !(h3Status?.projectId === projectId && h3Status?.automatic)) return;
         const actionEnvironment = requireActiveRuntimeEnvironment();
         const operation = `video-submit:${encodeURIComponent(actionEnvironment.key)}:${encodeURIComponent(projectId)}:${encodeURIComponent(frameId)}`;
         const store = useProjectStore.getState();
@@ -1914,7 +1919,7 @@ function StoryboardR2VSession() {
         } finally {
             store.setRunningOp(operation, false);
         }
-    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
+    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, h3Status, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
 
     // Project-level task refresh: when any task on any shot is in
     // flight, refetch the whole project every 5s. The candidates
@@ -2167,17 +2172,30 @@ function StoryboardR2VSession() {
     //    "right value" naturally differs by shot.
     //  - videoConfig for shared knobs the user typically picks once
     //    and uses across all shots in a project.
-    const paramsStateForShot = useCallback((shot: ShotNode): ParamsState => {
-        const isR2v = shot.tabMode === "direct_r2v";
-        const modelId = isR2v ? videoConfig.r2vModel : videoConfig.model;
+    const paramsStateForShot = useCallback((shot: ShotNode, batchModelId?: string): ParamsState => {
+        const isR2v = batchModelId ? batchModelId.endsWith("-r2v") : shot.tabMode === "direct_r2v";
+        const modelId = batchModelId ?? (isR2v ? videoConfig.r2vModel : videoConfig.model);
+        const model = (isR2v ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS).find(option => option.id === modelId);
+        const resolutionConfig = model?.params?.resolution;
+        const isH3 = modelId.startsWith("xiangongyun-h3-");
+        const requestedResolution = h3ShotResolutions[`${shot.id}:${modelId}`] ?? videoConfig.resolution;
+        const resolution = isH3 && resolutionConfig
+            ? (resolutionConfig.options.includes(requestedResolution ?? "") ? requestedResolution : resolutionConfig.default)
+            : videoConfig.resolution;
+        const durationOptions = shotDurationOptions(model?.duration, resolution);
+        const requestedDuration = shot.duration ?? videoConfig.duration;
+        const duration = durationOptions.length && !durationOptions.includes(requestedDuration)
+            ? (model?.duration?.type !== "fixed" && model?.duration?.default != null && durationOptions.includes(model.duration.default)
+                ? model.duration.default : durationOptions[0])
+            : requestedDuration;
         return {
             model: modelId,
-            duration: shot.duration ?? videoConfig.duration,
+            duration,
             count: shotCounts[shot.id] ?? 1,
             // Per-shot seed override (Sweep G fix); undefined means
             // "random per generation".
             seed: shotSeeds[shot.id],
-            resolution: videoConfig.resolution,
+            resolution,
             ratio: videoConfig.ratio,
             negativePrompt: videoConfig.negativePrompt,
             promptExtend: videoConfig.promptExtend,
@@ -2188,7 +2206,7 @@ function StoryboardR2VSession() {
             viduAudio: videoConfig.viduAudio,
             watermark: videoConfig.watermark,
         };
-    }, [videoConfig, shotCounts, shotSeeds]);
+    }, [videoConfig, shotCounts, shotSeeds, h3ShotResolutions]);
 
     // ParamsSection.onChange handler: per-shot overrides (count, seed)
     // go into their dedicated maps; everything else writes back to
@@ -2202,8 +2220,14 @@ function StoryboardR2VSession() {
             persistWorkbench(shot.id, { workbench_generate_count: next.count });
         }
         setShotCounts(prev => ({ ...prev, [shot.id]: next.count }));
+        const previous = paramsStateForShot(shot);
+        const perShotResolution = next.model.startsWith("xiangongyun-h3-");
+        if (perShotResolution && next.resolution && (next.resolution !== previous.resolution || next.model !== previous.model)) {
+            const resolution = next.resolution;
+            setH3ShotResolutions(prev => ({ ...prev, [`${shot.id}:${next.model}`]: resolution }));
+        }
         // Sync duration back to structured field (single source of truth)
-        if (next.duration !== (shot.duration ?? videoConfig.duration)) {
+        if (next.duration !== previous.duration) {
             const idx = shots.findIndex(s => s.id === shot.id);
             if (idx >= 0) handleUpdateField(idx, "duration", next.duration);
         }
@@ -2227,7 +2251,7 @@ function StoryboardR2VSession() {
             const updated: VideoConfig = {
                 ...prev,
                 duration: next.duration,
-                resolution: next.resolution ?? prev.resolution,
+                resolution: perShotResolution ? prev.resolution : next.resolution ?? prev.resolution,
                 ratio: next.ratio ?? prev.ratio,
                 negativePrompt: next.negativePrompt ?? prev.negativePrompt,
                 promptExtend: next.promptExtend ?? prev.promptExtend,
@@ -2249,7 +2273,7 @@ function StoryboardR2VSession() {
             }
             return updated;
         });
-    }, [persistWorkbench, shotCounts]);
+    }, [persistWorkbench, shotCounts, paramsStateForShot, shots, handleUpdateField]);
 
 
     // These endpoints return a task, not a project revision. Check the
@@ -2673,15 +2697,22 @@ function StoryboardR2VSession() {
                 )}
                 {isXiangongyunModel && currentProject && (
                     <XiangongyunBatchBar
+                        key={`${currentProject.id}:${currentProject.readEnvironment}`}
                         projectId={currentProject.id}
+                        onCapability={setH3Status}
                         selectedShotIds={selectedShotIds}
                         onSelectAllShots={handleSelectAllShots}
                         onClearSelection={handleClearSelection}
                         totalShotsCount={shots.length}
                         shots={shots}
                         currentModel={activeVideoModelId}
-                        duration={videoConfig.duration}
-                        resolution={videoConfig.resolution}
+                        resolveShotSettings={(id) => {
+                            const shot = shots.find(item => item.id === id);
+                            if (!shot) return undefined;
+                            const params = paramsStateForShot(shot, activeVideoModelId);
+                            return { duration: params.duration, resolution: params.resolution };
+                        }}
+                        blockedReason={generationBlockedState()?.message}
                         resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
                         onRefreshProject={() => {
                             if (currentProject?.id) {
@@ -2755,7 +2786,7 @@ function StoryboardR2VSession() {
                             }
                             onSetGenerateCount={(n) => handleShotParamsChange(shot, { ...paramsState, count: n })}
                             onGenerateBatch={(n) => generateVideoBatch(index, n, paramsState)}
-                            generationBlockedMessage={generationBlockedState()?.message}
+                            generationBlockedMessage={generationBlockedState()?.message ?? (isXiangongyunModel && !(h3Status?.projectId === projectId && h3Status?.automatic) ? t("h3AutomaticUnavailable") : undefined)}
                             generationBlockedBusy={generationBlockedState()?.busy}
                             inFlightCount={shotInFlight}
                             onRefineFrame={() => handleRefineFrame(shot.id)}

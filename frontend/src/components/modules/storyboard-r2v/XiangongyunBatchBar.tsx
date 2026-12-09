@@ -1,17 +1,17 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
-import { Server, Power, Loader2, CheckCircle2, AlertTriangle, Play, RefreshCw, XCircle, Sparkles } from "lucide-react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { Server, Power, Loader2, CheckCircle2, AlertTriangle, Play, RefreshCw, XCircle } from "lucide-react";
 import {
     api,
     type XiangongyunServerStatusResponse,
     type XiangongyunBatchStatus,
-    type XiangongyunInstance,
 } from "@/lib/api";
 import { toast } from "@/store/toastStore";
 
 interface XiangongyunBatchBarProps {
     projectId: string;
+    onCapability?: (status: { projectId: string; automatic: boolean }) => void;
     selectedShotIds: string[];
     onSelectAllShots: (maxLimit?: number) => void;
     onClearSelection: () => void;
@@ -24,11 +24,29 @@ interface XiangongyunBatchBarProps {
         [k: string]: any;
     }>;
     currentModel: string;
-    duration?: number;
-    resolution?: string;
+    resolveShotSettings: (id: string) => { duration: number; resolution?: string; singleShot?: boolean } | undefined;
+    blockedReason?: string;
     resolveReferenceUrls?: (shot: any) => string[];
     onBatchSubmitted?: (taskIds: string[]) => void;
     onRefreshProject?: () => void;
+}
+
+function stagingRequestKey(projectId: string, value?: string | null) {
+    const key = `h3-staging-pending:${projectId}`;
+    try {
+        if (value === null) sessionStorage.removeItem(key);
+        else if (value !== undefined) sessionStorage.setItem(key, value);
+        else return sessionStorage.getItem(key);
+    } catch {
+        // The mounted batch bar still retains the pending request in memory.
+    }
+    return null;
+}
+
+function batchInProgress(batch: XiangongyunBatchStatus, staging: boolean) {
+    if (staging) return batch.release_status !== "released" && batch.release_status !== "not_started";
+    return ["queued", "booting", "running"].includes(batch.status)
+        || ["pending", "releasing", "release_failed", "release_unconfirmed"].includes(batch.release_status ?? "");
 }
 
 export default function XiangongyunBatchBar({
@@ -39,108 +57,169 @@ export default function XiangongyunBatchBar({
     totalShotsCount,
     shots,
     currentModel,
-    duration = 5,
-    resolution = "768p",
+    resolveShotSettings,
+    blockedReason,
     resolveReferenceUrls,
     onBatchSubmitted,
     onRefreshProject,
+    onCapability,
 }: XiangongyunBatchBarProps) {
     const [serverStatus, setServerStatus] = useState<XiangongyunServerStatusResponse | null>(null);
     const [loadingStatus, setLoadingStatus] = useState(false);
     const [autoShutdown, setAutoShutdown] = useState(true);
     const [submitting, setSubmitting] = useState(false);
+    const [uncertainProject, setUncertainProject] = useState<string | null>(null);
     const [activeBatch, setActiveBatch] = useState<XiangongyunBatchStatus | null>(null);
     const [shuttingDown, setShuttingDown] = useState(false);
 
+    const statusSequence = useRef(0);
+    const submissionLock = useRef(false);
+    const mounted = useRef(false);
+    const pendingStagingKey = useRef<string | null>(null);
+    const staging = serverStatus?.capability?.staging === true;
+    const limit = staging ? 1 : 10;
+    const isBatchActive = Boolean(activeBatch && batchInProgress(activeBatch, staging));
+    const canSubmit = Boolean(serverStatus?.verified && serverStatus.capability?.contract_configured && !blockedReason
+        && !submitting && !isBatchActive && uncertainProject !== projectId
+        && selectedShotIds.length > 0 && selectedShotIds.length <= limit
+        && (!staging || (serverStatus.capability.admission_open && !serverStatus.capability.reservation_blocked
+            && currentModel === "xiangongyun-h3-r2v")));
+
     const refreshServerStatus = useCallback(async () => {
-        if (!projectId) return;
+        if (!projectId || !mounted.current) return;
+        const sequence = ++statusSequence.current;
         setLoadingStatus(true);
         try {
             const data = await api.getXiangongyunServerStatus(projectId);
+            if (sequence !== statusSequence.current) return;
             setServerStatus(data);
+            onCapability?.({ projectId, automatic: !data.capability?.staging && Boolean(data.capability?.standalone) });
+            if (data.capability?.staging) {
+                const pending = pendingStagingKey.current ?? stagingRequestKey(projectId);
+                if (pending && data.active_batch?.client_request_id === pending) {
+                    pendingStagingKey.current = null;
+                    stagingRequestKey(projectId, null);
+                    setUncertainProject(null);
+                } else if (pending) {
+                    setUncertainProject(projectId);
+                }
+            }
             if (data.active_batch) {
                 setActiveBatch(data.active_batch);
             }
         } catch (err: any) {
+            if (sequence !== statusSequence.current) return;
+            setServerStatus(null);
+            onCapability?.({ projectId, automatic: false });
             console.error("Failed to load Xiangongyun server status:", err);
         } finally {
-            setLoadingStatus(false);
+            if (sequence === statusSequence.current) setLoadingStatus(false);
         }
-    }, [projectId]);
+    }, [projectId, onCapability]);
+
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     useEffect(() => {
         refreshServerStatus();
         const interval = setInterval(refreshServerStatus, 10000);
-        return () => clearInterval(interval);
+        return () => { statusSequence.current++; clearInterval(interval); };
     }, [refreshServerStatus]);
 
     // Poll active batch progress
     useEffect(() => {
-        if (!activeBatch || activeBatch.status === "completed" || activeBatch.status === "failed") {
+        if (!activeBatch || (staging ? !batchInProgress(activeBatch, true)
+            : ["completed", "failed", "cancelled"].includes(activeBatch.status)
+                && !["releasing", "pending"].includes(activeBatch.release_status ?? ""))) {
             return;
         }
 
-        const pollTimer = setInterval(async () => {
+        let current = true;
+        const pollTimer = setTimeout(async () => {
             try {
                 const fresh = await api.getXiangongyunBatchStatus(projectId, activeBatch.batch_id);
+                if (!current) return;
                 setActiveBatch(fresh);
-                if (fresh.status === "completed") {
+                if (staging && !batchInProgress(fresh, true)) void refreshServerStatus();
+                if (fresh.status === "completed" && activeBatch.status !== "completed") {
                     toast.success("仙宫云批次已全部生成完成！");
                     refreshServerStatus();
                     onRefreshProject?.();
-                } else if (fresh.status === "failed") {
+                } else if (fresh.status === "failed" && activeBatch.status !== "failed") {
                     toast.error(`仙宫云批次执行失败: ${fresh.error || "未知异常"}`);
                     refreshServerStatus();
                     onRefreshProject?.();
                 }
             } catch (err) {
+                if (!current) return;
                 console.error("Error polling batch status:", err);
+                setActiveBatch(previous => previous ? { ...previous } : previous);
             }
         }, 1500);
 
-        return () => clearInterval(pollTimer);
-    }, [activeBatch, projectId, refreshServerStatus, onRefreshProject]);
+        return () => { current = false; clearTimeout(pollTimer); };
+    }, [activeBatch, projectId, refreshServerStatus, onRefreshProject, staging]);
 
     const handleBatchGenerate = async () => {
-        if (selectedShotIds.length === 0) {
-            toast.warning("请先勾选需要生成的镜头（最多 10 个）");
-            return;
-        }
-        if (selectedShotIds.length > 10) {
-            toast.warning("仙宫云单批次最多支持 10 个分镜，请减少勾选数量");
-            return;
-        }
-        if (!serverStatus?.verified) {
-            toast.warning("未检测到仙宫云凭证，请先在平台凭证中绑定仙宫云账号");
-            return;
-        }
-        if ((serverStatus.balance ?? 0) <= 0) {
-            toast.warning(`仙宫云余额不足 (当前: ¥${serverStatus.balance?.toFixed(2) ?? '0.00'})，请先在仙宫云充值`);
+        if (!canSubmit || submissionLock.current) return;
+        if (!staging && (serverStatus?.balance ?? 0) <= 0) {
+            toast.warning(`仙宫云余额不足 (当前: ¥${serverStatus?.balance?.toFixed(2) ?? '0.00'})，请先在仙宫云充值`);
             return;
         }
 
         const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
         const items = selectedShots.map(s => {
             const genMode = (currentModel.endsWith("-r2v") ? "r2v" : "i2v") as "r2v" | "i2v";
-            const refs = genMode === "r2v" && resolveReferenceUrls ? resolveReferenceUrls(s) : (s.reference_image_urls || []);
+            const resolvedRefs = genMode === "r2v" && resolveReferenceUrls ? resolveReferenceUrls(s) : (s.reference_image_urls || []);
+            // R2V must receive the saved storyboard/T2I image as a reference.
+            // The backend intentionally ignores image_url for R2V, so only use
+            // the frame image as a fallback when no tagged asset resolved.
+            const fallbackRef = s.t2iImageUrl || s.t2i_image_url || s.imageUrl || s.image_url || "";
+            const refs = resolvedRefs.length > 0
+                ? Array.from(new Set(resolvedRefs))
+                : (genMode === "r2v" && fallbackRef ? [fallbackRef] : []);
+            const settings = resolveShotSettings(s.id);
             return {
                 frame_id: s.id,
-                prompt: s.prompt,
+                prompt: s.prompt + (settings?.singleShot ? "\nOne continuous take from start to finish: no cuts, transitions, or camera-angle jumps." : ""),
                 image_url: s.imageUrl || s.image_url || "",
-                duration,
-                resolution,
+                duration: settings?.duration ?? 5,
+                resolution: settings?.resolution ?? "768p",
                 generation_mode: genMode,
-                ...(refs.length > 0 ? { reference_image_urls: refs } : {}),
+                // Staging resolves the saved media from the committed frame and prompt tags.
+                ...(!staging && refs.length > 0 ? { reference_image_urls: refs } : {}),
             };
         });
 
+        if (staging && (items.length !== 1 || items[0].duration !== 5 || items[0].resolution !== "768p")) {
+            toast.warning("H3 预发布仅支持单镜 5 秒、768p 和一张已保存参考图。");
+            return;
+        }
+        const requestId = globalThis.crypto.randomUUID();
+        const release = staging || autoShutdown;
+        submissionLock.current = true;
         setSubmitting(true);
+        if (staging) {
+            pendingStagingKey.current = requestId;
+            stagingRequestKey(projectId, requestId);
+        }
         try {
             const resp = await api.batchGenerateXiangongyun(projectId, {
                 items,
-                auto_shutdown: autoShutdown,
+                client_request_id: requestId,
+                auto_shutdown: release,
                 model: currentModel,
-            });
+            }, ...(staging ? [true] : []));
+            if (staging) {
+                statusSequence.current++;
+                setLoadingStatus(false);
+                pendingStagingKey.current = null;
+                stagingRequestKey(projectId, null);
+                setUncertainProject(null);
+            }
+            if (!mounted.current) return;
             toast.success(`已提交仙宫云批次，包含 ${resp.total_count} 个分镜视频`);
             setActiveBatch({
                 batch_id: resp.batch_id,
@@ -148,9 +227,9 @@ export default function XiangongyunBatchBar({
                 instance_id: resp.instance_id,
                 frame_ids: selectedShotIds,
                 task_ids: resp.task_ids,
-                auto_shutdown: autoShutdown,
-                status: "booting",
-                current_step: "正在准备开机...",
+                auto_shutdown: release,
+                status: staging ? "admission_held" : resp.status === "queued" ? "queued" : "booting",
+                current_step: staging ? "已接纳，等待预发布调度" : "等待兼容的 H3 算力",
                 completed_count: 0,
                 total_count: resp.total_count,
             });
@@ -158,20 +237,33 @@ export default function XiangongyunBatchBar({
             onClearSelection();
             onRefreshProject?.();
         } catch (err: any) {
+            if (!err.response || err.response.status >= 500) {
+                setUncertainProject(projectId);
+                void refreshServerStatus();
+                toast.warning("批次接纳结果待确认，请核对批次和镜头任务，不要重复提交。");
+                return;
+            }
+            if (staging) {
+                pendingStagingKey.current = null;
+                stagingRequestKey(projectId, null);
+                setUncertainProject(null);
+                void refreshServerStatus();
+            }
             const msg = err.response?.data?.detail || err.message || "提交仙宫云批次失败";
             toast.error(msg);
         } finally {
+            submissionLock.current = false;
             setSubmitting(false);
         }
     };
 
     const handleShutdownServer = async () => {
-        if (!confirm("确定要关闭当前仙宫云实例并释放 GPU 算力吗？关机后将停止计费。")) {
+        if (!runningInstance || !confirm(`确定要关闭 ${runningInstance.name} 并释放 GPU 吗？磁盘仍可能计费。`)) {
             return;
         }
         setShuttingDown(true);
         try {
-            const res = await api.shutdownXiangongyunServer(projectId);
+            const res = await api.shutdownXiangongyunServer(projectId, runningInstance.id);
             toast.success(res.message || "关机指令已成功发送给仙宫云");
             refreshServerStatus();
         } catch (err: any) {
@@ -185,7 +277,6 @@ export default function XiangongyunBatchBar({
         i => i.status?.toLowerCase() === "running"
     );
     const stoppedInstance = serverStatus?.instances?.[0];
-    const isBatchActive = Boolean(activeBatch && (activeBatch.status === "booting" || activeBatch.status === "running"));
 
     return (
         <div className="w-full bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3 mb-4 backdrop-blur-md shadow-lg transition-all">
@@ -194,13 +285,17 @@ export default function XiangongyunBatchBar({
                 <div className="flex items-center gap-2 text-sm">
                     <Server className="w-4 h-4 text-emerald-400" />
                     <span className="font-semibold text-slate-100">仙宫云算力调度台</span>
-                    {serverStatus?.verified ? (
+                    {staging ? (
+                        <span role="status" className="text-xs text-slate-300">
+                            H3 预发布 · {serverStatus.capability?.admission_open ? "接纳开放" : "暂停接纳"}
+                        </span>
+                    ) : serverStatus?.verified ? (
                         <>
                             <span className="text-slate-400 text-xs">|</span>
                             {runningInstance ? (
                                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                                    运行中: {runningInstance.name || runningInstance.gpu_model || "RTX 4090"}
+                                    运行中: {runningInstance.name || runningInstance.gpu_model || "RTX 4090"} · {serverStatus.capability?.inference_ready ? "推理已就绪" : "推理未确认就绪"}
                                 </span>
                             ) : stoppedInstance ? (
                                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-700/50 text-slate-300 border border-slate-600">
@@ -209,8 +304,7 @@ export default function XiangongyunBatchBar({
                                 </span>
                             ) : (
                                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-primary/15 text-primary border border-primary/30">
-                                    <Sparkles className="w-3 h-3" />
-                                    自动调度就绪 (生成时自动匹配 GPU 并部署 H3 实例)
+                                    {serverStatus.capability?.contract_configured ? "无匹配的 H3 实例" : "未配置已验证的 H3 推理服务"}
                                 </span>
                             )}
                             <span className="text-xs text-slate-400">
@@ -220,13 +314,13 @@ export default function XiangongyunBatchBar({
                     ) : (
                         <span className="inline-flex items-center gap-1 text-xs text-amber-400">
                             <AlertTriangle className="w-3 h-3" />
-                            仙宫云未绑定，请先配置 Access Token
+                            {serverStatus?.capability?.account_bound ? "仙宫云管理状态读取失败" : "仙宫云未绑定，请先配置 Access Token"}
                         </span>
                     )}
                 </div>
 
                 <div className="flex items-center gap-2">
-                    {runningInstance && (
+                    {!staging && runningInstance && (
                         <button
                             type="button"
                             onClick={handleShutdownServer}
@@ -250,12 +344,14 @@ export default function XiangongyunBatchBar({
                 </div>
             </div>
 
+            {uncertainProject === projectId && <p role="status">正在核对原批次接纳结果，重复提交已暂停。</p>}
+
             {/* Active Batch Progress Card (if running) */}
             {isBatchActive && (
                 <div className="my-2 p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between text-xs text-emerald-200 animate-pulse">
                     <div className="flex items-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                        <span><strong>批次执行中:</strong> {activeBatch?.current_step}</span>
+                        <span><strong>{activeBatch?.status === "queued" ? "批次排队中:" : "批次状态:"}</strong> {activeBatch?.current_step}</span>
                     </div>
                     <div className="font-mono font-medium">
                         进度: {activeBatch?.completed_count ?? 0} / {activeBatch?.total_count ?? 0}
@@ -263,20 +359,26 @@ export default function XiangongyunBatchBar({
                 </div>
             )}
 
+            {["releasing", "release_requested", "release_pending"].includes(activeBatch?.release_status ?? "") && <p role="status">正在核实仙宫云 GPU 释放状态…</p>}
+            {activeBatch?.release_status === "released" && <p role="status">已确认仙宫云 GPU 释放。</p>}
+            {(activeBatch?.release_status === "release_failed" || activeBatch?.release_status === "release_unconfirmed") && (
+                <p role="status">未能确认仙宫云 GPU 释放，请到仙宫云控制台检查。</p>
+            )}
+
             {/* Selection & Batch Action Row */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs">
                 <div className="flex items-center gap-2">
                     <span className="text-slate-300">
-                        已选分镜: <strong className={selectedShotIds.length > 10 ? "text-rose-400" : "text-emerald-400"}>
+                        已选分镜: <strong className={selectedShotIds.length > limit ? "text-rose-400" : "text-emerald-400"}>
                             {selectedShotIds.length}
-                        </strong> / 10
+                        </strong> / {limit}
                     </span>
                     <button
                         type="button"
-                        onClick={() => onSelectAllShots(10)}
+                        onClick={() => onSelectAllShots(limit)}
                         className="px-2 py-1 text-slate-300 bg-slate-800 hover:bg-slate-700 rounded transition-colors"
                     >
-                        选择待生成 (前10镜)
+                        选择待生成 (前{limit}镜)
                     </button>
                     {selectedShotIds.length > 0 && (
                         <button
@@ -287,9 +389,9 @@ export default function XiangongyunBatchBar({
                             清空
                         </button>
                     )}
-                    {selectedShotIds.length > 10 && (
+                    {selectedShotIds.length > limit && (
                         <span className="text-rose-400 font-medium">
-                            (单批次限最多10个)
+                            (单批次最多 {limit} 个)
                         </span>
                     )}
                 </div>
@@ -298,7 +400,8 @@ export default function XiangongyunBatchBar({
                     <label className="flex items-center gap-1.5 cursor-pointer text-slate-300 select-none">
                         <input
                             type="checkbox"
-                            checked={autoShutdown}
+                            checked={staging || autoShutdown}
+                            disabled={staging}
                             onChange={(e) => setAutoShutdown(e.target.checked)}
                             className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-400/50 bg-slate-800"
                         />
@@ -308,18 +411,19 @@ export default function XiangongyunBatchBar({
                     <button
                         type="button"
                         onClick={handleBatchGenerate}
-                        disabled={submitting || isBatchActive || selectedShotIds.length === 0 || selectedShotIds.length > 10}
+                        title={blockedReason}
+                        disabled={!canSubmit}
                         className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-medium text-slate-900 bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-700 disabled:text-slate-500 transition-all shadow-md"
                     >
                         {submitting ? (
                             <>
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                正在调度起机...
+                                正在加入队列...
                             </>
                         ) : (
                             <>
                                 <Play className="w-3.5 h-3.5 fill-current" />
-                                启动服务器并批量生成 ({selectedShotIds.length}/10)
+                                {staging ? "提交 H3 预发布批次" : "启动服务器并批量生成"} ({selectedShotIds.length}/{limit})
                             </>
                         )}
                     </button>
