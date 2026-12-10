@@ -155,6 +155,24 @@ def formal_48g_instance(env, actor, project):
     return instance
 
 
+def personal_formal_48g_scope(env, project):
+    return bool(project and project not in {
+        env.get(PREFIX + 'FORMAL_48G_PROJECT'), env.get(PREFIX + 'PILOT_PROJECT'),
+    })
+
+
+def personal_formal_48g_enabled(env, project):
+    return (env.get(PREFIX + 'FORMAL_48G_PERSONAL_ENABLED') == '1'
+            and personal_formal_48g_scope(env, project))
+
+
+def personal_formal_48g_instance_allowed(env, instance_id):
+    return bool(isinstance(instance_id, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', instance_id)
+                and instance_id not in {
+                    env.get(PREFIX + 'FORMAL_48G_INSTANCE'), env.get(PREFIX + 'PILOT_INSTANCE'),
+                })
+
+
 def batch_contract(env, protocol=None, *, selected=None):
     selected = selected or env.get('XIANGONGYUN_H3_BATCH_PROTOCOL', 'legacy')
     if selected not in {'legacy', 'comfyui'} or (protocol is not None and selected != protocol):

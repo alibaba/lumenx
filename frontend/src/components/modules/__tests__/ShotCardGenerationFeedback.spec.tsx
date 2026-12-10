@@ -47,6 +47,19 @@ function renderShotCard(overrides: Partial<ComponentProps<typeof ShotCard>> = {}
 }
 
 describe('ShotCard generation pending feedback', () => {
+    it('navigates to the formal H3 batch without starting standalone generation', () => {
+        const openBatch = vi.fn();
+        const { onGenerateBatch } = renderShotCard({
+            onGoToH3Batch: openBatch,
+            generationBlockedMessage: 'Standalone generation is unavailable',
+        });
+        const button = screen.getByRole('button', { name: '前往 H3 48G 批次' });
+        expect(button).toBeEnabled();
+        fireEvent.click(button);
+        expect(openBatch).toHaveBeenCalledOnce();
+        expect(onGenerateBatch).not.toHaveBeenCalled();
+    });
+
     it('disables the real generate CTA with a saving-settings label while edits are pending', () => {
         const { container, onGenerateBatch } = renderShotCard({
             generationBlockedMessage: 'Saving generation settings…',

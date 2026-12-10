@@ -6,6 +6,7 @@ import { API_URL } from '@/lib/api';
 import { providerVideoRequestStorageKey } from '@/lib/providerVideoRequest';
 import { ORDERED_MEDIA_CONTRACT_VERSION } from '@/lib/providerVideoTaskEntry';
 import { useProjectStore, type Project } from '@/store/projectStore';
+import { usePlatformStore } from '@/store/platformStore';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import { toast } from '@/store/toastStore';
 import { VIDEO_I2V_MODELS } from '@/lib/modelCatalog';
@@ -39,6 +40,7 @@ vi.mock('../storyboard-r2v/ShotCard', () => ({
     default: (p: MockShotCardProps) => <section data-testid="shot" aria-label={p.shot.id}>
         <output data-testid="shot-data">{JSON.stringify(p.shot)}</output>
         <button aria-expanded={p.expanded} onClick={p.onToggleExpanded}>toggle shot</button>
+        {p.onGoToH3Batch && <button onClick={p.onGoToH3Batch}>open H3 batch</button>}
         <button onClick={p.onGenerateVideo}>retry video</button>
         <button onClick={() => p.onSetGenerateCount?.(2)}>set count two</button>
         <button data-busy={p.generationBlockedBusy ? 'true' : 'false'} disabled={!!p.generationBlockedMessage} onClick={() => p.onGenerateBatch?.(2)}>{p.generationBlockedMessage ?? 'generate two'}</button>
@@ -407,7 +409,7 @@ beforeEach(() => {
     sessionStorage.clear();
 });
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { usePlatformStore.setState({ user: null }); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('StoryboardR2V video submit readback', () => {
     it('builds a 768p H3 batch from a saved shot despite the shared 720p default', async () => {
@@ -433,6 +435,32 @@ describe('StoryboardR2V video submit readback', () => {
                 expect.objectContaining({ duration: 5, resolution: '768p', generation_mode: 'r2v', reference_image_urls: ['uploads/storyboard.png'] }),
             ] }),
         );
+    });
+    it('routes a personal H3 shot to the formal batch and only submits on confirmation', async () => {
+        usePlatformStore.setState({ user: { id: 'creator', username: 'creator', role: 'creator' } });
+        localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
+        const initial = projectWithVideoTasks();
+        const savedFrame = {
+            ...initial.frames[0], visual_description: 'Toy train', duration: 5,
+            workbench_tab_mode: 'direct_r2v' as const, rendered_image_url: 'uploads/storyboard.png',
+        };
+        const base = `${API_URL}/projects/${initial.id}/xiangongyun`;
+        vi.mocked(axios.get).mockImplementation(async (url) => ({ data: url === `${base}/status` ? {
+            verified: true, instances: [{ id: 'my-gpu', name: 'My GPU', gpu_model: 'RTX 4090 D', status: 'shutdown' }], active_batch: null,
+            capability: { formal_48g: true, personal_formal_48g: true, contract_configured: true,
+                admission_open: true, reservation_blocked: false },
+        } : enriched(ack([savedFrame], initial.id, initial.revision)) }));
+        vi.mocked(axios.post).mockResolvedValue({ data: { batch_id: 'formal-batch', task_ids: [], total_count: 1 } });
+        renderPage({ ...initial, workflow_mode: 'r2v', frames: [savedFrame] });
+        fireEvent.click(await screen.findByRole('button', { name: 'open H3 batch' }));
+        expect(axios.post).not.toHaveBeenCalled();
+        const submit = screen.getByRole('button', { name: /提交 H3 48G 批次/ });
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        expect(axios.post).toHaveBeenCalledExactlyOnceWith(`${base}/batch_generate`, expect.objectContaining({
+            formal_mode: 'personal', instance_id: 'my-gpu', auto_shutdown: true,
+            items: [expect.objectContaining({ duration: 15, resolution: '768p', generation_mode: 'r2v' })],
+        }));
     });
     it.each([false, true])('follows the original staging receipt through release (ambiguous POST: %s)', async (ambiguous) => {
         localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');

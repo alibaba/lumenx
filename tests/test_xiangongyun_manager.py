@@ -1,5 +1,10 @@
+import json
+
 import pytest
+import requests
+
 from src.models.xiangongyun_manager import (
+    H3BootStockRejected,
     XiangongyunClient,
     XiangongyunManagerError,
     XiangongyunBatchRegistry,
@@ -104,6 +109,48 @@ def test_client_mock_methods(monkeypatch):
     )
     shutdown_res = client.shutdown_release_gpu("inst-1")
     assert shutdown_res.get("success") is True
+
+
+@pytest.mark.parametrize(("http", "body", "expected_error"), [
+    (200, {"success": True}, None),
+    (200, {"success": False, "message": "GPU型号暂时不可用"}, H3BootStockRejected),
+    (200, {"success": False, "msg": "可用GPU不足"}, H3BootStockRejected),
+    (200, {"success": False, "message": "实例正在开机"}, XiangongyunManagerError),
+    (200, {"message": "GPU型号暂时不可用"}, XiangongyunManagerError),
+    (200, {"success": 1}, XiangongyunManagerError),
+    (200, "malformed JSON", XiangongyunManagerError),
+    (307, {"success": True}, XiangongyunManagerError),
+    (503, {"success": False, "message": "GPU型号暂时不可用"}, XiangongyunManagerError),
+    (None, None, XiangongyunManagerError),
+])
+def test_formal_48g_boot_sends_exact_request_once(monkeypatch, http, body, expected_error):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        if http is None:
+            raise requests.Timeout()
+        response = requests.Response()
+        response.status_code = http
+        response.headers["Location"] = "https://redirect.invalid"
+        response._content = (body if isinstance(body, str) else json.dumps(body)).encode()
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    if expected_error is None:
+        assert client.boot_instance("inst-1", formal_48g=True) == body
+    else:
+        with pytest.raises(expected_error) as exc:
+            client.boot_instance("inst-1", formal_48g=True)
+        assert type(exc.value) is expected_error
+
+    assert calls == [("https://provider.invalid/open/instance/boot", {
+        "json": {"id": "inst-1", "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_count": 1},
+        "headers": client._headers(),
+        "timeout": 15,
+        "allow_redirects": False,
+    })]
 
 
 def test_existing_instance_boot_omits_gpu_model(monkeypatch):
@@ -257,6 +304,107 @@ def test_pilot_preflight_rejects_ambiguous_derived_datacenter(monkeypatch):
     monkeypatch.setattr(client, "list_gpus", lambda: stock)
     monkeypatch.setattr(client, "get_balance", lambda: 100.0)
     assert client.pilot_preflight(instance) == "无法确认原机房的 24 GB GPU 库存"
+
+
+@pytest.fixture
+def formal_48g_instance():
+    return {"status": "shutdown", "gpu_model": "RTX 4090 D 48G", "gpu_used": 1,
+            "data_center_id": 1, "data_center_name": "浙江一区"}
+
+
+@pytest.mark.parametrize("overrides", [
+    {"gpu_model": "RTX 4090 D"},
+    {"gpu_model": "RTX 4090 D 24G", "data_center_id": None},
+    {"gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "price_per_hour": 999,
+     "restore_quote": {"price_per_hour": 999, "currency": "CNY", "includes_image_fee": True}},
+])
+def test_formal_48g_preflight_only_queries_stock(monkeypatch, formal_48g_instance, overrides):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        assert url == "https://provider.invalid/open/gpus"
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"data": [{
+            "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_memory": 48,
+            "data_centers": [{"data_center_id": 1, "available": 1}],
+        }]}).encode()
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    assert client.formal_48g_preflight({**formal_48g_instance, **overrides}) is None
+    assert calls == ["https://provider.invalid/open/gpus"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"status": "running"},
+    {"status": "stopped"},
+    {"gpu_model": "RTX 4090 48G"},
+    {"gpu_used": 2},
+    {"gpu_used": True},
+    {"data_center_id": 2},
+    {"data_center_id": True},
+    {"data_center_id": None, "data_center_name": "浙江二区"},
+])
+def test_formal_48g_preflight_rejects_ineligible_instance(monkeypatch, formal_48g_instance, overrides):
+    client = XiangongyunClient("fixture")
+    monkeypatch.setattr(client, "list_gpus", lambda: pytest.fail("unexpected stock lookup"))
+    assert isinstance(client.formal_48g_preflight({**formal_48g_instance, **overrides}), str)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"gpu_model": "RTX 4090 48G"},
+    {"gpu_memory": 24},
+    {"gpu_memory": "48"},
+    {"data_centers": [], "available": 1},
+    {"data_centers": [{"data_center_id": 2, "available": 1}]},
+    {"data_centers": [{"data_center_id": 1, "available": 0}]},
+    {"data_centers": [{"data_center_id": 1, "available": True}]},
+])
+def test_formal_48g_preflight_requires_exact_zone_stock(monkeypatch, formal_48g_instance, overrides):
+    client = XiangongyunClient("fixture")
+    stock = {"gpu_model": "RTX 4090 D 48G", "gpu_memory": 48,
+             "data_centers": [{"data_center_id": 1, "available": 1}]}
+    monkeypatch.setattr(client, "list_gpus", lambda: [{**stock, **overrides}])
+    assert client.formal_48g_preflight(formal_48g_instance) == "浙江一区 RTX 4090 D 48G 无可核实库存"
+
+
+@pytest.mark.parametrize(("overrides", "expected"), [
+    ({}, True),
+    ({"gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "data_center_id": None}, True),
+    ({"status": "booting"}, False),
+    ({"status": "shutdown"}, False),
+    ({"gpu_model": "RTX 4090 D 24G"}, False),
+    ({"gpu_used": 2}, False),
+    ({"data_center_id": 2}, False),
+])
+def test_is_formal_48g_instance_requires_running_exact_hardware(formal_48g_instance, overrides, expected):
+    instance = {**formal_48g_instance, "status": "running", **overrides}
+    assert XiangongyunClient.is_formal_48g_instance(instance) is expected
+
+
+def test_formal_48g_release_does_not_follow_redirect(monkeypatch):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+    calls = []
+    response = requests.Response()
+    response.status_code = 307
+    response.headers["Location"] = "https://redirect.invalid"
+    response._content = b'{"success": true}'
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    assert client.shutdown_release_gpu("inst-1", formal_48g=True) == {}
+    assert calls == [("https://provider.invalid/open/instance/shutdown_release_gpu", {
+        "json": {"id": "inst-1"},
+        "headers": client._headers(),
+        "timeout": 15,
+        "allow_redirects": False,
+    })]
 
 
 def test_release_reports_pending_when_boot_never_finished(monkeypatch):

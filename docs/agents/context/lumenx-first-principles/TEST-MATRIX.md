@@ -94,3 +94,5 @@ python3 docs/agents/tools/check_lumenx_refactor_docs.py
 
 - F11／F15 H3 预发布接纳：[离线 HTTP 与队列回归](../../../../tests/test_xiangongyun_staging_admission.py) 覆盖默认关闭、授权、规格、媒体、费用与库存门禁、幂等、并发、接纳恢复、预算超限及释放后顺序重复接纳。新增显式替身调度的顺序双批、重开 SQLite 后原回执恢复、停接纳后收尾、独立关机读回、账单金额缺失时保留预算和未知提交不重发。只使用替身，不证明真实开机、生成或释放。
 - F11／F15 H3 单次 48 GB 生产出片（2026-12-10）：影伴分镜提交一次 15 秒／768p R2V。复用同镜像原实例，开机指定单张 RTX 4090 D 48G，供应商读回确认后执行推理。原 MP4 完整解码、1344×768／24 fps／15.083333 秒，任务完成、分镜自动选片、授权媒体 Range HTTP 206。供应商独立读回 `shutdown`，原批次 `done/released`。恢复临时生产变更后，健康及原回执 HTTP 200。覆盖范围为单次单镜。见[执行台账](EXECUTION-STATUS.md)。
+
+- F11／F15／SJ-03 普通账号 H3 48 GB 正式批次：[双账号隔离 HTTP 和队列测试](../../../../tests/test_xiangongyun_staging_admission.py)覆盖仅本人可见实例、跨账号接纳与回执隔离、停接后的原回执、开机与提交前复核、写回及备份完成后的释放。[分镜前端测试](../../../../frontend/src/components/modules/__tests__/StoryboardR2VSubmit.spec.tsx)和[批次栏测试](../../../../frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx)覆盖选镜、实例选择、明确提交和按账号恢复。使用隔离供应商替身。

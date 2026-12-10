@@ -136,3 +136,9 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 接纳前要求显式配置单批预算、日预算和本批估算费用。预算按未完成批次的预留额及当天已记录的实际扣款累计，超出任一门槛即拒绝，且在项目任务提交前返回。离线替身覆盖单批超限、日预算超限和预算拒绝时不写入任务。预算字段只存在预发布配置，生产灰度和旧入口不读取。
 
 离线回归共 **82 项通过**，覆盖重复接纳、释放前拒绝、预算门禁、幂等、并发、恢复、正式 pilot 一次性约束，以及现有 H3、调度、管理端和 ComfyUI 回归。验证命令：`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_xiangongyun_staging_admission.py tests/test_xiangongyun_h3.py tests/test_xiangongyun_scheduler.py tests/test_xiangongyun_manager.py tests/test_xiangongyun_comfyui.py -q`。本切片未改生产、未启用预发布配置、未调用真实供应商、未开机、未提交生成请求。
+
+## 普通账号的 48 GB 正式批次（默认关闭，生产已启用）
+
+在启用了创作者平台的运行时配置中，使用现有 H3 ComfyUI 前缀设置 `FORMAL_48G_PERSONAL_ENABLED=1`，并配置相同的预装镜像和工作流。登录普通账号后，在「算力与凭证 → 仙宫云」绑定个人凭证，再进入自己拥有或获授权的 Studio 项目。选择 H3 R2V 并从镜头卡片进入算力调度台。调度台展示当前个人绑定下通过镜像、关机状态、浙江一区单卡和 48 GB 库存校验的已有实例；一台时默认选中，多台时选择一台。若没有符合条件的已有实例，正式批次会显示具体原因，实例由用户在仙宫云准备。
+
+普通账号提交在既有 `batch_generate` 请求中携带 `formal_mode: "personal"`、所选 `instance_id` 和 `client_request_id`。批次使用一镜 15 秒、768p（1344×768）、一张项目内已保存参考图和自动释放。供应商按实际用量计费。开关关闭后拒绝新的个人正式请求，原账号仍可查询原批次，已开始的任务按原回执和凭证收尾。批次状态和 GPU 释放分别确认。同一 Studio 队列同时接纳一个在途付费正式批次。正式入口不设恢复报价、小时费率、余额、单批预算或每日预算门槛。

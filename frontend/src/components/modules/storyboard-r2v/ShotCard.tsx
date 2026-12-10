@@ -163,6 +163,7 @@ interface ShotCardProps {
     onGenerateBatch?: (count: number) => void;
     /** Generation is blocked by pending/failed frame edits; caller supplies the user-facing reason. */
     generationBlockedMessage?: string;
+    onGoToH3Batch?: () => void;
     /** Pending saves are busy; failed saves are blocked but should not look like work is still running. */
     generationBlockedBusy?: boolean;
     /** Active in-flight count for label flip (生成 ×N → 生成中 · N). */
@@ -208,6 +209,7 @@ export default function ShotCard({
     onSetGenerateCount,
     onGenerateBatch,
     generationBlockedMessage,
+    onGoToH3Batch,
     generationBlockedBusy = false,
     inFlightCount = 0,
     onRefineFrame,
@@ -1130,16 +1132,19 @@ export default function ShotCard({
                                     whileHover={generationActionable ? { scale: 1.02 } : undefined}
                                     whileTap={generationActionable ? { scale: 0.98 } : undefined}
                                     type="button"
-                                    onClick={() => { if (generationActionable) onGenerateBatch?.(generateCount); }}
-                                    disabled={!generationActionable}
-                                    title={generationBlockedMessage ?? (!canGenerate
+                                    onClick={() => {
+                                        if (onGoToH3Batch) onGoToH3Batch();
+                                        else if (generationActionable) onGenerateBatch?.(generateCount);
+                                    }}
+                                    disabled={!onGoToH3Batch && !generationActionable}
+                                    title={onGoToH3Batch ? t("goToH3Batch") : generationBlockedMessage ?? (!canGenerate
                                         ? (shot.tabMode === "t2i_i2v"
                                             ? t("needFirstFrameTooltip")
                                             : t("needPromptInputTooltip"))
                                         : t("genVideoCandidatesTooltip", { count: generateCount }))}
                                     className="inline-flex items-center justify-center gap-1.5 rounded-full px-[13px] py-[7px] font-sans text-[0.75rem] font-semibold tracking-tight transition-all duration-fast ease-out-quart focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/55 disabled:cursor-not-allowed disabled:opacity-40 bg-primary text-on-accent shadow-[var(--btn-pri-glow),inset_0_1.5px_0_rgba(255,255,255,0.14)] hover:bg-primary-hover hover:-translate-y-px disabled:hover:translate-y-0"
                                 >
-                                    {generationBlockedMessage ? (
+                                    {onGoToH3Batch ? t("goToH3Batch") : generationBlockedMessage ? (
                                         <>
                                             {generationBlockedBusy ? <Loader2 size={14} className="animate-spin" strokeWidth={2} /> : null}
                                             <span>{generationBlockedMessage}</span>

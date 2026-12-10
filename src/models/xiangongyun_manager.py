@@ -249,6 +249,59 @@ class XiangongyunClient:
                 return True
         return False
 
+    @staticmethod
+    def _is_single_card_in_zhejiang_zone_1(instance: Dict[str, Any]) -> bool:
+        card_count = instance.get("gpu_used")
+        dc = instance.get("data_center_id")
+        return (
+            type(card_count) is int and card_count == 1
+            and (
+                (type(dc) is int and dc == 1)
+                or (dc is None and instance.get("data_center_name") == "浙江一区")
+            )
+        )
+
+    @classmethod
+    def is_formal_48g_instance(cls, instance: Dict[str, Any]) -> bool:
+        """Verify the running hardware reported after a formal boot."""
+        model = str(instance.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
+        return (
+            instance.get("status") == "running"
+            and model == "rtx 4090 d 48g"
+            and cls._is_single_card_in_zhejiang_zone_1(instance)
+        )
+
+    @classmethod
+    def is_formal_48g_stopped_instance(cls, instance: Dict[str, Any]) -> bool:
+        model = str(instance.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
+        return (instance.get("status") == "shutdown"
+                and model in {"rtx 4090 d", "rtx 4090 d 24g", "rtx 4090 d 48g"}
+                and cls._is_single_card_in_zhejiang_zone_1(instance))
+
+    def formal_48g_preflight(self, instance: Dict[str, Any]) -> str | None:
+        """Check a stopped instance and confirm Zhejiang Zone 1 has exact 48 GB stock."""
+        if not self.is_formal_48g_stopped_instance(instance):
+            return "H3 48 GB 要求浙江一区原单卡实例已关机"
+        return self.formal_48g_stock_blocker()
+
+    def formal_48g_stock_blocker(self) -> str | None:
+        for gpu in self.list_gpus():
+            model = str(gpu.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
+            memory = gpu.get("gpu_memory")
+            if model != "rtx 4090 d 48g" or type(memory) is not int or memory != 48:
+                continue
+            centers = gpu.get("data_centers")
+            if not isinstance(centers, list):
+                continue
+            for center in centers:
+                if not isinstance(center, dict):
+                    continue
+                dc = center.get("data_center_id")
+                available = center.get("available")
+                if type(dc) is int and dc == 1 and type(available) is int and available > 0:
+                    return None
+        return "浙江一区 RTX 4090 D 48G 无可核实库存"
+
     def pilot_preflight(self, instance):
         """Gate one pilot boot on instance facts, the hourly cap, balance and same-datacenter stock.
 

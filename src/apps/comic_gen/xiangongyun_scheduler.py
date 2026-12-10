@@ -11,7 +11,10 @@ from decimal import Decimal, InvalidOperation
 
 from ...models.xiangongyun_manager import STOPPED_STATES, XiangongyunClient, XiangongyunManagerError
 from ...models.xiangongyun import H3GenerationUncertain
-from ...models.xiangongyun_comfyui import (ComfyH3Client, ComfyPending, ComfyTerminalError, PREFIX, batch_contract, formal_48g_instance, pilot_instance, reference_bytes, reference_digest)
+from ...models.xiangongyun_comfyui import (
+    ComfyH3Client, ComfyPending, ComfyTerminalError, PREFIX, batch_contract, formal_48g_instance,
+    personal_formal_48g_enabled, personal_formal_48g_instance_allowed, pilot_instance, reference_bytes, reference_digest,
+)
 
 logger = logging.getLogger(__name__)
 PUBLIC = ('batch_id', 'project_id', 'instance_id', 'frame_ids', 'task_ids', 'auto_shutdown',
@@ -69,7 +72,7 @@ class H3Queue:
             row = db.execute('SELECT payload FROM batches WHERE id=?', (batch_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def active(self, project):
+    def active(self, project, actor=None):
         with self.db() as db:
             rows = [r for r in self.rows(db) if r['project_id'] == project and r['phase'] != 'admitting'
                     and (not r.get('formal_48g') or r['actor'] == actor)]
@@ -83,11 +86,12 @@ class H3Queue:
     def formal_receipt(self, row):
         return {**self.public(row), 'client_request_id': row['key']}
 
-    def formal_status(self, project, actor):
+    def formal_status(self, project, actor, *, personal_only=False):
         with self.db() as db:
             rows = self.rows(db)
         owned = [row for row in rows if row.get('formal_48g') and row['phase'] != 'admitting'
-                 and (row['project_id'], row['actor']) == (project, actor)]
+                 and (row['project_id'], row['actor']) == (project, actor)
+                 and (not personal_only or row.get('personal_formal_48g'))]
         return (self.formal_receipt(owned[-1]) if owned else None,
                 any(self.paid_batch_blocks(row) for row in rows))
 
@@ -311,7 +315,9 @@ class H3Queue:
                 else:
                     ready = contract.accepts(instance) and instance.get('status') == 'running'
                 if ready:
-                    self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']), comfy_factory=comfy_factory)
+                    self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']),
+                                   comfy_factory=comfy_factory,
+                                   admission_active=(lambda: self.formal_dispatch_allowed(resolve, row)) if formal else None)
                 else:
                     self.update(row, current_step='等待原 H3 实例状态核验')
                 continue
@@ -419,6 +425,9 @@ class H3Queue:
 
     @staticmethod
     def formal_binding_active(env, row):
+        if row.get('personal_formal_48g'):
+            return (personal_formal_48g_enabled(env, row['project_id'])
+                    and personal_formal_48g_instance_allowed(env, row['requested_instance']))
         try:
             return formal_48g_instance(env, row['actor'], row['project_id']) == row['requested_instance']
         except XiangongyunManagerError:
@@ -445,7 +454,17 @@ class H3Queue:
             instance = client.get_instance(iid) or {}
         except Exception:
             instance = {}
-        if row.get('pilot') or row.get('admission_only'):
+        if formal:
+            try:
+                reason = self.formal_blocker(client, contract, iid, instance)
+                if not reason and (self.stop.is_set() or (admission_active and not admission_active())):
+                    reason = 'H3 48G 正式入口已停接'
+            except Exception:
+                reason = '无法复核 H3 48G 实例及库存'
+            if reason:
+                self.fail(pipeline, row, reason)
+                return
+        elif row.get('pilot') or row.get('admission_only'):
             try:
                 reason = self.pilot_blocker(client, contract, iid, instance)
             except Exception:
@@ -492,7 +511,8 @@ class H3Queue:
             return
         if row.get('protocol') == 'comfyui':
             self.update(row, phase='comfy_next', status='running')
-            self.run_comfy(pipeline, row, contract, client, endpoint, comfy_factory=comfy_factory)
+            self.run_comfy(pipeline, row, contract, client, endpoint, comfy_factory=comfy_factory,
+                           admission_active=admission_active)
             return
         for n, task in enumerate(row['task_ids'], 1):
             if self.stop.is_set():
@@ -520,7 +540,7 @@ class H3Queue:
             self.update(row, completed_count=n)
         self.finish(row, client, 'completed', None)
 
-    def run_comfy(self, pipeline, row, contract, client, endpoint, *, comfy_factory=None):
+    def run_comfy(self, pipeline, row, contract, client, endpoint, *, comfy_factory=None, admission_active=None):
         pid = row['project_id']
         index = row['completed_count']
         if index == len(row['task_ids']):
@@ -541,6 +561,13 @@ class H3Queue:
                 if [reference_digest(data) for _, data in images] != row['references'][tid]:
                     raise ValueError('H3 参考图已变化；未提交生成')
                 graph = provider.prepare(task, images)
+                if row.get('formal_48g'):
+                    try:
+                        allowed = not self.stop.is_set() and (not admission_active or admission_active())
+                    except Exception:
+                        allowed = False
+                    if not allowed:
+                        raise ValueError('H3 48G 正式入口已停接；未提交生成')
                 self.update(row, phase='comfy_submitting', current_task=tid, current_step='正在提交 H3 工作流')
                 prompt_id = provider.submit(graph)
                 if not prompt_id:

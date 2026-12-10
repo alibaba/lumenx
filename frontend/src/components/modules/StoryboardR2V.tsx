@@ -7,6 +7,7 @@ import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
 import { useTranslations } from "next-intl";
 import { useProjectStore, type Project } from "@/store/projectStore";
 import { API_URL, api, crudApi, type ComputeRouteAdmissionRequest, type ComputeRoutePreviewRequest, type VideoTask, type RefineSSEEvent } from "@/lib/api";
+import { usePlatformStore } from "@/store/platformStore";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntimeEnvironment, subscribeRuntimeEnvironment, type RuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { getAssetUrl } from "@/lib/utils";
 import { selectedVariantUrl } from "@/lib/characterImage";
@@ -162,7 +163,9 @@ export default function StoryboardR2V() {
 function StoryboardR2VSession() {
     const currentProject = useProjectStore((state) => state.currentProject);
     const t = useTranslations("storyboardR2V");
-    const [h3Status, setH3Status] = useState<{ projectId: string; automatic: boolean } | null>(null);
+    const [h3Status, setH3Status] = useState<{ projectId: string; automatic: boolean; personalFormal?: boolean; accountId?: string } | null>(null);
+    const h3AccountId = usePlatformStore(state => state.user?.id);
+    const h3BatchBarRef = useRef<HTMLDivElement>(null);
     const tStep = useTranslations("stepHeader");
     const tCommand = useTranslations('frameCommands');
     const projectId = currentProject?.id;
@@ -1561,7 +1564,7 @@ function StoryboardR2VSession() {
         const frameId = shot.id;
         const tabMode = shot.tabMode;
         const requestedModel = params?.model ?? (tabMode === "direct_r2v" ? videoConfig.r2vModel : videoConfig.model);
-        if (/^(xiangongyun|h3(?:$|[-/]))/i.test(requestedModel) && !(h3Status?.projectId === projectId && h3Status?.automatic)) return;
+        if (/^(xiangongyun|h3(?:$|[-/]))/i.test(requestedModel) && !(h3Status?.projectId === projectId && h3Status?.accountId === h3AccountId && h3Status?.automatic)) return;
         const actionEnvironment = requireActiveRuntimeEnvironment();
         const operation = `video-submit:${encodeURIComponent(actionEnvironment.key)}:${encodeURIComponent(projectId)}:${encodeURIComponent(frameId)}`;
         const store = useProjectStore.getState();
@@ -1919,7 +1922,7 @@ function StoryboardR2VSession() {
         } finally {
             store.setRunningOp(operation, false);
         }
-    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, h3Status, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
+    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, h3Status, h3AccountId, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
 
     // Project-level task refresh: when any task on any shot is in
     // flight, refetch the whole project every 5s. The candidates
@@ -2696,30 +2699,34 @@ function StoryboardR2VSession() {
                     </div>
                 )}
                 {isXiangongyunModel && currentProject && (
-                    <XiangongyunBatchBar
-                        key={`${currentProject.id}:${currentProject.readEnvironment}`}
-                        projectId={currentProject.id}
-                        onCapability={setH3Status}
-                        selectedShotIds={selectedShotIds}
-                        onSelectAllShots={handleSelectAllShots}
-                        onClearSelection={handleClearSelection}
-                        totalShotsCount={shots.length}
-                        shots={shots}
-                        currentModel={activeVideoModelId}
-                        resolveShotSettings={(id) => {
-                            const shot = shots.find(item => item.id === id);
-                            if (!shot) return undefined;
-                            const params = paramsStateForShot(shot, activeVideoModelId);
-                            return { duration: params.duration, resolution: params.resolution };
-                        }}
-                        blockedReason={generationBlockedState()?.message}
-                        resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
-                        onRefreshProject={() => {
-                            if (currentProject?.id) {
-                                void readProjectOnce(currentProject.id);
-                            }
-                        }}
-                    />
+                    <div ref={h3BatchBarRef} tabIndex={-1}>
+                        <XiangongyunBatchBar
+                            key={`${currentProject.id}:${currentProject.readEnvironment}:${h3AccountId ?? ""}`}
+                            accountId={h3AccountId}
+                            projectId={currentProject.id}
+                            readEnvironment={currentProject.readEnvironment}
+                            onCapability={setH3Status}
+                            selectedShotIds={selectedShotIds}
+                            onSelectAllShots={handleSelectAllShots}
+                            onClearSelection={handleClearSelection}
+                            totalShotsCount={shots.length}
+                            shots={shots}
+                            currentModel={activeVideoModelId}
+                            resolveShotSettings={(id) => {
+                                const shot = shots.find(item => item.id === id);
+                                if (!shot) return undefined;
+                                const params = paramsStateForShot(shot, activeVideoModelId);
+                                return { duration: params.duration, resolution: params.resolution };
+                            }}
+                            blockedReason={generationBlockedState()?.message}
+                            resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
+                            onRefreshProject={() => {
+                                if (currentProject?.id) {
+                                    void readProjectOnce(currentProject.id);
+                                }
+                            }}
+                        />
+                    </div>
                 )}
                 {shots.map((shot, index) => {
                     const shotTasks = tasksForShot(shot);
@@ -2786,8 +2793,14 @@ function StoryboardR2VSession() {
                             }
                             onSetGenerateCount={(n) => handleShotParamsChange(shot, { ...paramsState, count: n })}
                             onGenerateBatch={(n) => generateVideoBatch(index, n, paramsState)}
-                            generationBlockedMessage={generationBlockedState()?.message ?? (isXiangongyunModel && !(h3Status?.projectId === projectId && h3Status?.automatic) ? t("h3AutomaticUnavailable") : undefined)}
+                            generationBlockedMessage={generationBlockedState()?.message ?? (isXiangongyunModel && !(h3Status?.projectId === projectId && h3Status?.accountId === h3AccountId && h3Status?.automatic) ? t("h3AutomaticUnavailable") : undefined)}
                             generationBlockedBusy={generationBlockedState()?.busy}
+                            onGoToH3Batch={isXiangongyunModel && h3Status?.projectId === projectId
+                                && h3Status?.accountId === h3AccountId && h3Status?.personalFormal ? () => {
+                                    setSelectedShotIds([shot.id]);
+                                    h3BatchBarRef.current?.scrollIntoView?.({ block: "nearest" });
+                                    h3BatchBarRef.current?.focus({ preventScroll: true });
+                                } : undefined}
                             inFlightCount={shotInFlight}
                             onRefineFrame={() => handleRefineFrame(shot.id)}
                             onUnpinVideo={() => changeActiveVideo(shot.id, null)}

@@ -16,7 +16,8 @@ const TERMINAL_BATCH_STATES = ["completed", "failed", "cancelled"];
 interface XiangongyunBatchBarProps {
     projectId: string;
     readEnvironment?: string;
-    onCapability?: (status: { projectId: string; automatic: boolean }) => void;
+    accountId?: string;
+    onCapability?: (status: { projectId: string; automatic: boolean; personalFormal?: boolean; accountId?: string }) => void;
     selectedShotIds: string[];
     onSelectAllShots: (maxLimit?: number) => void;
     onClearSelection: () => void;
@@ -82,6 +83,7 @@ function batchInProgress(batch: XiangongyunBatchStatus, staging: boolean, formal
 export default function XiangongyunBatchBar({
     projectId,
     readEnvironment,
+    accountId,
     selectedShotIds,
     onSelectAllShots,
     onClearSelection,
@@ -96,6 +98,7 @@ export default function XiangongyunBatchBar({
 }: XiangongyunBatchBarProps) {
     const [serverStatus, setServerStatus] = useState<XiangongyunServerStatusResponse | null>(null);
     const [loadingStatus, setLoadingStatus] = useState(false);
+    const [chosenInstanceId, setChosenInstanceId] = useState("");
     const [autoShutdown, setAutoShutdown] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [uncertainProject, setUncertainProject] = useState<string | null>(null);
@@ -111,10 +114,14 @@ export default function XiangongyunBatchBar({
     const formalBatchId = useRef<string | null>(null);
     const refreshProject = useRef(onRefreshProject);
     refreshProject.current = onRefreshProject;
-    const formalScope = JSON.stringify([readEnvironment, projectId]);
+    const formalScope = JSON.stringify(accountId ? [readEnvironment, projectId, accountId] : [readEnvironment, projectId]);
     const capability = serverStatus?.capability;
     const staging = capability?.staging === true;
     const formal = !staging && capability?.formal_48g === true;
+    const personalFormal = formal && capability.personal_formal_48g === true;
+    const instances = serverStatus?.instances;
+    const formalInstanceId = instances?.length === 1 ? instances[0].id
+        : instances?.find(instance => instance.id === chosenInstanceId)?.id ?? "";
     const restricted = staging || formal;
     const limit = restricted ? 1 : 10;
     const trackFormalBatch = formal || Boolean(activeBatch && activeBatch.batch_id === formalBatchId.current);
@@ -132,6 +139,7 @@ export default function XiangongyunBatchBar({
     const canSubmit = Boolean(serverStatus?.verified && capability?.contract_configured && !blockedReason
         && !submitting && !isBatchActive && !formalPending && uncertainProject !== projectId
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
+        && (!personalFormal || Boolean(accountId && formalInstanceId))
         && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
         && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL && formalReferenceReady)));
 
@@ -153,7 +161,9 @@ export default function XiangongyunBatchBar({
                 refreshProject.current?.();
             }
             onCapability?.({ projectId, automatic: !data.capability?.staging && !data.capability?.formal_48g
-                && (!pendingFormal || recovered) && Boolean(data.capability?.standalone) });
+                && (!pendingFormal || recovered) && Boolean(data.capability?.standalone),
+                ...(data.capability?.personal_formal_48g ? { personalFormal: true } : {}),
+                ...(accountId ? { accountId } : {}) });
             if (data.capability?.staging) {
                 const pending = pendingStagingKey.current ?? stagingRequestKey(projectId);
                 if (pending && data.active_batch?.client_request_id === pending) {
@@ -172,12 +182,12 @@ export default function XiangongyunBatchBar({
             if (sequence !== statusSequence.current) return;
             setServerStatus(previous => previous?.capability?.formal_48g ? { ...previous, verified: false } : null);
             setFormalPending(Boolean(pendingFormalRequest.current ?? formalRequestKey(formalScope)));
-            onCapability?.({ projectId, automatic: false });
+            onCapability?.({ projectId, automatic: false, ...(accountId ? { accountId } : {}) });
             console.error("Failed to load Xiangongyun server status:", err);
         } finally {
             if (sequence === statusSequence.current) setLoadingStatus(false);
         }
-    }, [projectId, formalScope, onCapability]);
+    }, [projectId, formalScope, onCapability, accountId]);
 
     useEffect(() => {
         mounted.current = true;
@@ -261,6 +271,7 @@ export default function XiangongyunBatchBar({
             client_request_id: requestId,
             auto_shutdown: release,
             model: currentModel,
+            ...(personalFormal ? { formal_mode: "personal", instance_id: formalInstanceId } : {}),
         };
         submissionLock.current = true;
         setSubmitting(true);
@@ -430,6 +441,19 @@ export default function XiangongyunBatchBar({
             {formal && (!serverStatus?.verified || !capability.contract_configured) && <p role="status">无法核验 H3 48G 算力配置。</p>}
             {formal && capability.reservation_blocked && !capability.pilot_blocker && <p role="status">H3 48G 算力正在保留，待确认释放后可提交。</p>}
             {formal && capability.pilot_blocker && <p role="status">{capability.pilot_blocker}</p>}
+            {personalFormal && capability.formal_blocker_code === "credential_required" && (
+                <a className="text-sm text-emerald-300 underline" href="#/platform?section=xiangongyun">绑定仙宫云账号</a>
+            )}
+            {personalFormal && instances && instances.length > 0 && (
+                <label className="my-2 flex flex-wrap items-center gap-2 text-xs text-slate-200">
+                    仙宫云实例
+                    <select className="rounded bg-slate-800 px-2 py-1" value={formalInstanceId}
+                        onChange={event => setChosenInstanceId(event.target.value)} disabled={submitting || formalPending}>
+                        <option value="" disabled>选择实例</option>
+                        {instances.map(instance => <option key={instance.id} value={instance.id}>{instance.name} ({instance.id})</option>)}
+                    </select>
+                </label>
+            )}
             {formal && currentModel !== H3_R2V_MODEL && <p role="status">请选择 H3 R2V 模型。</p>}
             {formal && selectedShotIds.length === 1 && !formalReferenceReady && <p role="status">H3 48G 需要一张已保存参考图。</p>}
 

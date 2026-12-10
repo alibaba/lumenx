@@ -1753,6 +1753,7 @@
     "computeRoutePreviewReadOnly": "Read-only · no charge",
     "computeRoutePreviewFailed": "Route estimate unavailable",
     "savingGenerationSettings": "Saving generation settings…",
+    "goToH3Batch": "Go to H3 48G batch",
     "h3AutomaticUnavailable": "No verified automatic H3 route. Use the WebUI or check the compute status.",
     "generationSettingsBlocked": "Resolve unsaved shot edits before generating.",
     "t2iUploadErrNotFound": "This shot isn't saved yet — add a description before uploading a first frame.",

@@ -458,7 +458,7 @@ export interface XiangongyunBatchStatus {
 
 export interface XiangongyunServerStatusResponse {
     capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
-        staging?: boolean; formal_48g?: boolean; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null };
+        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];
@@ -478,6 +478,7 @@ export interface XiangongyunBatchGenerateItem {
 
 export interface XiangongyunBatchGenerateRequest {
     items: XiangongyunBatchGenerateItem[];
+    formal_mode?: "personal";
     client_request_id?: string;
     instance_id?: string;
     auto_shutdown?: boolean;
