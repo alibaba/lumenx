@@ -1,16 +1,21 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
-import { Server, Power, Loader2, CheckCircle2, AlertTriangle, Play, RefreshCw, XCircle } from "lucide-react";
+import { Server, Power, Loader2, AlertTriangle, Play, RefreshCw } from "lucide-react";
 import {
     api,
     type XiangongyunServerStatusResponse,
     type XiangongyunBatchStatus,
+    type XiangongyunBatchGenerateRequest,
 } from "@/lib/api";
 import { toast } from "@/store/toastStore";
 
+const H3_R2V_MODEL = "xiangongyun-h3-r2v";
+const TERMINAL_BATCH_STATES = ["completed", "failed", "cancelled"];
+
 interface XiangongyunBatchBarProps {
     projectId: string;
+    readEnvironment?: string;
     onCapability?: (status: { projectId: string; automatic: boolean }) => void;
     selectedShotIds: string[];
     onSelectAllShots: (maxLimit?: number) => void;
@@ -43,18 +48,43 @@ function stagingRequestKey(projectId: string, value?: string | null) {
     return null;
 }
 
-function batchInProgress(batch: XiangongyunBatchStatus, staging: boolean) {
-    if (staging) return batch.release_status !== "released" && batch.release_status !== "not_started";
+type IdentifiedBatchRequest = XiangongyunBatchGenerateRequest & { client_request_id: string };
+
+function formalRequestKey(scope: string, payload?: IdentifiedBatchRequest | null): string | null {
+    const key = `h3-formal-48g-pending:${scope}`;
+    try {
+        if (payload === null) sessionStorage.removeItem(key);
+        else if (payload) sessionStorage.setItem(key, JSON.stringify(payload));
+        else {
+            const stored = sessionStorage.getItem(key);
+            if (stored) {
+                const requestId = JSON.parse(stored)?.client_request_id;
+                if (typeof requestId === "string" && requestId) return requestId;
+            }
+        }
+    } catch {
+        // The mounted batch bar still retains the pending request in memory.
+    }
+    return null;
+}
+
+function releaseNeedsConfirmation(batch: XiangongyunBatchStatus) {
+    return batch.release_status !== "released" && batch.release_status !== "not_started";
+}
+
+function batchInProgress(batch: XiangongyunBatchStatus, staging: boolean, formal: boolean) {
+    if (staging) return releaseNeedsConfirmation(batch);
+    if (formal) return !TERMINAL_BATCH_STATES.includes(batch.status) || releaseNeedsConfirmation(batch);
     return ["queued", "booting", "running"].includes(batch.status)
         || ["pending", "releasing", "release_failed", "release_unconfirmed"].includes(batch.release_status ?? "");
 }
 
 export default function XiangongyunBatchBar({
     projectId,
+    readEnvironment,
     selectedShotIds,
     onSelectAllShots,
     onClearSelection,
-    totalShotsCount,
     shots,
     currentModel,
     resolveShotSettings,
@@ -69,6 +99,7 @@ export default function XiangongyunBatchBar({
     const [autoShutdown, setAutoShutdown] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [uncertainProject, setUncertainProject] = useState<string | null>(null);
+    const [formalPending, setFormalPending] = useState(false);
     const [activeBatch, setActiveBatch] = useState<XiangongyunBatchStatus | null>(null);
     const [shuttingDown, setShuttingDown] = useState(false);
 
@@ -76,14 +107,33 @@ export default function XiangongyunBatchBar({
     const submissionLock = useRef(false);
     const mounted = useRef(false);
     const pendingStagingKey = useRef<string | null>(null);
-    const staging = serverStatus?.capability?.staging === true;
-    const limit = staging ? 1 : 10;
-    const isBatchActive = Boolean(activeBatch && batchInProgress(activeBatch, staging));
-    const canSubmit = Boolean(serverStatus?.verified && serverStatus.capability?.contract_configured && !blockedReason
-        && !submitting && !isBatchActive && uncertainProject !== projectId
+    const pendingFormalRequest = useRef<IdentifiedBatchRequest | null>(null);
+    const formalBatchId = useRef<string | null>(null);
+    const refreshProject = useRef(onRefreshProject);
+    refreshProject.current = onRefreshProject;
+    const formalScope = JSON.stringify([readEnvironment, projectId]);
+    const capability = serverStatus?.capability;
+    const staging = capability?.staging === true;
+    const formal = !staging && capability?.formal_48g === true;
+    const restricted = staging || formal;
+    const limit = restricted ? 1 : 10;
+    const trackFormalBatch = formal || Boolean(activeBatch && activeBatch.batch_id === formalBatchId.current);
+    const isBatchActive = Boolean(activeBatch && batchInProgress(activeBatch, staging, trackFormalBatch));
+    const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
+    const referenceUrls = (shot: typeof shots[number], r2v: boolean): string[] => {
+        const resolved = r2v && resolveReferenceUrls ? resolveReferenceUrls(shot) : (shot.reference_image_urls || []);
+        // R2V ignores image_url. Use the saved active image if no tagged assets resolve.
+        const fallback = shot.t2iImageUrl || shot.t2i_image_url || shot.imageUrl || shot.image_url;
+        return resolved.length ? Array.from(new Set<string>(resolved)) : r2v && fallback ? [fallback] : [];
+    };
+    const formalRefs = formal && selectedShots.length === 1 ? referenceUrls(selectedShots[0], true) : [];
+    const formalReferenceReady = formalRefs.length === 1 && Boolean(formalRefs[0].trim());
+    const admissionReady = capability?.admission_open === true && capability.reservation_blocked === false;
+    const canSubmit = Boolean(serverStatus?.verified && capability?.contract_configured && !blockedReason
+        && !submitting && !isBatchActive && !formalPending && uncertainProject !== projectId
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
-        && (!staging || (serverStatus.capability.admission_open && !serverStatus.capability.reservation_blocked
-            && currentModel === "xiangongyun-h3-r2v")));
+        && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
+        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL && formalReferenceReady)));
 
     const refreshServerStatus = useCallback(async () => {
         if (!projectId || !mounted.current) return;
@@ -93,7 +143,17 @@ export default function XiangongyunBatchBar({
             const data = await api.getXiangongyunServerStatus(projectId);
             if (sequence !== statusSequence.current) return;
             setServerStatus(data);
-            onCapability?.({ projectId, automatic: !data.capability?.staging && Boolean(data.capability?.standalone) });
+            const pendingFormal = pendingFormalRequest.current?.client_request_id ?? formalRequestKey(formalScope);
+            const recovered = Boolean(pendingFormal && data.active_batch?.client_request_id === pendingFormal);
+            setFormalPending(Boolean(pendingFormal) && !recovered);
+            if (recovered && data.active_batch) {
+                pendingFormalRequest.current = null;
+                if (formalRequestKey(formalScope) === pendingFormal) formalRequestKey(formalScope, null);
+                formalBatchId.current = data.active_batch.batch_id;
+                refreshProject.current?.();
+            }
+            onCapability?.({ projectId, automatic: !data.capability?.staging && !data.capability?.formal_48g
+                && (!pendingFormal || recovered) && Boolean(data.capability?.standalone) });
             if (data.capability?.staging) {
                 const pending = pendingStagingKey.current ?? stagingRequestKey(projectId);
                 if (pending && data.active_batch?.client_request_id === pending) {
@@ -105,17 +165,19 @@ export default function XiangongyunBatchBar({
                 }
             }
             if (data.active_batch) {
+                if (data.capability?.formal_48g) formalBatchId.current = data.active_batch.batch_id;
                 setActiveBatch(data.active_batch);
             }
         } catch (err: any) {
             if (sequence !== statusSequence.current) return;
-            setServerStatus(null);
+            setServerStatus(previous => previous?.capability?.formal_48g ? { ...previous, verified: false } : null);
+            setFormalPending(Boolean(pendingFormalRequest.current ?? formalRequestKey(formalScope)));
             onCapability?.({ projectId, automatic: false });
             console.error("Failed to load Xiangongyun server status:", err);
         } finally {
             if (sequence === statusSequence.current) setLoadingStatus(false);
         }
-    }, [projectId, onCapability]);
+    }, [projectId, formalScope, onCapability]);
 
     useEffect(() => {
         mounted.current = true;
@@ -130,8 +192,8 @@ export default function XiangongyunBatchBar({
 
     // Poll active batch progress
     useEffect(() => {
-        if (!activeBatch || (staging ? !batchInProgress(activeBatch, true)
-            : ["completed", "failed", "cancelled"].includes(activeBatch.status)
+        if (!activeBatch || (staging || trackFormalBatch ? !batchInProgress(activeBatch, staging, trackFormalBatch)
+            : TERMINAL_BATCH_STATES.includes(activeBatch.status)
                 && !["releasing", "pending"].includes(activeBatch.release_status ?? ""))) {
             return;
         }
@@ -142,15 +204,13 @@ export default function XiangongyunBatchBar({
                 const fresh = await api.getXiangongyunBatchStatus(projectId, activeBatch.batch_id);
                 if (!current) return;
                 setActiveBatch(fresh);
-                if (staging && !batchInProgress(fresh, true)) void refreshServerStatus();
-                if (fresh.status === "completed" && activeBatch.status !== "completed") {
-                    toast.success("仙宫云批次已全部生成完成！");
-                    refreshServerStatus();
-                    onRefreshProject?.();
-                } else if (fresh.status === "failed" && activeBatch.status !== "failed") {
-                    toast.error(`仙宫云批次执行失败: ${fresh.error || "未知异常"}`);
-                    refreshServerStatus();
-                    onRefreshProject?.();
+                const completed = fresh.status === "completed" && activeBatch.status !== "completed";
+                const failed = fresh.status === "failed" && activeBatch.status !== "failed";
+                if (completed) toast.success("仙宫云批次已全部生成完成！");
+                if (failed) toast.error(`仙宫云批次执行失败: ${fresh.error || "未知异常"}`);
+                if (completed || failed) refreshProject.current?.();
+                if (completed || failed || ((staging || trackFormalBatch) && !batchInProgress(fresh, staging, trackFormalBatch))) {
+                    void refreshServerStatus();
                 }
             } catch (err) {
                 if (!current) return;
@@ -160,33 +220,30 @@ export default function XiangongyunBatchBar({
         }, 1500);
 
         return () => { current = false; clearTimeout(pollTimer); };
-    }, [activeBatch, projectId, refreshServerStatus, onRefreshProject, staging]);
+    }, [activeBatch, projectId, refreshServerStatus, staging, trackFormalBatch]);
 
     const handleBatchGenerate = async () => {
         if (!canSubmit || submissionLock.current) return;
-        if (!staging && (serverStatus?.balance ?? 0) <= 0) {
+        if (pendingFormalRequest.current ?? formalRequestKey(formalScope)) {
+            setFormalPending(true);
+            void refreshServerStatus();
+            return;
+        }
+        if (!restricted && (serverStatus?.balance ?? 0) <= 0) {
             toast.warning(`仙宫云余额不足 (当前: ¥${serverStatus?.balance?.toFixed(2) ?? '0.00'})，请先在仙宫云充值`);
             return;
         }
 
-        const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
         const items = selectedShots.map(s => {
-            const genMode = (currentModel.endsWith("-r2v") ? "r2v" : "i2v") as "r2v" | "i2v";
-            const resolvedRefs = genMode === "r2v" && resolveReferenceUrls ? resolveReferenceUrls(s) : (s.reference_image_urls || []);
-            // R2V must receive the saved storyboard/T2I image as a reference.
-            // The backend intentionally ignores image_url for R2V, so only use
-            // the frame image as a fallback when no tagged asset resolved.
-            const fallbackRef = s.t2iImageUrl || s.t2i_image_url || s.imageUrl || s.image_url || "";
-            const refs = resolvedRefs.length > 0
-                ? Array.from(new Set(resolvedRefs))
-                : (genMode === "r2v" && fallbackRef ? [fallbackRef] : []);
+            const genMode = currentModel.endsWith("-r2v") ? "r2v" as const : "i2v" as const;
+            const refs = formal ? formalRefs : referenceUrls(s, genMode === "r2v");
             const settings = resolveShotSettings(s.id);
             return {
                 frame_id: s.id,
                 prompt: s.prompt + (settings?.singleShot ? "\nOne continuous take from start to finish: no cuts, transitions, or camera-angle jumps." : ""),
-                image_url: s.imageUrl || s.image_url || "",
-                duration: settings?.duration ?? 5,
-                resolution: settings?.resolution ?? "768p",
+                image_url: formal ? "" : s.imageUrl || s.image_url || "",
+                duration: formal ? 15 : settings?.duration ?? 5,
+                resolution: formal ? "768p" : settings?.resolution ?? "768p",
                 generation_mode: genMode,
                 // Staging resolves the saved media from the committed frame and prompt tags.
                 ...(!staging && refs.length > 0 ? { reference_image_urls: refs } : {}),
@@ -198,30 +255,43 @@ export default function XiangongyunBatchBar({
             return;
         }
         const requestId = globalThis.crypto.randomUUID();
-        const release = staging || autoShutdown;
+        const release = restricted || autoShutdown;
+        const payload: IdentifiedBatchRequest = {
+            items,
+            client_request_id: requestId,
+            auto_shutdown: release,
+            model: currentModel,
+        };
         submissionLock.current = true;
         setSubmitting(true);
         if (staging) {
             pendingStagingKey.current = requestId;
             stagingRequestKey(projectId, requestId);
         }
+        if (formal) {
+            pendingFormalRequest.current = payload;
+            formalRequestKey(formalScope, payload);
+        }
         try {
-            const resp = await api.batchGenerateXiangongyun(projectId, {
-                items,
-                client_request_id: requestId,
-                auto_shutdown: release,
-                model: currentModel,
-            }, ...(staging ? [true] : []));
-            if (staging) {
+            const resp = await api.batchGenerateXiangongyun(projectId, payload, ...(staging ? [true] : []));
+            if (restricted) {
                 statusSequence.current++;
                 setLoadingStatus(false);
+            }
+            if (formal) {
+                pendingFormalRequest.current = null;
+                if (formalRequestKey(formalScope) === requestId) formalRequestKey(formalScope, null);
+                formalBatchId.current = resp.batch_id;
+                setFormalPending(false);
+            }
+            if (staging) {
                 pendingStagingKey.current = null;
                 stagingRequestKey(projectId, null);
                 setUncertainProject(null);
             }
             if (!mounted.current) return;
             toast.success(`已提交仙宫云批次，包含 ${resp.total_count} 个分镜视频`);
-            setActiveBatch({
+            setActiveBatch(previous => formal && previous?.batch_id === resp.batch_id ? previous : {
                 batch_id: resp.batch_id,
                 project_id: projectId,
                 instance_id: resp.instance_id,
@@ -229,6 +299,7 @@ export default function XiangongyunBatchBar({
                 task_ids: resp.task_ids,
                 auto_shutdown: release,
                 status: staging ? "admission_held" : resp.status === "queued" ? "queued" : "booting",
+                ...(formal ? { client_request_id: requestId } : {}),
                 current_step: staging ? "已接纳，等待预发布调度" : "等待兼容的 H3 算力",
                 completed_count: 0,
                 total_count: resp.total_count,
@@ -237,8 +308,13 @@ export default function XiangongyunBatchBar({
             onClearSelection();
             onRefreshProject?.();
         } catch (err: any) {
-            if (!err.response || err.response.status >= 500) {
-                setUncertainProject(projectId);
+            if (!err.response || err.response.status >= 500 || (formal && err.response.status === 408)) {
+                if (formal) {
+                    if (pendingFormalRequest.current?.client_request_id !== requestId) return;
+                    setFormalPending(true);
+                } else {
+                    setUncertainProject(projectId);
+                }
                 void refreshServerStatus();
                 toast.warning("批次接纳结果待确认，请核对批次和镜头任务，不要重复提交。");
                 return;
@@ -247,6 +323,12 @@ export default function XiangongyunBatchBar({
                 pendingStagingKey.current = null;
                 stagingRequestKey(projectId, null);
                 setUncertainProject(null);
+                void refreshServerStatus();
+            }
+            if (formal) {
+                pendingFormalRequest.current = null;
+                if (formalRequestKey(formalScope) === requestId) formalRequestKey(formalScope, null);
+                setFormalPending(false);
                 void refreshServerStatus();
             }
             const msg = err.response?.data?.detail || err.message || "提交仙宫云批次失败";
@@ -285,9 +367,9 @@ export default function XiangongyunBatchBar({
                 <div className="flex items-center gap-2 text-sm">
                     <Server className="w-4 h-4 text-emerald-400" />
                     <span className="font-semibold text-slate-100">仙宫云算力调度台</span>
-                    {staging ? (
+                    {restricted ? (
                         <span role="status" className="text-xs text-slate-300">
-                            H3 预发布 · {serverStatus.capability?.admission_open ? "接纳开放" : "暂停接纳"}
+                            {formal ? "H3 48G · 单镜 R2V · 15 秒 · 768p" : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
                         </span>
                     ) : serverStatus?.verified ? (
                         <>
@@ -320,7 +402,7 @@ export default function XiangongyunBatchBar({
                 </div>
 
                 <div className="flex items-center gap-2">
-                    {!staging && runningInstance && (
+                    {!restricted && runningInstance && (
                         <button
                             type="button"
                             onClick={handleShutdownServer}
@@ -344,7 +426,12 @@ export default function XiangongyunBatchBar({
                 </div>
             </div>
 
-            {uncertainProject === projectId && <p role="status">正在核对原批次接纳结果，重复提交已暂停。</p>}
+            {(formalPending || uncertainProject === projectId) && <p role="status">正在核对原批次接纳结果，重复提交已暂停。</p>}
+            {formal && (!serverStatus?.verified || !capability.contract_configured) && <p role="status">无法核验 H3 48G 算力配置。</p>}
+            {formal && capability.reservation_blocked && !capability.pilot_blocker && <p role="status">H3 48G 算力正在保留，待确认释放后可提交。</p>}
+            {formal && capability.pilot_blocker && <p role="status">{capability.pilot_blocker}</p>}
+            {formal && currentModel !== H3_R2V_MODEL && <p role="status">请选择 H3 R2V 模型。</p>}
+            {formal && selectedShotIds.length === 1 && !formalReferenceReady && <p role="status">H3 48G 需要一张已保存参考图。</p>}
 
             {/* Active Batch Progress Card (if running) */}
             {isBatchActive && (
@@ -400,8 +487,8 @@ export default function XiangongyunBatchBar({
                     <label className="flex items-center gap-1.5 cursor-pointer text-slate-300 select-none">
                         <input
                             type="checkbox"
-                            checked={staging || autoShutdown}
-                            disabled={staging}
+                            checked={restricted || autoShutdown}
+                            disabled={restricted}
                             onChange={(e) => setAutoShutdown(e.target.checked)}
                             className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-400/50 bg-slate-800"
                         />
@@ -423,7 +510,7 @@ export default function XiangongyunBatchBar({
                         ) : (
                             <>
                                 <Play className="w-3.5 h-3.5 fill-current" />
-                                {staging ? "提交 H3 预发布批次" : "启动服务器并批量生成"} ({selectedShotIds.length}/{limit})
+                                {formal ? "提交 H3 48G 批次" : staging ? "提交 H3 预发布批次" : "启动服务器并批量生成"} ({selectedShotIds.length}/{limit})
                             </>
                         )}
                     </button>

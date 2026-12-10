@@ -141,6 +141,20 @@ def pilot_instance(env, actor, project):
     return instance
 
 
+def formal_48g_instance(env, actor, project):
+    prefix = PREFIX + 'FORMAL_48G_'
+    if not project or project != env.get(prefix + 'PROJECT'):
+        return None
+    if not actor or actor != env.get(prefix + 'ACTOR') or env.get(prefix + 'ENABLED') != '1':
+        raise XiangongyunManagerError('H3 48G 正式入口已停接或当前账号未获授权')
+    instance = env.get(prefix + 'INSTANCE', '')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', instance):
+        raise XiangongyunManagerError('H3 48G 正式入口未绑定有效实例')
+    if pilot_instance(env, actor, project):
+        raise XiangongyunManagerError('H3 48G 正式入口与灰度绑定冲突')
+    return instance
+
+
 def batch_contract(env, protocol=None, *, selected=None):
     selected = selected or env.get('XIANGONGYUN_H3_BATCH_PROTOCOL', 'legacy')
     if selected not in {'legacy', 'comfyui'} or (protocol is not None and selected != protocol):

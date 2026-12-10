@@ -4849,12 +4849,16 @@ def _configure_h3_queue(app, pipeline):
         env = app.state.runtime_environment.snapshot()
         platform = getattr(app.state, "platform_service", None)
         if platform is None:
+            if row.get("formal_48g"):
+                return None, env
             return (env.get("XIANGONGYUN_ACCESS_TOKEN") or env.get("XIANGONG_ACCESS_TOKEN"), env)
         actor = row["actor"]
-        project = pipeline.read_committed_script(row["project_id"])
-        if not project or (project.owner_user_id != actor and not platform.is_project_bound(
-                user_id=actor, product="studio", project_id=row["project_id"])):
-            return None, env
+        cleanup = row.get("formal_48g") and row["phase"] in {"checking", "releasing", "observing_release"}
+        if not cleanup:
+            project = pipeline.read_committed_script(row["project_id"])
+            if not project or (project.owner_user_id != actor and not platform.is_project_bound(
+                    user_id=actor, product="studio", project_id=row["project_id"])):
+                return None, env
         return platform.resolve_xiangongyun_token({"id": actor}), env
 
     queue.start(pipeline, resolve)
@@ -5029,6 +5033,41 @@ class XiangongyunShutdownRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
 
 
+def _formal_h3_status(request, script_id, pipeline, env, actor):
+    from ...models.xiangongyun_comfyui import batch_contract, formal_48g_instance
+    from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
+
+    queue = request.app.state.h3_queue
+    active, blocked = queue.formal_status(script_id, actor)
+    capability = dict(formal_48g=True, protocol="comfyui", admission_open=False,
+                      reservation_blocked=blocked, account_bound=False, contract_configured=False,
+                      matching_instance=False, inference_ready=None, standalone=False)
+    verified = False
+    try:
+        instance_id = formal_48g_instance(env, actor, script_id)
+        _, contract = batch_contract(env, selected="comfyui")
+        capability["contract_configured"] = True
+        token = _xiangongyun_token(request)
+        capability["account_bound"] = bool(token)
+        if not token:
+            raise XiangongyunManagerError("未绑定仙宫云凭证")
+        if blocked:
+            capability["pilot_blocker"] = "H3 原批次尚未终结并确认释放"
+            verified = True
+        else:
+            base = env.get("XIANGONGYUN_OPEN_API_BASE")
+            client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
+            blocker = queue.formal_blocker(client, contract, instance_id)
+            capability.update(pilot_blocker=blocker, matching_instance=not blocker, admission_open=not blocker)
+            verified = True
+    except XiangongyunManagerError as exc:
+        capability["pilot_blocker"] = str(exc)
+    except Exception:
+        capability["pilot_blocker"] = "无法只读核验 H3 48G 算力"
+    return signed_response(dict(verified=verified, balance=None, instances=[],
+                                active_batch=active, capability=capability), runtime=pipeline)
+
+
 @router.get("/projects/{script_id}/xiangongyun/status")
 def get_xiangongyun_server_status(
     script_id: str,
@@ -5061,6 +5100,12 @@ def get_xiangongyun_server_status(
     token = _xiangongyun_token(request)
 
     env = _xiangongyun_env(request)
+    actor = get_request_user(request)
+    actor_id = actor["id"] if actor else None
+    if (getattr(request.app.state, "platform_service", None) is not None and
+            script_id == env.get(PREFIX + "FORMAL_48G_PROJECT")):
+        return _formal_h3_status(request, script_id, active_pipeline, env, actor_id)
+    token = _xiangongyun_token(request)
     standalone = getattr(request.app.state, "platform_service", None) is None and bool(env.get("XIANGONGYUN_H3_ENDPOINT"))
     try:
         protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
@@ -5076,7 +5121,7 @@ def get_xiangongyun_server_status(
         capability["workflow_digest"] = digest(contract.profile["workflow"])
     if pilot:
         capability["pilot_instance"] = pilot
-    active_batch = request.app.state.h3_queue.active(script_id)
+    active_batch = request.app.state.h3_queue.active(script_id, actor_id)
     if not token:
         return signed_response({
             "verified": False,
@@ -5149,9 +5194,14 @@ def get_xiangongyun_batch_status(
         return JSONResponse(queue.public(row))
     check_project_access(script_id, request, active_pipeline)
     queue = request.app.state.h3_queue
-    batch = queue.public(queue.get(batch_id))
-    if not batch or batch.get("project_id") != script_id:
+    row = queue.get(batch_id)
+    actor = get_request_user(request)
+    if (not row or row["project_id"] != script_id or
+            (row.get("formal_48g") and (not actor or row["actor"] != actor["id"] or row["phase"] == "admitting"))):
         raise HTTPException(status_code=404, detail="Batch not found")
+    batch = queue.public(row)
+    if row.get("formal_48g"):
+        batch["client_request_id"] = row["key"]
     return signed_response(batch, runtime=active_pipeline)
 
 
@@ -5172,6 +5222,24 @@ def create_xiangongyun_batch(
 
     check_project_access(script_id, request, active_pipeline)
     script = active_pipeline.read_committed_script(script_id)
+    from ...models.xiangongyun_comfyui import PREFIX, batch_contract, formal_48g_instance
+    from ...models.xiangongyun_manager import XiangongyunManagerError
+    from .xiangongyun_scheduler import H3QueueConflict, digest
+
+    env = _xiangongyun_env(request)
+    actor = get_request_user(request)
+    formal_instance = None
+    if getattr(request.app.state, "platform_service", None) is not None:
+        actor_id = actor["id"] if actor else None
+        queue = request.app.state.h3_queue
+        try:
+            replay = queue.formal_replay(script_id, actor_id, batch_req.client_request_id,
+                                         digest(batch_req.model_dump(exclude={"client_request_id"})))
+            if replay:
+                return _h3_admission_response(active_pipeline, queue, replay)
+            formal_instance = formal_48g_instance(env, actor_id, script_id)
+        except (H3QueueConflict, XiangongyunManagerError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     token = _xiangongyun_token(request)
 
     if not token:
@@ -5182,6 +5250,10 @@ def create_xiangongyun_batch(
         raise HTTPException(status_code=422, detail="此批次仅支持仙宫云 H3 模型")
     env = _xiangongyun_env(request)
     try:
+        if formal_instance:
+            protocol, contract = batch_contract(env, selected="comfyui")
+            return _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
+                                           env, protocol, contract, formal_instance, formal_48g=True)
         protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
     except XiangongyunManagerError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -5246,17 +5318,24 @@ def create_xiangongyun_staging_admission(
 
 def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
                             env, protocol, contract, pilot, *, staging_queue=None, readonly=None,
-                            budget_limits=None):
+                            budget_limits=None, formal_48g=False):
     from decimal import Decimal
     from ...models.xiangongyun_manager import XiangongyunClient
     from ...models.xiangongyun_comfyui import reference_bytes, reference_digest
     from .xiangongyun_scheduler import H3QueueConflict, contract_key, digest
     from .prompt_assembly import enrich_prompt_with_dialogue
 
+    if formal_48g and (batch_req.model != "xiangongyun-h3-r2v" or not (batch_req.client_request_id or "").strip()):
+        raise HTTPException(status_code=422, detail="H3 48G 正式入口需要 R2V 和幂等键")
+    allowed_durations = (15,) if formal_48g else (5, 15) if staging_queue is not None else (5,)
     if pilot and (len(batch_req.items) != 1 or not batch_req.auto_shutdown
                   or not batch_req.client_request_id or batch_req.instance_id not in (None, pilot)
-                  or batch_req.items[0].duration != 5 or batch_req.items[0].resolution.lower() != "768p"
+                  or batch_req.items[0].duration not in allowed_durations or batch_req.items[0].resolution.lower() != "768p"
                   or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
+        if formal_48g:
+            raise HTTPException(status_code=422, detail="H3 48G 正式入口仅允许单镜 15 秒 1344×768、指定实例及自动释放")
+        if staging_queue is not None:
+            raise HTTPException(status_code=422, detail="H3 预发布仅允许指定实例、单镜 5 或 15 秒 1344×768、幂等键及自动释放")
         raise HTTPException(status_code=422, detail="H3 灰度仅允许指定实例、单镜 5 秒 1344×768、幂等键及自动释放")
     frames = {frame.id: frame for frame in script.frames}
     frame_ids = [item.frame_id for item in batch_req.items]
@@ -5377,7 +5456,7 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         if comfy and (expected_mode != "r2v" or not batch_req.auto_shutdown or
                       item.duration not in contract.profile["durations"] or spec not in contract.profile["resolutions"] or
                       not contract.accepts_reference_count(len(ref_images)) or
-                      (staging_queue is not None and len(ref_images) != 1)):
+                      ((formal_48g or staging_queue is not None) and len(ref_images) != 1)):
             raise HTTPException(status_code=422, detail="ComfyUI 路线需要兼容的参考图数量、规格及自动释放")
         if (item.generation_mode != expected_mode or not 3 <= item.duration <= 15 or
                 (not comfy and spec != "768p") or not prompt.strip() or
@@ -5431,7 +5510,9 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
     queue = staging_queue if staging_queue is not None else request.app.state.h3_queue
     if getattr(request.app.state, "platform_service", None) is not None:
         row["platform_scoped"] = True
-    if pilot:
+    if formal_48g:
+        row.update(formal_48g=True, fingerprint=fingerprint, management_base=env.get("XIANGONGYUN_OPEN_API_BASE"))
+    elif pilot:
         row["fingerprint"] = digest([row["fingerprint"], pilot])
         if staging_queue is None:
             row["pilot"] = True
@@ -5445,10 +5526,13 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         try:
             client = (readonly(token) if staging_queue is not None else
                       XiangongyunClient(token, **({"open_api_base": base} if base else {})))
-            instance = client.get_instance(pilot) or {}
-            blocker = queue.pilot_blocker(client, contract, pilot, instance)
-            if not blocker and client.get_balance() <= 0:
-                blocker = "仙宫云余额不足"
+            if formal_48g:
+                blocker = queue.formal_blocker(client, contract, pilot)
+            else:
+                instance = client.get_instance(pilot) or {}
+                blocker = queue.pilot_blocker(client, contract, pilot, instance)
+                if not blocker and client.get_balance() <= 0:
+                    blocker = "仙宫云余额不足"
         except Exception as exc:
             raise HTTPException(status_code=503, detail="无法只读核验灰度算力") from exc
         if blocker:
@@ -5479,7 +5563,11 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                           budget_check=budget_check if staging_queue is not None else None)
     except H3QueueConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    committed = active_pipeline.read_committed_script(script_id)
+    return _h3_admission_response(active_pipeline, queue, row)
+
+
+def _h3_admission_response(active_pipeline, queue, row):
+    committed = active_pipeline.read_committed_script(row["project_id"])
     return signed_response({**queue.public(row), "tasks": [
         task.model_dump(mode="json") for task in committed.video_tasks if task.id in row["task_ids"]
     ]}, runtime=active_pipeline)

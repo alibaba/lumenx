@@ -458,7 +458,7 @@ export interface XiangongyunBatchStatus {
 
 export interface XiangongyunServerStatusResponse {
     capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
-        staging?: boolean; admission_open?: boolean; reservation_blocked?: boolean };
+        staging?: boolean; formal_48g?: boolean; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];

@@ -151,15 +151,18 @@ class XiangongyunClient:
                 return inst
         return None
 
-    def boot_instance(self, instance_id: str) -> Dict[str, Any]:
-        """Boot an existing instance by ID; its GPU is already bound by the provider."""
+    def boot_instance(self, instance_id: str, *, formal_48g: bool = False) -> Dict[str, Any]:
+        """Boot an existing instance, explicitly requesting one 48 GB card in formal mode."""
         payload: Dict[str, Any] = {"id": instance_id}
+        if formal_48g:
+            payload.update(gpu_model="NVIDIA GeForce RTX 4090 D 48G", gpu_count=1)
         try:
             resp = self._post(
                 f"{self.open_api_base}/open/instance/boot",
                 json=payload,
                 headers=self._headers(),
                 timeout=15,
+                **({"allow_redirects": False} if formal_48g else {}),
             )
             if resp.status_code != 200:
                 raise XiangongyunManagerError(
@@ -179,14 +182,15 @@ class XiangongyunClient:
                 raise
             raise XiangongyunManagerError(f"开机请求网络异常: {exc}") from exc
 
-    def shutdown_release_gpu(self, instance_id: str) -> Dict[str, Any]:
-        """Shutdown instance and release GPU to immediately stop billing."""
+    def shutdown_release_gpu(self, instance_id: str, *, formal_48g: bool = False) -> Dict[str, Any]:
+        """Request shutdown and GPU release for an instance."""
         try:
             resp = self._post(
                 f"{self.open_api_base}/open/instance/shutdown_release_gpu",
                 json={"id": instance_id},
                 headers=self._headers(),
                 timeout=15,
+                **({"allow_redirects": False} if formal_48g else {}),
             )
             if resp.status_code != 200:
                 logger.warning(
