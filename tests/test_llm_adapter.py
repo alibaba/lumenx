@@ -1,4 +1,5 @@
 import json
+import platform
 from pathlib import Path
 
 import httpx
@@ -11,6 +12,8 @@ from src.apps.comic_gen.llm_adapter import LLMAdapter
 @pytest.fixture
 def minimax_transport(monkeypatch):
     """Capture real SDK requests without allowing network access."""
+    # SDK diagnostic headers need no external uname command in an isolated wire test.
+    monkeypatch.setattr(platform, "platform", lambda: "test-platform")
     monkeypatch.setenv("LLM_PROVIDER", "minimax")
     monkeypatch.setenv("MINIMAX_API_KEY", "test-key")
     monkeypatch.delenv("MINIMAX_BASE_URL", raising=False)
@@ -71,6 +74,7 @@ def test_minimax_configuration_requires_its_api_key(monkeypatch):
     "base_url",
     [
         None,
+        "https://api.minimax.cn/v1/",
         "https://api.minimaxi.com/v1/",
         "https://custom.example/minimax/v1/",
     ],
@@ -79,6 +83,7 @@ def test_minimax_configuration_requires_its_api_key(monkeypatch):
     "saved_model,request_model,expected_model",
     [
         (None, None, "MiniMax-M3.1-Flash"),
+        ("MiniMax-M4", None, "MiniMax-M4"),
         ("MiniMax-M3", None, "MiniMax-M3"),
         ("MiniMax-M2.7", None, "MiniMax-M2.7"),
         ("custom-saved-model", None, "custom-saved-model"),
@@ -120,6 +125,29 @@ def test_minimax_serialized_requests(
         "messages": messages,
         "response_format": {"type": "json_object"},
     }
+
+
+def test_script_processor_m4_uses_project_configuration(minimax_transport, monkeypatch):
+    from src.apps.comic_gen.llm import ScriptProcessor
+
+    monkeypatch.setenv("MINIMAX_API_KEY", "ambient-example-key")
+    monkeypatch.setenv("MINIMAX_MODEL", "ambient-model")
+    monkeypatch.setenv("MINIMAX_BASE_URL", "https://ambient.example.invalid")
+    project = {
+        "LLM_PROVIDER": "minimax",
+        "MINIMAX_API_KEY": "project-example-key",
+        "MINIMAX_BASE_URL": "https://api.minimax.cn/v1",
+        "MINIMAX_MODEL": "MiniMax-M4",
+    }
+    adapter = ScriptProcessor(env=project).llm
+    assert adapter.chat([{"role": "user", "content": "Describe this frame."}],
+                        timeout=7, max_retries=0) == "MiniMax response"
+    request, = minimax_transport["requests"]
+    assert str(request.url) == "https://api.minimax.cn/v1/chat/completions"
+    assert json.loads(request.content)["model"] == "MiniMax-M4"
+    assert request.headers["authorization"] == "Bearer project-example-key"
+    assert request.extensions["timeout"]["read"] == 7
+    assert not LLMAdapter(env={"LLM_PROVIDER": "minimax"}).is_configured
 
 
 def test_script_processor_uses_flash_at_request_boundary(minimax_transport):
@@ -177,8 +205,9 @@ def test_minimax_documents_current_models_and_regional_protocol_endpoints():
     assert "https://api.minimax.io/v1" in env_example
     assert "https://api.minimaxi.com/v1" in env_example
     assert "https://api.minimax.io/anthropic" in env_example
-    assert "https://api.minimaxi.com/anthropic" in env_example
+    assert "https://api.minimax.cn/anthropic" in env_example
+    assert "https://api.minimax.cn/v1" in env_example
     assert "MINIMAX_MODEL=MiniMax-M3.1-Flash" in env_example
-    assert "Current models: MiniMax-M3.1-Flash (default), MiniMax-M3" in env_example
+    assert "Current models: MiniMax-M3.1-Flash (default), MiniMax-M4, MiniMax-M3" in env_example
     assert "MiniMax-M2.7" not in env_example
     assert "LLMAdapter itself uses only the OpenAI-compatible endpoints above" in env_example
