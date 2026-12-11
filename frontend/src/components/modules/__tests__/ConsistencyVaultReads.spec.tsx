@@ -7,7 +7,7 @@ import { useProjectStore } from '@/store/projectStore';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import { ack, deferred, enriched, project } from './frame-command-fixtures';
 
-vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
+vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 function read(library = 8, revision = 3, name = 'Alice', id = 'a') {
     return enriched({ ...ack([], id, revision), characters: [{ id: 'shared', name, description: 'red coat', source: 'global' }],
         scenes: [{ id: 'room', name: 'Room', description: 'room description', source: 'episode', image_url: '/v1.png',
@@ -22,6 +22,58 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('ConsistencyVault command read confirmation', () => {
+
+    it('renames an episode-owned character through the visible menu and confirms the readback', async () => {
+        const initial = read(9, 4);
+        Object.assign(initial.characters[0], { source: 'episode' });
+        useProjectStore.getState().applyProjectReadSnapshot('a', initial);
+        const saved = { ...ack([], 'a', 5), characters: [{ ...initial.characters[0], name: '新的角色' }] };
+        vi.mocked(axios.patch).mockResolvedValueOnce({ data: saved });
+        vi.mocked(axios.get).mockResolvedValue({ data: enriched(saved, 9) });
+        renderWithIntl(<ConsistencyVault />);
+        fireEvent.click(screen.getByText('角色操作'));
+        fireEvent.click(screen.getByRole('button', { name: '改名' }));
+        fireEvent.change(screen.getByRole('textbox', { name: '角色名称' }), { target: { value: '新的角色' } });
+        fireEvent.click(screen.getByRole('button', { name: '确认' }));
+        await waitFor(() => expect(axios.patch).toHaveBeenCalledWith(expect.stringMatching(/characters\/shared$/), { name: '新的角色', expected_revision: 4 }));
+        await screen.findByText('新的角色');
+    });
+
+    it('retries a failed main-image upload without creating a second character', async () => {
+        const created = { id: 'new', name: 'New', description: '', source: 'episode' };
+        const saved = { ...ack([], 'a', 4), characters: [...read().characters, created] };
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: saved });
+        vi.mocked(axios.get).mockResolvedValue({ data: enriched(saved, 9) });
+        const upload = vi.fn().mockRejectedValueOnce(new Error('upload unavailable'))
+            .mockResolvedValueOnce({ ok: true, json: async () => enriched({ ...saved, revision: 5 }, 9) });
+        vi.stubGlobal('fetch', upload);
+        renderWithIntl(<ConsistencyVault />);
+        fireEvent.click(screen.getByText('Add character'));
+        const submit = screen.getByRole('button', { name: 'Create Character' });
+        expect(submit).toBeDisabled();
+        fireEvent.change(screen.getByPlaceholderText('Enter character name'), { target: { value: 'New' } });
+        const input = screen.getByLabelText('主图（可选）');
+        fireEvent.change(input, { target: { files: [new File(['text'], 'invalid.txt', { type: 'text/plain' })] } });
+        expect(screen.getByRole('alert')).toHaveTextContent('请选择图片文件');
+        expect(submit).toBeDisabled();
+        fireEvent.change(input, { target: { files: [new File(['image'], 'avatar.png', { type: 'image/png' })] } });
+        fireEvent.click(submit);
+        await screen.findByText('创建或上传未确认，请检查后重试。');
+        fireEvent.click(submit);
+        await waitFor(() => expect(submit).not.toBeInTheDocument());
+        expect(axios.post).toHaveBeenCalledOnce();
+        expect(upload).toHaveBeenCalledTimes(2);
+        for (const [url] of upload.mock.calls) expect(String(url)).toMatch(/\/character\/new.*reference_sheet/);
+    });
+
+    it('does not offer episode edit actions for a shared character', () => {
+        renderWithIntl(<ConsistencyVault />);
+        const menu = screen.getByText('角色操作').closest('details')!;
+        menu.setAttribute('open', '');
+        expect(menu).toHaveTextContent('共享角色请到所属系列或资产库操作');
+        expect(screen.queryByRole('button', { name: '替换主图', hidden: true })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '删除角色', hidden: true })).not.toBeInTheDocument();
+    });
 
     it.each(['needs_confirmation', 'completed', 'pending'])('allows an explicit request after reload but keeps live submissions busy: %s', async status => {
         const snapshot = read(9); Object.assign(snapshot.characters[0], { status });
@@ -140,9 +192,17 @@ describe('ConsistencyVault command read confirmation', () => {
     });
     it('validates raw delete ACK before reading, and does not claim saved for garbage', async () => {
         vi.mocked(axios.delete).mockResolvedValue({ data: { ok: true } }); vi.mocked(axios.get).mockResolvedValue({ data: read(9, 4) });
-        renderWithIntl(<ConsistencyVault />); fireEvent.click(screen.getByTitle('Delete'));
-        await waitFor(() => expect(window.alert).toHaveBeenCalled());
-        expect(axios.get).not.toHaveBeenCalled(); expect(window.alert).not.toHaveBeenCalledWith(expect.stringMatching(/已保存/));
+        const local = read(9, 4);
+        Object.assign(local.characters[0], { source: 'episode' });
+        useProjectStore.getState().applyProjectReadSnapshot('a', local);
+        renderWithIntl(<ConsistencyVault />);
+        fireEvent.click(screen.getByText('角色操作'));
+        fireEvent.click(screen.getByRole('button', { name: '删除角色' }));
+        fireEvent.click(screen.getByRole('button', { name: '确认' }));
+        const error = await screen.findByRole('alert');
+        expect(axios.delete).toHaveBeenCalledOnce();
+        expect(axios.get).not.toHaveBeenCalled();
+        expect(error).not.toHaveTextContent(/已保存/);
     });
     it('confirms raw synchronous generation once without erasing shared provenance', async () => {
         vi.mocked(axios.post).mockResolvedValue({ data: ack() }); vi.mocked(axios.get).mockResolvedValue({ data: read(9, 4, 'Generated') });

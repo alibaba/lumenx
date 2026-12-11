@@ -1999,6 +1999,11 @@ export const crudApi = {
         return res.data;
     },
 
+    renameCharacter: async (scriptId: string, characterId: string, name: string, revision: number) => {
+        const res = await axios.patch(`${API_URL}/projects/${scriptId}/characters/${characterId}`, { name, expected_revision: revision });
+        return res.data;
+    },
+
     deleteCharacter: async (scriptId: string, characterId: string) => {
         const res = await axios.delete(`${API_URL}/projects/${scriptId}/characters/${characterId}`);
         return res.data;

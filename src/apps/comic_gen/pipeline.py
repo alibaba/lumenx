@@ -2177,16 +2177,60 @@ class ComicGenPipeline:
             self._save_data()
             return script.model_copy(deep=True)
 
+    _CHARACTER_TAG = re.compile(r"(\[character\d+:)([^\]]+)(\])")
+    _CHARACTER_TAG_FIELDS = ("visual_description", "action_description", "assembled_prompt",
+                             "image_prompt", "image_prompt_cn", "image_prompt_en", "video_prompt")
+
+    def rename_character(self, script_id: str, char_id: str, name: str, *, expected_revision: int) -> Script:
+        with self._save_lock:
+            self.assert_storage_available()
+            script, character, source = self._variant_target(script_id, char_id, "character")
+            if source != "script" or script.revision != expected_revision:
+                raise StorageConflictError("Character is shared or project changed")
+            name = name.strip()
+            if not name or len(name) > 100 or any(c in name for c in "[]\r\n"):
+                raise ValueError("请输入有效的角色名称（1–100 字，不含方括号或换行）")
+            old = character.name
+            if name == old:
+                return self.read_committed_script(script_id)
+            assets = self.resolve_episode_assets(script)["characters"]
+            if any(c.id != char_id and c.name.strip().casefold() in {name.casefold(), old.strip().casefold()} for c in assets):
+                raise ValueError("角色名称重复，无法安全更新分镜引用")
+            character.name = name
+            for frame in script.frames:
+                if frame.speaker == old:
+                    frame.speaker = name
+                if frame.dialogue_structured and frame.dialogue_structured.speaker == old:
+                    frame.dialogue_structured.speaker = name
+                if frame.blocking:
+                    for subject in frame.blocking.stage or []:
+                        if subject.ref == old:
+                            subject.ref = name
+                for field in self._CHARACTER_TAG_FIELDS:
+                    value = getattr(frame, field)
+                    if value:
+                        setattr(frame, field, self._CHARACTER_TAG.sub(
+                            lambda tag: tag[1] + name + tag[3] if tag[2].strip() == old else tag[0], value,
+                        ))
+            self._save_data()
+            return self.read_committed_script(script_id)
+
     def delete_character(self, script_id: str, char_id: str) -> Script:
         with self._save_lock:
             self.assert_storage_available()
-            script = self.scripts.get(script_id)
-            if not script:
-                raise ValueError("Script not found")
-
+            script, character, source = self._variant_target(script_id, char_id, "character")
+            if source != "script":
+                raise StorageConflictError("请到角色所属的系列或资产库操作")
+            for frame in script.frames:
+                if (char_id in frame.character_ids or frame.speaker == character.name
+                    or (frame.dialogue_structured and frame.dialogue_structured.speaker == character.name)
+                    or any(item.ref == character.name for item in (frame.blocking.stage or [] if frame.blocking else []))
+                    or any(tag[2].strip() == character.name for field in self._CHARACTER_TAG_FIELDS
+                           for tag in self._CHARACTER_TAG.finditer(getattr(frame, field) or ""))):
+                    raise ValueError("角色仍被分镜引用，请先解绑再删除")
             script.characters = [c for c in script.characters if c.id != char_id]
             self._save_data()
-            return script.model_copy(deep=True)
+            return self.read_committed_script(script_id)
 
     def add_scene(self, script_id: str, name: str, description: str) -> Script:
         with self._save_lock:
@@ -2461,7 +2505,7 @@ class ComicGenPipeline:
     @staticmethod
     def _upload_channel(asset_type: str, upload_type: str) -> str:
         if asset_type == "character":
-            channels = {"full_body": "full_body", "head_shot": "headshot", "three_views": "three_view"}
+            channels = {"reference_sheet": "reference_sheet", "full_body": "full_body", "head_shot": "headshot", "three_views": "three_view"}
             if upload_type in channels:
                 return channels[upload_type]
         elif asset_type in {"scene", "prop"} and upload_type == "image":
@@ -2518,13 +2562,15 @@ class ComicGenPipeline:
                 unit_field, legacy_field, _ = self._CHARACTER_IMAGE_CHANNELS[channel]
                 if getattr(target, unit_field) is None:
                     setattr(target, unit_field, AssetUnit())
-                if getattr(target, legacy_field) is None:
-                    setattr(target, legacy_field, ImageAsset())
-                unit, legacy = getattr(target, unit_field), getattr(target, legacy_field)
+                unit = getattr(target, unit_field)
                 unit.image_variants.append(variant)
-                legacy.variants.append(variant.model_copy(deep=True))
                 self._set_selected_image(unit, variant.id)
-                self._set_selected_image(legacy, variant.id)
+                if legacy_field:
+                    if getattr(target, legacy_field) is None:
+                        setattr(target, legacy_field, ImageAsset())
+                    legacy = getattr(target, legacy_field)
+                    legacy.variants.append(variant.model_copy(deep=True))
+                    self._set_selected_image(legacy, variant.id)
             else:
                 if target.image_asset is None:
                     target.image_asset = ImageAsset()

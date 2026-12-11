@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useId, useCallback, useEffect } from "react";
 import { useTranslations } from "next-intl";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Upload, Image as ImageIcon, User, Layout, Eye } from "lucide-react";
@@ -13,7 +13,14 @@ interface UploadAssetModalProps {
     assetName: string;
     defaultDescription: string;
     scriptId: string;
+    replaceMain?: boolean;
     onUploadComplete: (updatedScript: any) => void;
+}
+
+export function validateAssetImage(file: File) {
+    if (!file.type.startsWith("image/")) return "errorNotImage" as const;
+    if (file.size > 10 * 1024 * 1024) return "errorTooLarge" as const;
+    return null;
 }
 
 export default function UploadAssetModal({
@@ -24,6 +31,7 @@ export default function UploadAssetModal({
     assetName,
     defaultDescription,
     scriptId,
+    replaceMain = false,
     onUploadComplete,
 }: UploadAssetModalProps) {
     const t = useTranslations("assets");
@@ -31,14 +39,15 @@ export default function UploadAssetModal({
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
     const [uploadType, setUploadType] = useState<string>(
-        assetType === "character" ? "full_body" : "image"
+        replaceMain ? "reference_sheet" : assetType === "character" ? "full_body" : "image"
     );
     const [description, setDescription] = useState(defaultDescription);
     const [isUploading, setIsUploading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const fileInputRef = useRef<HTMLInputElement>(null);
+    const fileInputId = useId();
+    useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
 
-    const uploadTypes = assetType === "character" ? [
+    const uploadTypes = replaceMain ? [] : assetType === "character" ? [
         { id: "full_body", label: t("fullBody"), icon: User, description: t("fullBodyDesc") },
         { id: "head_shot", label: t("headShot"), icon: Eye, description: t("headShotDesc") },
         { id: "three_views", label: t("threeViews"), icon: Layout, description: t("threeViewsDesc") },
@@ -48,34 +57,18 @@ export default function UploadAssetModal({
         { id: "image", label: t("propImage"), icon: ImageIcon, description: t("propImageDesc") },
     ];
 
-    const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (file) {
-            // Validate file type
-            if (!file.type.startsWith("image/")) {
-                setError(t("errorNotImage"));
-                return;
-            }
-            // Validate file size (max 10MB)
-            if (file.size > 10 * 1024 * 1024) {
-                setError(t("errorTooLarge"));
-                return;
-            }
-            setSelectedFile(file);
-            setPreviewUrl(URL.createObjectURL(file));
-            setError(null);
-        }
+    const selectFile = useCallback((file: File | undefined) => {
+        if (!file) return;
+        const validation = validateAssetImage(file);
+        setError(validation ? t(validation) : null);
+        setSelectedFile(validation ? null : file);
+        setPreviewUrl(validation ? null : URL.createObjectURL(file));
     }, [t]);
 
-    const handleDrop = useCallback((e: React.DragEvent) => {
-        e.preventDefault();
-        const file = e.dataTransfer.files?.[0];
-        if (file && file.type.startsWith("image/")) {
-            setSelectedFile(file);
-            setPreviewUrl(URL.createObjectURL(file));
-            setError(null);
-        }
-    }, []);
+    const handleDrop = (event: React.DragEvent) => {
+        event.preventDefault();
+        if (!isUploading) selectFile(event.dataTransfer.files?.[0]);
+    };
 
     const handleUpload = async () => {
         if (!selectedFile) {
@@ -95,7 +88,7 @@ export default function UploadAssetModal({
                 assetId,
                 selectedFile,
                 uploadType,
-                description
+                replaceMain ? undefined : description
             );
             onUploadComplete(updatedScript);
             handleClose();
@@ -146,7 +139,7 @@ export default function UploadAssetModal({
                     </div>
 
                     {/* Upload Type Selector (only for Character) */}
-                    {assetType === "character" && (
+                    {assetType === "character" && !replaceMain && (
                         <div className="mb-6">
                             <label className="block text-sm font-medium text-text-secondary mb-3">
                                 {t("selectAssetType")}
@@ -179,24 +172,25 @@ export default function UploadAssetModal({
 
                     {/* File Upload Area */}
                     <div className="mb-6">
-                        <label className="block text-sm font-medium text-text-secondary mb-3">
+                        <label htmlFor={fileInputId} className="block text-sm font-medium text-text-secondary mb-3">
                             {t("selectImage")}
                         </label>
                         <div
                             onDrop={handleDrop}
                             onDragOver={(e) => e.preventDefault()}
-                            onClick={() => fileInputRef.current?.click()}
                             className={`border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-all ${previewUrl
                                 ? "border-primary bg-primary/5"
                                 : "border-glass-border hover:border-primary/50"
                                 }`}
                         >
                             <input
-                                ref={fileInputRef}
+                                id={fileInputId}
+                                disabled={isUploading}
+                                aria-label={t("selectImage")}
                                 type="file"
                                 accept="image/*"
-                                onChange={handleFileSelect}
-                                className="hidden"
+                                onChange={event => selectFile(event.target.files?.[0])}
+                                className="block w-full text-sm"
                             />
                             {previewUrl ? (
                                 <div className="relative">
@@ -222,7 +216,7 @@ export default function UploadAssetModal({
                     </div>
 
                     {/* Description Editor */}
-                    <div className="mb-6">
+                    {!replaceMain && <div className="mb-6">
                         <label className="block text-sm font-medium text-text-secondary mb-2">
                             {t("assetDescription")} <span className="text-xs text-text-muted">{t("forGeneration")}</span>
                         </label>
@@ -236,7 +230,7 @@ export default function UploadAssetModal({
                         <div className="text-xs text-text-muted mt-1">
                             {t("descriptionNote")}
                         </div>
-                    </div>
+                    </div>}
 
                     {/* Error Message */}
                     {error && (
@@ -245,6 +239,7 @@ export default function UploadAssetModal({
                         </div>
                     )}
 
+                    {!selectedFile && !error && <p className="mb-2 text-sm">{t("errorNoFile")}</p>}
                     {/* Actions */}
                     <div className="flex gap-3">
                         <button

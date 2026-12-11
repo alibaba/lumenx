@@ -1717,7 +1717,10 @@ def upload_asset(
     - description: Optional modified description for the asset
     """
     try:
+        check_project_access(script_id, http_request, active_pipeline)
         owner = active_pipeline.validate_asset_upload(script_id, asset_type, asset_id, upload_type)
+        if upload_type == "reference_sheet" and owner[0] != "script":
+            raise HTTPException(status_code=409, detail="请到角色所属的系列或资产库替换主图")
         # 1. Save file locally first
         file_ext = _safe_upload_ext(file.filename)
         filename = f"{uuid.uuid4()}{file_ext}"
@@ -1746,6 +1749,8 @@ def upload_asset(
         
         return get_project(script_id, request=http_request, pipeline=active_pipeline)
         
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except StorageError:
@@ -3839,20 +3844,31 @@ def add_character(script_id: str, request: AddCharacterRequest,
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.delete("/projects/{script_id}/characters/{char_id}", response_model=Script)
-def delete_character(script_id: str, char_id: str,
-    pipeline: Any = Depends(get_pipeline),
-):
-    """Deletes a character."""
+class RenameCharacterRequest(BaseModel):
+    name: StrictStr
+    expected_revision: StrictInt
+
+
+@router.patch("/projects/{script_id}/characters/{char_id}", response_model=Script)
+def rename_character(script_id: str, char_id: str, request: RenameCharacterRequest,
+                     http_request: Request, pipeline: Any = Depends(get_pipeline)):
+    check_project_access(script_id, http_request, pipeline)
     try:
-        updated_script = pipeline.delete_character(script_id, char_id)
-        return signed_response(updated_script, runtime=pipeline)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except StorageError:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return signed_response(pipeline.rename_character(
+            script_id, char_id, request.name, expected_revision=request.expected_revision,
+        ), runtime=pipeline)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/projects/{script_id}/characters/{char_id}", response_model=Script)
+def delete_character(script_id: str, char_id: str, http_request: Request,
+                     pipeline: Any = Depends(get_pipeline)):
+    check_project_access(script_id, http_request, pipeline)
+    try:
+        return signed_response(pipeline.delete_character(script_id, char_id), runtime=pipeline)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 class AddSceneRequest(BaseModel):
     name: str

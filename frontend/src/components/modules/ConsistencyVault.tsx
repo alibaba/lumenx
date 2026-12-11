@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useMemo, useSyncExternalStore, type ReactN
 import { useTranslations } from "next-intl";
 import { motion, AnimatePresence } from "framer-motion";
 import { Paintbrush, User, Users, MapPin, Box, Lock, Unlock, RefreshCw, Upload, Image as ImageIcon, X, Check, Settings, ChevronRight, Trash2, Plus, Link as LinkIcon } from "lucide-react";
-import { useProjectStore, type Project, type Scene, type Prop } from "@/store/projectStore";
+import { useProjectStore, type Project, type Character, type Scene, type Prop } from "@/store/projectStore";
 import { api, crudApi } from "@/lib/api";
 import { getAssetUrl } from "@/lib/utils";
 import { confirmProjectAck, confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from "@/lib/projectReadback";
@@ -21,7 +21,7 @@ import { requireActiveRuntimeEnvironment, getRuntimeEnvironment, isCurrentRuntim
 import CharacterWorkbench from "./CharacterWorkbench";
 import { VariantSelector } from "../common/VariantSelector";
 import { VideoVariantSelector } from "../common/VideoVariantSelector";
-import UploadAssetModal from "../modals/UploadAssetModal";
+import UploadAssetModal, { validateAssetImage } from "../modals/UploadAssetModal";
 import StepHeader from "@/components/shared/StepHeader";
 import WorkflowActionButton from "@/components/shared/WorkflowActionButton";
 import { DEFAULT_VAULT_NEGATIVE } from "@/lib/negativePromptDefaults";
@@ -53,9 +53,12 @@ export default function ConsistencyVault() {
 
     // Upload modal state
     const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
-    const [uploadTarget, setUploadTarget] = useState<{ id: string; type: string; name: string; description: string; projectId: string; session: object } | null>(null);
+    const [uploadTarget, setUploadTarget] = useState<{ id: string; type: string; name: string; description: string; projectId: string; session: object; replaceMain?: boolean } | null>(null);
     const uploadSession = useRef<object | null>(null);
-    const createSession = useRef<object | null>(null);
+    const createSession = useRef<{ characterId?: string; uploaded?: boolean } | null>(null);
+    const [characterEdit, setCharacterEdit] = useState<{ asset: Character; mode: "rename" | "delete"; name: string } | null>(null);
+    const [characterBusy, setCharacterBusy] = useState(false);
+    const [characterError, setCharacterError] = useState("");
     const recoveryEpoch = useRef(0);
     const [readingAsset, setReadingAsset] = useState(false);
     const [assetReadFailed, setAssetReadFailed] = useState(false);
@@ -79,6 +82,7 @@ export default function ConsistencyVault() {
         setIsCreateDialogOpen(false); setIsUploadModalOpen(false); setUploadTarget(null);
         uploadSession.current = null;
         createSession.current = null;
+        setCharacterEdit(null); setCharacterBusy(false); setCharacterError("");
     }, [currentProject?.id]);
 
     // Derive selected asset from currentProject
@@ -190,21 +194,67 @@ export default function ConsistencyVault() {
         }
     };
 
-    const handleCreateAsset = async (data: { name: string; description: string }) => {
-        if (!currentProject) return;
-        const session = createSession.current;
+    const handleCharacterEdit = async () => {
+        if (!currentProject || !characterEdit || characterBusy || (characterEdit.mode === "rename" && !characterEdit.name.trim())) return;
+        const { asset, mode, name } = characterEdit;
+        const project = currentProject;
+        const epoch = recoveryEpoch.current;
+        const live = () => recoveryEpoch.current === epoch && useProjectStore.getState().currentProject?.id === project.id;
+        setCharacterBusy(true); setCharacterError("");
         try {
-            const response = activeTab === "character" ? await crudApi.createCharacter(currentProject.id, data)
-                : activeTab === "scene" ? await crudApi.createScene(currentProject.id, data)
-                : await crudApi.createProp(currentProject.id, data);
-            await confirmRawProjectAck(currentProject.id, response);
-            if (createSession.current === session) setIsCreateDialogOpen(false);
+            if (mode === "rename" && project.revision == null) throw new Error(tv("characterReload"));
+            const response = mode === "rename"
+                ? await crudApi.renameCharacter(project.id, asset.id, name.trim(), project.revision!)
+                : await crudApi.deleteCharacter(project.id, asset.id);
+            await confirmRawProjectAck(project.id, response, { isCurrent: live });
+            if (live()) setCharacterEdit(null);
         } catch (error) {
-            // A valid committed ACK has already created the asset; don't leave a
-            // create button inviting an accidental duplicate when only GET failed.
-            if (error instanceof ProjectReadbackError && createSession.current === session) setIsCreateDialogOpen(false);
-            alert(error instanceof ProjectReadbackError ? feedback("toastReadbackFailed") : "Failed to create asset");
+            const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+            if (live()) setCharacterError(error instanceof ProjectReadbackError ? feedback("toastReadbackFailed")
+                : typeof detail === "string" ? detail : error instanceof Error ? error.message : tv("characterReload"));
+        } finally { if (live()) setCharacterBusy(false); }
+    };
+
+    const handleCreateAsset = async (data: { name: string; description: string }, file?: File) => {
+        const session = createSession.current;
+        if (!currentProject || !session) return;
+        const project = currentProject;
+        const epoch = recoveryEpoch.current;
+        const live = () => createSession.current === session && recoveryEpoch.current === epoch
+            && useProjectStore.getState().currentProject?.id === project.id;
+        if (!session.characterId) {
+            const response = activeTab === "character" ? await crudApi.createCharacter(project.id, data)
+                : activeTab === "scene" ? await crudApi.createScene(project.id, data)
+                : await crudApi.createProp(project.id, data);
+            if (activeTab === "character" && file) {
+                const oldIds = new Set(project.characters.map(item => item.id));
+                const matches = frameCommandSnapshot(project.id, response).characters.filter(item => item.name === data.name && !oldIds.has(item.id));
+                if (matches.length !== 1) {
+                    if (live()) setIsCreateDialogOpen(false);
+                    await confirmRawProjectAck(project.id, response, { isCurrent: live });
+                    return;
+                }
+                session.characterId = matches[0].id;
+            }
+            try { await confirmRawProjectAck(project.id, response, { isCurrent: live }); }
+            catch (error) {
+                if (!session.characterId && error instanceof ProjectReadbackError && live()) {
+                    setIsCreateDialogOpen(false);
+                    alert(feedback("toastReadbackFailed"));
+                    return;
+                }
+                throw error;
+            }
         }
+        if (!live()) return;
+        if (session.characterId && file && !session.uploaded) {
+            const response = await api.uploadAsset(project.id, "character", session.characterId, file, "reference_sheet");
+            session.uploaded = true;
+            if (!live()) return;
+            try { await confirmProjectAck(project.id, response); }
+            catch (error) { if (live()) setIsCreateDialogOpen(false); throw error; }
+        }
+        if (live()) setIsCreateDialogOpen(false);
     };
 
     // Video Handlers
@@ -310,11 +360,11 @@ export default function ConsistencyVault() {
         }
     };
 
-    const handleOpenUploadModal = (asset: { id: string; name: string; description: string }, type: string) => {
+    const handleOpenUploadModal = (asset: { id: string; name: string; description: string }, type: string, replaceMain = false) => {
         if (!currentProject) return;
         const session = {};
         uploadSession.current = session;
-        setUploadTarget({ id: asset.id, type, name: asset.name, description: asset.description, projectId: currentProject.id, session });
+        setUploadTarget({ id: asset.id, type, name: asset.name, description: asset.description, projectId: currentProject.id, session, replaceMain });
         setIsUploadModalOpen(true);
     };
 
@@ -417,7 +467,10 @@ export default function ConsistencyVault() {
                                 onDelete: () => handleDeleteAsset(asset.id, activeTab),
                                 onUpload: () => handleOpenUploadModal(asset, activeTab),
                             };
-                            return activeTab === 'character' ? <AssetCard key={asset.id} {...cardProps} onGenerate={() => handleGenerate(asset.id, activeTab)} />
+                            return activeTab === 'character' ? <AssetCard key={asset.id} {...cardProps}
+                                onRename={() => { setCharacterError(""); setCharacterEdit({ asset, mode: "rename", name: asset.name }); }}
+                                onDelete={() => { setCharacterError(""); setCharacterEdit({ asset, mode: "delete", name: asset.name }); }}
+                                onReplace={() => handleOpenUploadModal(asset, activeTab, true)} onGenerate={() => handleGenerate(asset.id, activeTab)} />
                                 : <ScenePropVaultItem key={`${currentProject.id}:${activeTab}:${asset.id}:${asset.source}:${currentProject.series_id}`}
                                     {...cardProps} project={currentProject} type={activeTab}
                                     selected={selectedAssetId === asset.id && selectedAssetType === activeTab}
@@ -479,6 +532,28 @@ export default function ConsistencyVault() {
                 )}
             </AnimatePresence>
 
+            {characterEdit && (
+                <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4">
+                    <form role="dialog" aria-modal="true" aria-labelledby="character-action-title" className="w-full max-w-sm space-y-3 rounded-xl bg-surface p-5"
+                        onSubmit={event => { event.preventDefault(); void handleCharacterEdit(); }}>
+                        <h2 id="character-action-title">{tv(characterEdit.mode === "rename" ? "characterRename" : "characterDelete")}</h2>
+                        {characterEdit.mode === "rename" ? (
+                            <label className="grid gap-1">{tv("characterName")}
+                                <input autoFocus maxLength={100} value={characterEdit.name} disabled={characterBusy}
+                                    onChange={event => setCharacterEdit({ ...characterEdit, name: event.target.value })}
+                                    className="rounded-md bg-input-bg px-2 py-1" />
+                            </label>
+                        ) : <p>{tv("characterDeleteHint", { name: characterEdit.asset.name })}</p>}
+                        {characterEdit.mode === "rename" && !characterEdit.name.trim() && <p>{tv("characterNameRequired")}</p>}
+                        {characterError && <p role="alert">{characterError}</p>}
+                        <div className="flex gap-3">
+                            <button type="button" disabled={characterBusy} onClick={() => setCharacterEdit(null)}>{tv("characterCancel")}</button>
+                            <button type="submit" disabled={characterBusy || (characterEdit.mode === "rename" && !characterEdit.name.trim())}>{tv(characterBusy ? "characterSaving" : "characterConfirm")}</button>
+                        </div>
+                    </form>
+                </div>
+            )}
+
             {/* Upload Asset Modal */}
             {uploadTarget && currentProject && (
                 <UploadAssetModal
@@ -488,6 +563,8 @@ export default function ConsistencyVault() {
                     assetType={uploadTarget.type as "character" | "scene" | "prop"}
                     assetName={uploadTarget.name}
                     defaultDescription={uploadTarget.description}
+                    replaceMain={uploadTarget.replaceMain}
+                    key={`${uploadTarget.projectId}:${uploadTarget.id}:${uploadTarget.replaceMain}`}
                     scriptId={uploadTarget.projectId}
                     onUploadComplete={handleUploadComplete}
                 />
@@ -1005,12 +1082,12 @@ function ImageWithRetry({ src, alt, className }: { src: string, alt: string, cla
     );
 }
 
-function AssetCard({ asset, type, isGenerating, onGenerate, onToggleLock, onClick, onDelete, onUpload }: any) {
+function AssetCard({ asset, type, isGenerating, onGenerate, onToggleLock, onClick, onDelete, onUpload, onRename, onReplace }: any) {
     const tv = useTranslations("vault");
     const recovery = useTranslations("assetRecovery");
     const isLocked = asset.locked || false;
 
-    const imageUrl = (type === 'character' ? (asset.avatar_url || asset.image_url) : asset.image_url);
+    const imageUrl = (type === 'character' ? (asset.reference_sheet?.image_variants?.find((variant: { id: string }) => variant.id === asset.reference_sheet?.selected_image_id)?.url || asset.avatar_url || asset.image_url) : asset.image_url);
     const fullImageUrl = getAssetUrl(imageUrl);
 
     return (
@@ -1045,18 +1122,17 @@ function AssetCard({ asset, type, isGenerating, onGenerate, onToggleLock, onClic
                 </div>
             )}
 
-            {/* Top Actions Overlay */}
-            <div className="absolute top-2 right-2 z-30 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onDelete();
-                    }}
-                    className="p-2 rounded-full backdrop-blur-md bg-red-500/20 text-red-400 hover:bg-red-500/40 transition-colors"
-                    title="Delete"
-                >
-                    <Trash2 size={14} />
-                </button>
+            <div className="absolute top-2 right-2 z-30 flex gap-2">
+                <details className="bg-surface text-foreground rounded-md px-2 py-1" onClick={event => event.stopPropagation()}>
+                    <summary className="cursor-pointer">{tv("characterActions")}</summary>
+                    {asset.source === "series" || asset.source === "global" ? <p>{tv("characterShared")}</p> : (
+                        <div className="grid gap-1 pt-1 text-left">
+                            <button type="button" onClick={onRename}>{tv("characterRename")}</button>
+                            <button type="button" onClick={onReplace}>{tv("characterReplace")}</button>
+                            <button type="button" onClick={onDelete}>{tv("characterDelete")}</button>
+                        </div>
+                    )}
+                </details>
                 <button
                     onClick={(e) => {
                         e.stopPropagation();
@@ -1112,7 +1188,13 @@ function AssetCard({ asset, type, isGenerating, onGenerate, onToggleLock, onClic
 
 
 
-function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose: () => void; onCreate: (data: { name: string; description: string }) => void }) {
+function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose: () => void; onCreate: (data: { name: string; description: string }, file?: File) => Promise<void> }) {
+    const tv = useTranslations("vault");
+    const ta = useTranslations("assets");
+    const [file, setFile] = useState<File>();
+    const [fileError, setFileError] = useState("");
+    const [submitError, setSubmitError] = useState("");
+    const [attempted, setAttempted] = useState(false);
     const [name, setName] = useState("");
     const [description, setDescription] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1123,8 +1205,12 @@ function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose:
             return;
         }
         setIsSubmitting(true);
+        setSubmitError("");
+        setAttempted(true);
         try {
-            await onCreate({ name: name.trim(), description: description.trim() });
+            await onCreate({ name: name.trim(), description: description.trim() }, file);
+        } catch {
+            setSubmitError(tv("characterCreateFailed"));
         } finally {
             setIsSubmitting(false);
         }
@@ -1154,6 +1240,7 @@ function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose:
                     <div>
                         <label className="block text-sm font-medium text-text-secondary mb-2">Name *</label>
                         <input
+                            disabled={attempted}
                             type="text"
                             value={name}
                             onChange={(e) => setName(e.target.value)}
@@ -1164,6 +1251,7 @@ function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose:
                     <div>
                         <label className="block text-sm font-medium text-text-secondary mb-2">Description</label>
                         <textarea
+                            disabled={attempted}
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
                             placeholder={`Describe the ${type}...`}
@@ -1173,6 +1261,16 @@ function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose:
                     </div>
                 </div>
 
+                {type === "character" && <label className="mx-6 mb-3 grid gap-1 text-sm">{tv("characterOptionalImage")}
+                    <input type="file" accept="image/*" disabled={isSubmitting} onChange={event => {
+                        const selected = event.target.files?.[0];
+                        const validation = selected ? validateAssetImage(selected) : null;
+                        setFile(validation ? undefined : selected);
+                        setFileError(validation ? ta(validation) : "");
+                    }} />
+                </label>}
+                {(fileError || submitError) && <p className="mx-6 mb-2 text-sm" role="alert">{fileError || submitError}</p>}
+                {!name.trim() && <p className="mx-6 mb-2 text-sm">{tv("characterNameRequired")}</p>}
                 <div className="p-6 border-t border-glass-border flex justify-end gap-3">
                     <button
                         onClick={onClose}
@@ -1182,7 +1280,7 @@ function CreateAssetDialog({ type, onClose, onCreate }: { type: string; onClose:
                     </button>
                     <button
                         onClick={handleSubmit}
-                        disabled={isSubmitting || !name.trim()}
+                        disabled={isSubmitting || !!fileError || !name.trim()}
                         className="px-6 py-2 bg-primary hover:bg-primary/90 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                     >
                         {isSubmitting && <RefreshCw size={16} className="animate-spin" />}
