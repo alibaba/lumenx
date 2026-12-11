@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   Sparkles,
+  BookOpen,
   GraduationCap,
   ShieldCheck,
   BriefcaseBusiness,
@@ -18,6 +19,7 @@ import clsx from "clsx";
 import LumenXBranding from "./LumenXBranding";
 import { usePlatformStore } from "@/store/platformStore";
 import { type GlobalTab } from "./GlobalSidebar";
+import { publicAssetPath } from "@/lib/publicAsset";
 
 interface TopNavbarProps {
   activeTab: GlobalTab;
@@ -144,7 +146,19 @@ export default function TopNavbar({
       </div>
 
       {/* 右侧：开始创作按钮、设置入口 & 用户登录状态 */}
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+        <a
+          href={publicAssetPath("/yingban-training.html")}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="入门课件（在新标签页打开）"
+          title="入门课件"
+          className="flex min-h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-text-secondary hover:bg-hover-bg hover:text-foreground sm:text-sm"
+        >
+          <BookOpen size={16} aria-hidden="true" />
+          <span className="hidden sm:inline md:hidden xl:inline">入门课件</span>
+          <span className="sm:hidden" aria-hidden="true">课件</span>
+        </a>
         {/* 高亮开始创作按钮 */}
         <button
           type="button"
