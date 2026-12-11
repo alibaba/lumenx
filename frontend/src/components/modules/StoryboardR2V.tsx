@@ -426,6 +426,7 @@ function StoryboardR2VSession() {
     // for ablation testing). Users who want N varied takes leave it
     // empty.
     const [shotSeeds, setShotSeeds] = useState<Record<string, number | undefined>>({});
+    const [shotTypes, setShotTypes] = useState<Record<string, string>>({});
     const [h3ShotResolutions, setH3ShotResolutions] = useState<Record<string, string>>({});
 
     // Per-shot batch count (the "抽卡 ×N" knob). Decoupled from
@@ -1574,7 +1575,9 @@ function StoryboardR2VSession() {
             setCommandError('pendingEdits');
             return;
         }
-        const promptText = buildAssembledPrompt(shot);
+        const promptText = buildAssembledPrompt(shot) + (params?.singleShotPrompt
+            ? "\nOne continuous take from start to finish: no cuts, transitions, or camera-angle jumps."
+            : "");
         const effectiveCount = Math.max(1, Math.min(6, count || 1));
 
         // Pre-flight: R2V tab needs reference inputs. Without them
@@ -2191,9 +2194,15 @@ function StoryboardR2VSession() {
             ? (model?.duration?.type !== "fixed" && model?.duration?.default != null && durationOptions.includes(model.duration.default)
                 ? model.duration.default : durationOptions[0])
             : requestedDuration;
+        const shotTypeSupport = isProviderVideoModel(modelId) && videoConfig.promptExtend !== false ? model?.params?.shotType : undefined;
         return {
             model: modelId,
             duration,
+            shotType: shotTypeSupport
+                ? (shotTypes[shot.id] === "single" || shotTypes[shot.id] === "multi" ? shotTypes[shot.id]
+                    : typeof shotTypeSupport === "object" ? shotTypeSupport.default : "single")
+                : undefined,
+            singleShotPrompt: !shotTypeSupport && durationOptions.includes(15) && shotTypes[shot.id] === "single",
             count: shotCounts[shot.id] ?? 1,
             // Per-shot seed override (Sweep G fix); undefined means
             // "random per generation".
@@ -2209,7 +2218,7 @@ function StoryboardR2VSession() {
             viduAudio: videoConfig.viduAudio,
             watermark: videoConfig.watermark,
         };
-    }, [videoConfig, shotCounts, shotSeeds, h3ShotResolutions]);
+    }, [videoConfig, shotCounts, shotSeeds, shotTypes, h3ShotResolutions]);
 
     // ParamsSection.onChange handler: per-shot overrides (count, seed)
     // go into their dedicated maps; everything else writes back to
@@ -2716,7 +2725,7 @@ function StoryboardR2VSession() {
                                 const shot = shots.find(item => item.id === id);
                                 if (!shot) return undefined;
                                 const params = paramsStateForShot(shot, activeVideoModelId);
-                                return { duration: params.duration, resolution: params.resolution };
+                                return { duration: params.duration, resolution: params.resolution, singleShot: params.singleShotPrompt };
                             }}
                             blockedReason={generationBlockedState()?.message}
                             resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
@@ -2736,6 +2745,9 @@ function StoryboardR2VSession() {
                     const paramsState = paramsStateForShot(shot);
                     const isI2vTab = shot.tabMode === "t2i_i2v";
                     const modelList = shot.tabMode === "direct_r2v" ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS;
+                    const activeModel = modelList.find(m => m.id === paramsState.model);
+                    const shotTypeSupport = activeModel?.params?.shotType;
+                    const shotTypeOptions = shotTypeSupport === true ? ["single", "multi"] : shotTypeSupport ? shotTypeSupport.options : [];
                     return (
                     /* Plain div (was motion.div) — staggered enter
                        animation re-fired every time the user switched
@@ -2777,11 +2789,22 @@ function StoryboardR2VSession() {
                             /* PR-3c · 闭环生成: ShotCard 内全宽生成行 + count selector.
                                canGenerate: direct_r2v 需 prompt; t2i_i2v 还需 first frame. */
                             generateCount={paramsState.count}
-                            genSummary={`${
-                                shot.tabMode === "direct_r2v"
-                                    ? (VIDEO_R2V_MODELS.find(m => m.id === videoConfig.r2vModel)?.name ?? videoConfig.r2vModel ?? "")
-                                    : (VIDEO_I2V_MODELS.find(m => m.id === videoConfig.model)?.name ?? videoConfig.model ?? "")
-                            } · ${paramsState.duration}s`}
+                            genSummary={activeModel?.name ?? paramsState.model}
+                            generationDuration={{
+                                value: paramsState.duration,
+                                options: shotDurationOptions(activeModel?.duration, paramsState.resolution),
+                                onChange: value => handleUpdateField(index, "duration", value),
+                            }}
+                            generationShotType={paramsState.shotType && shotTypeOptions.length ? {
+                                value: paramsState.shotType,
+                                options: shotTypeOptions,
+                                onChange: value => setShotTypes(prev => ({ ...prev, [shot.id]: value })),
+                            } : shotDurationOptions(activeModel?.duration, paramsState.resolution).includes(15) ? {
+                                value: paramsState.singleShotPrompt ? "single" : "default",
+                                options: ["default", "single"],
+                                promptOnly: true,
+                                onChange: value => setShotTypes(prev => ({ ...prev, [shot.id]: value })),
+                            } : undefined}
                             canGenerate={
                                 shot.prompt.trim().length > 0
                                 && (

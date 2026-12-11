@@ -155,9 +155,10 @@ interface ShotCardProps {
      *  传入 current count + handlers + canGenerate gate.
      *  Spec: r2v-workflow-v3-unified.md §4.3.1 / Q12. */
     generateCount?: number;
-    /** At-a-glance "model · duration" summary shown in the generation row,
-     *  visible even when the attached ShotPanel is collapsed (calm-default). */
+    /** Model summary and editable duration next to Generate, even when collapsed. */
     genSummary?: string;
+    generationDuration?: { value: number; options: number[]; onChange: (value: number) => void };
+    generationShotType?: { value: string; options: string[]; promptOnly?: boolean; onChange: (value: string) => void };
     canGenerate?: boolean;
     onSetGenerateCount?: (count: number) => void;
     onGenerateBatch?: (count: number) => void;
@@ -205,6 +206,8 @@ export default function ShotCard({
     onToggleExpanded,
     generateCount = 1,
     genSummary,
+    generationDuration,
+    generationShotType,
     canGenerate = true,
     onSetGenerateCount,
     onGenerateBatch,
@@ -1016,7 +1019,7 @@ export default function ShotCard({
                 </div>
 
                 {/* actions row — full-width per mock (lives outside editor/card-body) */}
-                <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-border-subtle">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-border-subtle">
                             <div className="flex items-center gap-1 shrink-0">
                                 <motion.button
                                     whileHover={{ scale: 1.06 }}
@@ -1084,12 +1087,32 @@ export default function ShotCard({
                                 </motion.button>
                             </div>
 
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-3">
                                 {genSummary && (
                                     <span className="inline-flex items-center gap-1.5 shrink-0 font-mono text-[0.6875rem] text-text-secondary">
                                         <span className="h-1.5 w-1.5 rounded-full bg-primary shadow-[var(--glow-primary)]" />
                                         {genSummary}
                                     </span>
+                                )}
+                                {generationDuration && (
+                                    <label className="inline-flex items-center gap-1 text-xs text-text-secondary">
+                                        {t("durationLabel")}
+                                        {generationDuration.options.length > 1 ? (
+                                            <select className="rounded-md border border-glass-border bg-surface-inset px-2 py-1 text-foreground" value={generationDuration.value}
+                                                onChange={event => generationDuration.onChange(Number(event.target.value))}>
+                                                {generationDuration.options.map(seconds => <option key={seconds} value={seconds}>{seconds}s</option>)}
+                                            </select>
+                                        ) : <span>{generationDuration.value}s {t("durationFixed")}</span>}
+                                    </label>
+                                )}
+                                {generationShotType && (
+                                    <label className="inline-flex items-center gap-1 text-xs text-text-secondary">
+                                        {t("shotType")}
+                                        <select className="rounded-md border border-glass-border bg-surface-inset px-2 py-1 text-foreground" value={generationShotType.value}
+                                            onChange={event => generationShotType.onChange(event.target.value)}>
+                                            {generationShotType.options.map(value => <option key={value} value={value}>{value === "single" ? t(generationShotType.promptOnly ? "singleShotPrompt" : "singleShot") : value === "multi" ? t("multiShot") : t("defaultShot")}</option>)}
+                                        </select>
+                                    </label>
                                 )}
                                 {onPreviewComputeRoute && (
                                     <button

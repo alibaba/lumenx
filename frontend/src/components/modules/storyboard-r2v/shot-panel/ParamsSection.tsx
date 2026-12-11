@@ -46,6 +46,8 @@ export interface ParamsState {
     sound?: boolean;
     viduAudio?: boolean;
     shotType?: string;
+    /** Explicit one-take direction for routes without a native shot-type field. */
+    singleShotPrompt?: boolean;
     /** Embed provider watermark in output. undefined = use provider default
      *  (typically off); explicit false/true is user choice. */
     watermark?: boolean;
@@ -207,7 +209,6 @@ export default function ParamsSection({
         !!modelParams.movementAmplitude ||
         !!modelParams.sound ||
         !!modelParams.viduAudio ||
-        !!modelParams.shotType ||
         !!modelParams.watermark;
 
     return (
@@ -476,17 +477,6 @@ export default function ParamsSection({
                                         />
                                     </ParamRow>
                                 ) : null}
-                                {modelParams.shotType ? (
-                                    <ParamRow label="Shot type">
-                                        <PillCluster
-                                            options={typeof modelParams.shotType === "boolean"
-                                                ? ["single", "multi"]
-                                                : modelParams.shotType.options}
-                                            value={params.shotType ?? (typeof modelParams.shotType === "object" ? modelParams.shotType.default : "single")}
-                                            onChange={(v) => set("shotType", v)}
-                                        />
-                                    </ParamRow>
-                                ) : null}
                             </div>
                         ) : null}
                     </div>
@@ -713,7 +703,6 @@ function countAdvancedParams(mp: ModelParamSupport): number {
     if (mp.sound) n++;
     if (mp.viduAudio) n++;
     if (mp.promptExtend) n++;
-    if (mp.shotType) n++;
     if (mp.watermark) n++;
     return n;
 }

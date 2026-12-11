@@ -23,7 +23,7 @@ vi.mock('@/lib/modelCatalog', async importOriginal => {
     const actual = await importOriginal<typeof import('@/lib/modelCatalog')>();
     const providerModels = [
         { id: 'wan2.6-i2v', name: 'Wan2.6 I2V', provider: 'wanx', family: 'wan2.6' },
-        { id: 'wan2.6-i2v-flash', name: 'Wan2.6 I2V Flash', provider: 'wanx', family: 'wan2.6' },
+        { id: 'wan2.6-i2v-flash', name: 'Wan2.6 I2V Flash', provider: 'wanx', family: 'wan2.6', params: { shotType: true }, duration: { type: 'slider', min: 2, max: 15, step: 1, default: 5 } },
         { id: 'wan3.0-video', name: 'Wan3.0 Video', provider: 'wanx', family: 'wan3.0', params: { watermark: true, promptExtend: true }, duration: { type: 'range', min: 1, max: 30, default: 5 } },
     ];
     const r2vProviderModels = [
@@ -40,6 +40,11 @@ vi.mock('../storyboard-r2v/ShotCard', () => ({
     default: (p: MockShotCardProps) => <section data-testid="shot" aria-label={p.shot.id}>
         <output data-testid="shot-data">{JSON.stringify(p.shot)}</output>
         <button aria-expanded={p.expanded} onClick={p.onToggleExpanded}>toggle shot</button>
+        {p.generationDuration?.options.includes(15) ? <button onClick={() => p.generationDuration?.onChange(15)}>set fifteen seconds</button> : null}
+        {p.generationShotType ? <>
+            {p.generationShotType.options.includes('multi') && <button aria-pressed={p.generationShotType.value === 'multi'} onClick={() => p.generationShotType?.onChange('multi')}>set multi shot</button>}
+            <button aria-pressed={p.generationShotType.value === 'single'} onClick={() => p.generationShotType?.onChange('single')}>set single shot</button>
+        </> : null}
         {p.onGoToH3Batch && <button onClick={p.onGoToH3Batch}>open H3 batch</button>}
         <button onClick={p.onGenerateVideo}>retry video</button>
         <button onClick={() => p.onSetGenerateCount?.(2)}>set count two</button>
@@ -1017,6 +1022,35 @@ describe('StoryboardR2V provider receipt video submit', () => {
     });
 
 
+    it('saves 15 seconds over a four-second shot and submits one single-shot candidate', async () => {
+        vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('request-fifteen');
+        installProviderLock();
+        const initial = projectWithProviderI2VTasks();
+        const original = { ...i2vFrame('f1'), duration: 4 };
+        const saved = { ...original, duration: 15 };
+        const accepted = [{ ...providerI2vTask('task-15'), duration: 15 }];
+        vi.mocked(axios.post)
+            .mockResolvedValueOnce({ data: ack([saved], 'a', 4) })
+            .mockResolvedValueOnce({ data: providerReceipt(accepted, 'request-fifteen') });
+        vi.mocked(axios.get)
+            .mockResolvedValueOnce({ data: enriched({ ...providerServerProject([], 4), frames: [saved] }) })
+            .mockResolvedValueOnce({ data: enriched({ ...providerServerProject(accepted, 5), frames: [saved] }) });
+        renderPage({ ...initial, frames: [original] });
+        const card = within(firstShot());
+        fireEvent.click(card.getByRole('button', { name: 'set fifteen seconds' }));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith(`${API_URL}/projects/a/frames/update`, {
+            frame_id: 'f1', expected_revision: 3, duration: 15,
+        }), { timeout: 4500 });
+        await waitFor(() => expect(card.queryByRole('button', { name: /saving generation settings/i })).not.toBeInTheDocument());
+        fireEvent.click(card.getByRole('button', { name: 'set multi shot' }));
+        expect(card.getByRole('button', { name: 'set multi shot' })).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(card.getByRole('button', { name: 'set single shot' }));
+        fireEvent.click(card.getByRole('button', { name: 'retry video' }));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith(`${API_URL}/projects/a/provider_video_tasks`, expect.objectContaining({
+            frame_id: 'f1', duration: 15, shot_type: 'single', batch_size: 1,
+        })));
+    }, 10000);
+
     it('submits real visible Wan2.7 I2V through the provider receipt route without legacy fallback', async () => {
         expect(VIDEO_I2V_MODELS.some(model => model.id === 'wan2.7-i2v')).toBe(true);
         expect(VIDEO_I2V_MODELS.find(model => model.id === 'wan2.7-i2v')?.name).toBe('Wan 2.7 I2V');
@@ -1027,11 +1061,13 @@ describe('StoryboardR2V provider receipt video submit', () => {
         vi.mocked(axios.get).mockResolvedValueOnce({ data: enriched(providerServerProject(accepted, 4)) });
         renderPage(projectWithWan27I2V());
 
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'set single shot' }));
         fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
 
         await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
         expect(axios.post).toHaveBeenCalledWith(`${API_URL}/projects/a/provider_video_tasks`, expect.objectContaining({
             client_request_id: 'request-wan27',
+            prompt: expect.stringContaining('One continuous take from start to finish'),
             model: 'wan2.7-i2v',
             frame_id: 'f1',
             generation_mode: 'i2v',

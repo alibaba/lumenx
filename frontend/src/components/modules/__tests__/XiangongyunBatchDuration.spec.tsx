@@ -255,7 +255,7 @@ it('sends the saved active storyboard image as an R2V reference when no asset ta
         projectId: 'p', selectedShotIds: ['a'], totalShotsCount: 1, currentModel: 'xiangongyun-h3-r2v',
         onSelectAllShots: vi.fn(), onClearSelection: vi.fn(),
         shots: [{ id: 'a', prompt: 'Toy train', imageUrl: 'uploads/storyboard.png', t2iImageUrl: 'uploads/selected.png' }],
-        resolveShotSettings: () => ({ duration: 5, resolution: '768p' }),
+        resolveShotSettings: () => ({ duration: 15, resolution: '768p' }),
     };
     try {
         renderWithIntl(<XiangongyunBatchBar {...props} />);
@@ -268,7 +268,7 @@ it('sends the saved active storyboard image as an R2V reference when no asset ta
             auto_shutdown: true,
             client_request_id: expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i),
             items: [{
-                frame_id: 'a', prompt: 'Toy train', generation_mode: 'r2v', duration: 5, resolution: '768p',
+                frame_id: 'a', prompt: 'Toy train', generation_mode: 'r2v', duration: 15, resolution: '768p',
                 image_url: 'uploads/storyboard.png', reference_image_urls: ['uploads/selected.png'],
             }],
         });

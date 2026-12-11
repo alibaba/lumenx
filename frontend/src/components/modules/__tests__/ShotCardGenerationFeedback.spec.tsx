@@ -47,6 +47,25 @@ function renderShotCard(overrides: Partial<ComponentProps<typeof ShotCard>> = {}
 }
 
 describe('ShotCard generation pending feedback', () => {
+    it('offers 15 seconds and single-shot selection without expanding the card', () => {
+        const setDuration = vi.fn();
+        const setShotType = vi.fn();
+        renderShotCard({
+            generationDuration: { value: 4, options: [4, 5, 15], onChange: setDuration },
+            generationShotType: { value: 'multi', options: ['single', 'multi'], onChange: setShotType },
+        });
+        fireEvent.change(screen.getByRole('combobox', { name: '时长' }), { target: { value: '15' } });
+        fireEvent.change(screen.getByRole('combobox', { name: '镜头类型' }), { target: { value: 'single' } });
+        expect(setDuration).toHaveBeenCalledWith(15);
+        expect(setShotType).toHaveBeenCalledWith('single');
+    });
+
+    it('shows fixed duration without offering a 15-second option or a shot-type selector', () => {
+        renderShotCard({ generationDuration: { value: 5, options: [5], onChange: noop } });
+        expect(screen.getByText('5s （固定）')).toBeVisible();
+        expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    });
+
     it('navigates to the formal H3 batch without starting standalone generation', () => {
         const openBatch = vi.fn();
         const { onGenerateBatch } = renderShotCard({
