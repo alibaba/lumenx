@@ -9,6 +9,7 @@ import {
     type XiangongyunBatchGenerateRequest,
 } from "@/lib/api";
 import { toast } from "@/store/toastStore";
+import { SINGLE_SHOT_PROMPT } from "@/lib/singleShotPrompt";
 
 const H3_R2V_MODEL = "xiangongyun-h3-r2v";
 const TERMINAL_BATCH_STATES = ["completed", "failed", "cancelled"];
@@ -250,7 +251,7 @@ export default function XiangongyunBatchBar({
             const settings = resolveShotSettings(s.id);
             return {
                 frame_id: s.id,
-                prompt: s.prompt + (settings?.singleShot ? "\nOne continuous take from start to finish: no cuts, transitions, or camera-angle jumps." : ""),
+                prompt: s.prompt + (settings?.singleShot ? SINGLE_SHOT_PROMPT : ""),
                 image_url: formal ? "" : s.imageUrl || s.image_url || "",
                 duration: formal ? 15 : settings?.duration ?? 5,
                 resolution: formal ? "768p" : settings?.resolution ?? "768p",

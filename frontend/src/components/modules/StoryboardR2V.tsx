@@ -37,6 +37,7 @@ import CompareModal from "./storyboard-r2v/shot-panel/CompareModal";
 import TaskQueueButton from "./storyboard-r2v/shot-panel/TaskQueueButton";
 import TaskQueuePanel, { canContinueProviderTask } from "./storyboard-r2v/shot-panel/TaskQueuePanel";
 import XiangongyunWebUI from "./storyboard-r2v/XiangongyunWebUI";
+import { SINGLE_SHOT_PROMPT } from "@/lib/singleShotPrompt";
 import XiangongyunBatchBar from "./storyboard-r2v/XiangongyunBatchBar";
 import { GenerationBanner, type BannerState } from "./storyboard-r2v/GenerationBanner";
 import { FrameReadbackError, clearFrameEditFailures, frameEditFailure, frameEditsPending, frameRefiningKey, trackFrameEdit, useFrameCommand } from '@/lib/useFrameCommand';
@@ -1577,9 +1578,7 @@ function StoryboardR2VSession() {
             setCommandError('pendingEdits');
             return;
         }
-        const promptText = buildAssembledPrompt(shot) + (params?.singleShotPrompt
-            ? "\nOne continuous take from start to finish: no cuts, transitions, or camera-angle jumps."
-            : "");
+        const promptText = buildAssembledPrompt(shot) + (params?.singleShotPrompt ? SINGLE_SHOT_PROMPT : "");
         const effectiveCount = Math.max(1, Math.min(6, count || 1));
 
         // Pre-flight: R2V tab needs reference inputs. Without them
