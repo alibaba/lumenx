@@ -4,7 +4,12 @@ import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { api, type VideoTask } from "@/lib/api";
 
-const IMAGE_PAGE = "https://www.xiangongyun.com/image/detail/4fb5b2d9-8d75-469c-bd24-47f657993f15";
+/** The prebuilt image page is account specific, so the console entry stays the stable target. */
+const WEBUI_PAGE = process.env.NEXT_PUBLIC_XIANGONGYUN_WEBUI_URL || "https://www.xiangongyun.com/console/instance";
+/** The 768p tier exports 1344 × 756, so both short sides belong to that tier. */
+const ACCEPTED_SHORT_SIDES = [756, 768];
+/** Same tolerance the H3 batch path uses before it accepts a clip as on-spec. */
+const DURATION_TOLERANCE_SECONDS = 0.5;
 const DURATIONS = Array.from({ length: 12 }, (_, index) => index + 4);
 
 export default function XiangongyunWebUI({ projectId, frameId, prompt, duration, ratio, makeReadGuard, onImported }: {
@@ -24,6 +29,10 @@ export default function XiangongyunWebUI({ projectId, frameId, prompt, duration,
     const [busy, setBusy] = useState(false);
     const lock = useRef(false);
     const promptText = `${prompt.trim()}\n${t("h3ContinuousPrompt", { seconds })}`;
+    const shortSide = result ? Math.min(result.width, result.height) : null;
+    const sizeMatches = shortSide !== null && ACCEPTED_SHORT_SIDES.includes(shortSide);
+    const durationMatches = result?.stream_duration != null
+        && Math.abs(result.stream_duration - seconds) <= DURATION_TOLERANCE_SECONDS;
 
     async function importFile(file: File) {
         if (lock.current) return;
@@ -54,7 +63,7 @@ export default function XiangongyunWebUI({ projectId, frameId, prompt, duration,
         <summary className="cursor-pointer font-medium text-foreground">{t("h3WebUIHeading")}</summary>
         <p className="mt-2">{t("h3WebUIGuide")}</p>
         <div className="mt-2 flex flex-wrap items-center gap-3">
-            <a className="underline" href={IMAGE_PAGE} target="_blank" rel="noopener noreferrer">{t("h3OpenWebUI")}</a>
+            <a className="underline" href={WEBUI_PAGE} target="_blank" rel="noopener noreferrer">{t("h3OpenWebUI")}</a>
             <label>{t("h3Duration")} <select value={seconds} onChange={event => setDuration(Number(event.target.value))} className="bg-surface-inset">
                 {DURATIONS.map(value => <option key={value} value={value}>{value} s</option>)}
             </select></label>
@@ -77,7 +86,7 @@ export default function XiangongyunWebUI({ projectId, frameId, prompt, duration,
         {result && <p role="status" className="mt-2">{t("h3ImportedStats", {
             duration: result.stream_duration == null ? "—" : result.stream_duration.toFixed(3),
             width: result.width, height: result.height, fps: result.fps ?? "—",
-        })} {Math.min(result.width, result.height) !== 768 || result.stream_duration == null || Math.abs(result.stream_duration - seconds) > 0.001 ? t("h3SpecMismatch") : null}</p>}
+        })} {sizeMatches && durationMatches ? null : t("h3SpecMismatch")}</p>}
         {(busy || message) && <p role="status" className="mt-2">{busy ? t("h3Importing") : message}</p>}
     </details>;
 }
