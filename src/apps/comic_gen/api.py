@@ -31,7 +31,6 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
-from functools import partial
 import json
 import hashlib
 import os
@@ -1797,12 +1796,12 @@ async def create_project(
         check_series_access(request.series_id, http_request, active_pipeline)
     user = get_request_user(http_request)
     owner_user_id = user["id"] if user else None
-    # Run in thread pool to avoid blocking event loop during LLM analysis (Python 3.8 compatible)
-    loop = asyncio.get_event_loop()
+    # to_thread keeps the event loop free during LLM analysis and preserves the
+    # request's credential and billing context inside the worker.
     try:
-        result = await loop.run_in_executor(
-            None,  # Use default executor
-            partial(active_pipeline.create_project, request.title, request.text, skip_analysis, request.workflow_mode, request.series_id, owner_user_id)
+        result = await asyncio.to_thread(
+            active_pipeline.create_project, request.title, request.text, skip_analysis,
+            request.workflow_mode, request.series_id, owner_user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -1950,14 +1949,10 @@ async def _execute_script_rewrite(
     ]
 
     model = request.model or adapter._get_default_model()
-    loop = asyncio.get_event_loop()
     try:
-        import contextvars
-        ctx = contextvars.copy_context()
-        result = await loop.run_in_executor(
-            None,
-            ctx.run,
-            partial(adapter.chat, messages, model=model, timeout=120.0)
+        # to_thread copies the request context, so the adapter keeps the caller's credentials.
+        result = await asyncio.to_thread(
+            adapter.chat, messages, model=model, timeout=120.0
         )
         rewritten_text = (result or "").strip()
         if rewritten_text.startswith("```"):
@@ -2869,10 +2864,8 @@ async def import_file_preview(
         if not text.strip():
             raise HTTPException(status_code=400, detail="文件内容为空")
 
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None,
-            partial(pipeline.preview_series_import, text, file.filename or "", suggested_episodes)
+        return await asyncio.to_thread(
+            pipeline.preview_series_import, text, file.filename or "", suggested_episodes
         )
     except HTTPException:
         raise
@@ -2896,18 +2889,14 @@ async def import_file_confirm(request: ConfirmImportRequest,
     user = get_request_user(http_request)
     owner_user_id = user["id"] if user else None
     try:
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None,
-            partial(
-                pipeline.create_series_from_import,
-                request.title,
-                "",
-                request.episodes,
-                request.description,
-                import_id=request.import_id,
-                owner_user_id=owner_user_id,
-            )
+        result = await asyncio.to_thread(
+            pipeline.create_series_from_import,
+            request.title,
+            "",
+            request.episodes,
+            request.description,
+            import_id=request.import_id,
+            owner_user_id=owner_user_id,
         )
         if user:
             platform = getattr(http_request.app.state, "platform_service", None)
@@ -7148,10 +7137,8 @@ async def upload_t2i_frame(
         # whole projects.json (~50-500KB) — wrap in to_thread so we don't
         # block the event loop for the ~50ms write. Matches the pattern
         # used by create_project / reparse_project / analyze_script_for_styles.
-        loop = asyncio.get_event_loop()
-        frame = await loop.run_in_executor(
-            None,
-            partial(active_pipeline.upload_t2i_frame, script_id, frame_id, rel_path),
+        frame = await asyncio.to_thread(
+            active_pipeline.upload_t2i_frame, script_id, frame_id, rel_path,
         )
         if frame is None:
             # Roll back the file — frame/script gone, no reference will exist
@@ -7268,12 +7255,11 @@ async def analyze_script_for_styles(script_id: str, request: AnalyzeStyleRequest
         except ValueError:
             raise HTTPException(status_code=404, detail="Script not found")
 
-        # Use LLM to analyze and recommend styles (run in thread pool to avoid blocking, Python 3.8 compatible)
+        # Use LLM to analyze and recommend styles; to_thread keeps the loop free and
+        # preserves the caller's credential and billing context.
         custom_style = getattr(getattr(script, "prompt_config", None), "style_analysis", "")
-        loop = asyncio.get_event_loop()
-        recommendations = await loop.run_in_executor(
-            None,  # Use default executor
-            partial(pipeline.script_processor.analyze_script_for_styles, request.script_text, custom_style)
+        recommendations = await asyncio.to_thread(
+            pipeline.script_processor.analyze_script_for_styles, request.script_text, custom_style
         )
 
         return {"recommendations": recommendations}
