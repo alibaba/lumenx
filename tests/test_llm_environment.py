@@ -71,3 +71,64 @@ def test_standalone_constructor_retains_environment_compatibility(monkeypatch, c
     assert adapter.is_configured
     assert adapter._get_default_model() == "standalone-model"
     assert adapter._get_client().settings == {"api_key": "standalone-example-key", "base_url": "https://standalone.example.invalid/v1"}
+
+
+def test_shared_adapter_never_reuses_a_user_client(clients):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    adapter = LLMAdapter(env={"DASHSCOPE_API_KEY": "platform-key"})
+    platform = adapter._get_client()
+    barrier = Barrier(2)
+
+    def get_user_client(secret, concurrent=False):
+        token = bind_provider_credential({"provider": "dashscope", "secret": secret})
+        try:
+            if concurrent:
+                barrier.wait(timeout=5)
+            return adapter._get_client()
+        finally:
+            reset_provider_credential(token)
+
+    first = get_user_client("first-user")
+    second = get_user_client("second-user")
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(get_user_client, secret, True) for secret in ("third-user", "fourth-user")]
+        third, fourth = [future.result(timeout=6) for future in futures]
+    assert [client.settings["api_key"] for client in (first, second, third, fourth)] == ["first-user", "second-user", "third-user", "fourth-user"]
+    assert adapter._get_client() is platform
+
+
+def test_dashscope_access_denied_is_sanitized_and_not_retried(monkeypatch):
+    from unittest.mock import Mock
+
+    class Denied(Exception):
+        status_code = 400
+
+    create = Mock(side_effect=Denied("Access denied for test-secret"))
+    adapter = LLMAdapter(env={"DASHSCOPE_API_KEY": "test-secret"})
+    monkeypatch.setattr(adapter, "_get_client", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    with pytest.raises(RuntimeError, match="服务地域") as exc:
+        adapter.chat([{"role": "user", "content": "test"}])
+    assert "test-secret" not in str(exc.value)
+    create.assert_called_once()
+
+
+def test_byok_without_matching_provider_cannot_use_cached_platform_client(clients):
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    adapter = LLMAdapter(env={"DASHSCOPE_API_KEY": "platform-key"})
+    platform = adapter._get_client()
+    billing = bind_compute_billing({"mode": "byok"})
+    credential = bind_provider_credential({"provider": "openai", "secret": "other-provider-key"})
+    try:
+        assert not adapter.is_configured
+        with pytest.raises(RuntimeError, match="selected provider"):
+            adapter._get_client()
+    finally:
+        reset_provider_credential(credential)
+        reset_compute_billing(billing)
+    assert adapter._get_client() is platform
+    assert len(clients) == 1

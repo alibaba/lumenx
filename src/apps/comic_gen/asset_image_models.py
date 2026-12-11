@@ -313,6 +313,7 @@ class AssetImageRequestRecord(BaseModel):
     channel: Literal["reference_sheet", "image", "full_body", "three_view", "headshot"]
     base_prompt: str | None = None
     character_all: CharacterAllRequestState | None = None
+    byok_identity: list[AssetImageServerId] | None = Field(default=None, min_length=2, max_length=2)  # user ID, credential ID
     input_guard: str
     projection_guard: str
     members: list[AssetImageRequestMember] = Field(min_length=1)
@@ -324,6 +325,8 @@ class AssetImageRequestRecord(BaseModel):
             data.pop("base_prompt", None)
         if self.character_all is None:
             data.pop("character_all", None)
+        if self.byok_identity is None:
+            data.pop("byok_identity", None)
         return data
 
     @field_validator("schema_version", mode="before")

@@ -236,7 +236,12 @@ async function exchange(options: ReadOptions, method: 'POST' | 'GET'): Promise<S
             headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-LumenX-Environment': options.environment.storageId },
             ...(method === 'POST' ? { body: JSON.stringify(journal.request) } : {}),
         });
-        if (!response.ok) throw new Error(`studio_image_http_${response.status}`);
+        if (!response.ok) {
+            const failure = response.status === 422 ? await response.json().catch(() => null) : null;
+            if (failure?.detail === 'studio_image_byok_mulerouter_required') throw new Error('GPT Image 2 需要有效的 MuleRouter 个人凭证');
+            if (failure?.detail === 'studio_image_byok_model_unsupported') throw new Error('此模型不支持在本入口使用个人凭证，请手动切换算力来源');
+            throw new Error(`studio_image_http_${response.status}`);
+        }
         const receipt = validateStudioAssetImageReceipt(await response.json());
         current(options); journal = stored({ ...options, journal }); match(journal, receipt);
         journal = save(options, { ...journal, receiptIdentity: receiptIdentity(receipt) });

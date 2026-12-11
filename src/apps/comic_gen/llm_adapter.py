@@ -51,34 +51,35 @@ class LLMAdapter:
 
     @property
     def is_configured(self) -> bool:
-        if self.provider == "openai":
-            return bool((current_provider_credential("openai") or {}).get("secret") or self._env.get("OPENAI_API_KEY"))
-        return bool((current_provider_credential("dashscope") or {}).get("secret") or self._env.get("DASHSCOPE_API_KEY"))
+        credential = current_provider_credential(self.provider if self.provider == "openai" else "dashscope")
+        billing = current_compute_billing() or {}
+        if billing.get("mode") == "byok":
+            return bool(credential and credential.get("secret"))
+        return bool((credential or {}).get("secret") or self._env.get("OPENAI_API_KEY" if self.provider == "openai" else "DASHSCOPE_API_KEY"))
 
     def _get_client(self):
-        """Get or create the OpenAI-compatible client (lazy, cached)."""
-        if self._client is None:
-            if not self.is_configured:
-                # OpenAI(api_key=None) can read OPENAI_API_KEY implicitly.
-                raise RuntimeError("LLM provider credentials are not configured")
+        """Never cache a request-bound credential on the shared adapter."""
+        if not self.is_configured:
+            raise RuntimeError("LLM provider credentials are not configured for the selected provider")
+        credential = current_provider_credential(self.provider if self.provider == "openai" else "dashscope")
+        if credential or self._client is None:
             try:
                 from openai import OpenAI
             except ImportError:
-                raise RuntimeError(
-                    "openai package not installed. Run: pip install openai>=1.0.0"
-                )
-
+                raise RuntimeError("openai package not installed. Run: pip install openai>=1.0.0")
             if self.provider == "openai":
-                self._client = OpenAI(
-                    api_key=(current_provider_credential("openai") or {}).get("secret") or self._env.get("OPENAI_API_KEY"),
+                client = OpenAI(
+                    api_key=(credential or {}).get("secret") or self._env.get("OPENAI_API_KEY"),
                     base_url=self._env.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
                 )
             else:
-                # DashScope uses OpenAI-compatible endpoint
-                self._client = OpenAI(
-                    api_key=(current_provider_credential("dashscope") or {}).get("secret") or self._env.get("DASHSCOPE_API_KEY"),
+                client = OpenAI(
+                    api_key=(credential or {}).get("secret") or self._env.get("DASHSCOPE_API_KEY"),
                     base_url=f"{get_provider_base_url('DASHSCOPE', env=self._env)}/compatible-mode/v1",
                 )
+            if credential:
+                return client
+            self._client = client
         return self._client
 
     # DashScope qwen 系列：首选 qwen3.7-plus（最新），不可用时回退到 qwen3.6-plus，
@@ -324,6 +325,13 @@ class LLMAdapter:
         except Exception as e:
             self._finish_billing(reservation, model, messages, {}, failed=True)
             provider_label = "DashScope" if self.provider != "openai" else "OpenAI"
+            status = getattr(e, "status_code", None)
+            if provider_label == "DashScope" and (
+                status in (401, 403) or (status == 400 and "access denied" in str(e).lower())
+            ):
+                raise RuntimeError(
+                    f"DashScope Access denied ({status})：请检查当前 API Key、服务地域及所选模型的调用权限。"
+                ) from None
             raise RuntimeError(f"{provider_label} API error: {e}") from e
 
     def _record_usage(self, response, requested_model: str, metadata: dict[str, Any] | None = None) -> None:

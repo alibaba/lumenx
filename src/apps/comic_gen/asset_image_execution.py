@@ -27,6 +27,8 @@ from ...models.provider_tasks import PreparedMedia, ProviderScope, ProviderArtif
 from ...models.wan27_image_http import _POLL_ATTEMPTS, _POLL_INTERVAL_SECONDS
 from ...models.mulerouter import POLL_INTERVAL, MAX_WAIT
 from ...models.provider_media_runtime import bind_media_runtime_authority, resolve_media_runtime_authority, mulerun_routes_from_snapshot
+from ...core.compute_billing import current_compute_billing
+from ...core.provider_credentials import current_provider_credential
 from ...utils import media_versions
 from ...utils.private_media_directory import OwnedPrivateMediaDirectory
 from ...models.qwen20_image_contract import (
@@ -456,6 +458,17 @@ class StudioAssetImageService:
                                 if image_contract_version is not None else {})
             runtime = pipeline.runtime_environment
             binding_options = {}
+            byok_identity = None
+            billing = current_compute_billing() or {}
+            if billing.get('mode') == 'byok':
+                if context['options']['model_name'] not in STUDIO_GPT_IMAGE_MODELS:
+                    raise ValueError('studio_image_byok_model_unsupported')
+                personal = current_provider_credential('mulerouter')
+                actor = billing.get('actor') or {}
+                if not personal or not actor.get('id') or not personal.get('credential_ref') or not personal.get('secret', '').strip():
+                    raise ValueError('studio_image_byok_mulerouter_required')
+                byok_identity = [actor['id'], personal['credential_ref']]
+                runtime = self._personal_image_runtime(runtime, personal['secret'])
             if image_contract_version in (None, *GPT_IMAGE2_EDIT_CONTRACT_VERSIONS):
                 snapshot = dict(runtime.snapshot())
                 routes = mulerun_routes_from_snapshot(snapshot)
@@ -525,6 +538,7 @@ class StudioAssetImageService:
                 input_guard=self._input_guard(target, channel, view=context.get('view'), base_prompt=context.get('base_prompt'),
                                               image_contract_version=image_contract_version),
                 projection_guard=image_projection_guard(target, channel), members=members,
+                byok_identity=byok_identity,
             ))
             if character_all_context is not None:
                 parent_id = character_all_context.get('character_all_request_id')
@@ -684,10 +698,32 @@ class StudioAssetImageService:
             raise StorageConflictError('studio_image_request_target_changed')
         return target
 
-    def _resolve_authority(self, execution):
+    @staticmethod
+    def _personal_image_runtime(runtime, secret):
+        snapshot = dict(runtime.snapshot())
+        snapshot.update(MULEROUTER_API_KEY=secret, MULEROUTER_SITE='mulerouter',
+                        MULERUN_STUDIO_SITE='mulerouter', MULEROUTER_API_BASE_URL='https://api.mulerouter.ai',
+                        MULEROUTER_BASE_URL='https://api.mulerouter.ai')
+        return RuntimeEnvironment(snapshot)
+
+    def _image_runtime_for_record(self, record):
+        runtime = self.pipeline.runtime_environment
+        if runtime is None:
+            raise ValueError('studio_image_runtime_environment_required')
+        if record is None or record.byok_identity is None:
+            return runtime
+        resolver = getattr(self.pipeline, '_resolve_personal_image_credential', None)
+        if resolver is None:
+            raise ValueError('studio_image_byok_mulerouter_required')
+        personal = resolver(*record.byok_identity)
+        if personal.get('provider') != 'mulerouter' or not personal.get('secret', '').strip():
+            raise ValueError('studio_image_byok_mulerouter_required')
+        return self._personal_image_runtime(runtime, personal['secret'])
+
+    def _resolve_authority(self, execution, record=None):
         if execution.schema_version == 3:
             if execution.handle is not None:
-                return self._resolve_query_authority(execution)
+                return self._resolve_query_authority(execution, record)
             validate_async_image_record_intent(execution)
         image_contract_version = execution.intent.get('intent_contract_version')
         gpt = is_studio_gpt_image_execution(execution)
@@ -695,9 +731,7 @@ class StudioAssetImageService:
             raise ValueError('studio_image_contract_not_supported')
         if execution.schema_version != 3:
             validate_sync_artifact_record_intent(execution)
-        if self.pipeline.runtime_environment is None:
-            raise ValueError('studio_image_runtime_environment_required')
-        runtime = self.pipeline.runtime_environment
+        runtime = self._image_runtime_for_record(record)
         mulerun_profile_home = None
         if gpt or image_contract_version in GPT_IMAGE2_EDIT_CONTRACT_VERSIONS:
             snapshot = dict(runtime.snapshot())
@@ -915,7 +949,9 @@ class StudioAssetImageService:
     def _run_member(self, original, execution, task):
         started = False
         try:
-            with self._authority_resolver(execution) as authority:
+            resolver = (self._resolve_authority(execution, original) if original.byok_identity is not None
+                        else self._authority_resolver(execution))
+            with resolver as authority:
                 with self.pipeline._save_lock:
                     current, member = self._retained_member(original, execution)
                     self._require_original(current, task)
@@ -993,12 +1029,10 @@ class StudioAssetImageService:
             self._async_owned(context)
             yield
 
-    def _resolve_query_authority(self, execution):
+    def _resolve_query_authority(self, execution, record=None):
         handle = image_query_handle_from_record(execution)
-        if self.pipeline.runtime_environment is None:
-            raise ValueError('studio_image_runtime_environment_required')
         return resolve_media_runtime_authority(
-            self.pipeline.runtime_environment, self.pipeline._provider_credential_store,
+            self._image_runtime_for_record(record), self.pipeline._provider_credential_store,
             media_kind='image', provider_model_id=handle.provider_model_id,
             scope=cast(ProviderScope, handle.scope), credential_ref=cast(str, handle.credential_ref),
         )
@@ -1103,7 +1137,7 @@ class StudioAssetImageService:
                 raise ValueError('studio_image_success_observation_required')
             if selected not in {'query', 'fetch'}:
                 raise ValueError('studio_image_recovery_action_invalid')
-        with self._resolve_query_authority(execution) as authority:
+        with self._resolve_query_authority(execution, current) as authority:
             with self.pipeline._save_lock:
                 self._async_owned(context)
             if selected == 'query':

@@ -89,7 +89,7 @@ from ...utils.app_access import (
 )
 from ...core.token_usage import bind_token_usage_recorder, reset_token_usage_recorder
 from ...core.provider_credentials import bind_provider_credential, reset_provider_credential
-from ...core.compute_billing import bind_compute_billing, reset_compute_billing
+from ...core.compute_billing import bind_compute_billing, current_compute_billing, reset_compute_billing
 from ...utils.media_static import ManagedMediaStaticFiles
 from .series_import import ConfirmImportRequest, ImportPreviewUnavailable, MAX_IMPORT_TEXT_BYTES
 from .series_episode import CreateSeriesEpisodeRequest, SeriesEpisodeCreationReceipt
@@ -199,6 +199,11 @@ def require_platform_config_admin(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Authentication required")
     if actor.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Platform administrator required")
+
+
+def require_platform_billing_for_legacy_image() -> None:
+    if (current_compute_billing() or {}).get("mode") == "byok":
+        raise HTTPException(status_code=422, detail="此生图入口不支持个人凭证，请使用支持个人凭证的入口或手动切换算力来源。")
 
 
 def check_project_access(project_id: str, request: Request, pipeline: Any) -> Script:
@@ -650,6 +655,11 @@ def _configure_runtime(
         # Register ownership before any later import or initialization can fail.
         target_app.state.pipeline = runtime_pipeline
         runtime_pipeline.runtime_environment = runtime_environment
+        platform = getattr(target_app.state, "platform_service", None)
+        if platform is not None:
+            runtime_pipeline._resolve_personal_image_credential = (
+                lambda user_id, credential_id: platform.resolve_credential({"id": user_id}, credential_id)
+            )
         from ..playground.provider_video_execution import PlaygroundProviderVideoExecutionService
         from ..playground.recovery_dispatcher import PlaygroundVideoRecoveryDispatcher
         from ..playground.service import PlaygroundService
@@ -2460,7 +2470,7 @@ def get_series_assets(series_id: str,
     }, runtime=pipeline)
 
 
-@router.post("/series/{series_id}/assets/generate")
+@router.post("/series/{series_id}/assets/generate", dependencies=[Depends(require_platform_billing_for_legacy_image)])
 def generate_series_asset(
     series_id: str,
     request: GenerateAssetRequest,
@@ -3929,7 +3939,7 @@ def update_project_style(script_id: str, request: UpdateStyleRequest,
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/projects/{script_id}/generate_assets", response_model=Script)
+@router.post("/projects/{script_id}/generate_assets", response_model=Script, dependencies=[Depends(require_platform_billing_for_legacy_image)])
 def generate_assets(script_id: str,
     pipeline: Any = Depends(get_pipeline),
 ):
@@ -5674,6 +5684,7 @@ def shutdown_xiangongyun_server(
 
 
 _IMAGE_REQUEST_VALIDATION_DETAILS = (
+    "studio_image_byok_model_unsupported", "studio_image_byok_mulerouter_required",
     "studio_image_channel_not_supported", "studio_image_reference_variant_not_supported",
     "studio_image_reference_source_not_supported", "studio_storyboard_image_request_not_supported",
     "studio_image_frame_fields_not_supported", "studio_image_prepared_channel_not_supported",
@@ -5763,34 +5774,46 @@ def _read_asset_image_request(root_kind, root_id, client_request_id, active_pipe
 @router.post("/projects/{script_id}/asset_image_requests")
 def create_project_asset_image_request(
     script_id: str, request: AssetImageRequestCommand, background_tasks: BackgroundTasks,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_project_access(script_id, http_request, active_pipeline)
     return _admit_asset_image_request("project", script_id, request, background_tasks, active_pipeline)
 
 
 @router.post("/series/{series_id}/asset_image_requests")
 def create_series_asset_image_request(
     series_id: str, request: AssetImageRequestCommand, background_tasks: BackgroundTasks,
+    http_request: Request,
     active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_series_access(series_id, http_request, active_pipeline)
     return _admit_asset_image_request("series", series_id, request, background_tasks, active_pipeline)
 
 
 @router.get("/projects/{script_id}/asset_image_requests/{client_request_id}")
 def read_project_asset_image_request(
-    script_id: str, client_request_id: str, active_pipeline: Any = Depends(get_pipeline),
+    script_id: str, client_request_id: str, http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_project_access(script_id, http_request, active_pipeline)
     return _read_asset_image_request("project", script_id, client_request_id, active_pipeline)
 
 
 @router.get("/series/{series_id}/asset_image_requests/{client_request_id}")
 def read_series_asset_image_request(
-    series_id: str, client_request_id: str, active_pipeline: Any = Depends(get_pipeline),
+    series_id: str, client_request_id: str, http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
 ):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_series_access(series_id, http_request, active_pipeline)
     return _read_asset_image_request("series", series_id, client_request_id, active_pipeline)
 
 
-@router.post("/projects/{script_id}/assets/generate")
+@router.post("/projects/{script_id}/assets/generate", dependencies=[Depends(require_platform_billing_for_legacy_image)])
 def generate_single_asset(
     script_id: str,
     request: GenerateAssetRequest,
@@ -6836,7 +6859,7 @@ class RenderFrameRequest(BaseModel):
     batch_size: int = Field(1, ge=1, strict=True)
 
 
-@router.post("/projects/{script_id}/storyboard/render", response_model=Script)
+@router.post("/projects/{script_id}/storyboard/render", response_model=Script, dependencies=[Depends(require_platform_billing_for_legacy_image)])
 def render_frame(script_id: str, request: RenderFrameRequest,
     pipeline: Any = Depends(get_pipeline),
 ):

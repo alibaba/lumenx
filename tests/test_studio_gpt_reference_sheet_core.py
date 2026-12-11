@@ -140,6 +140,58 @@ def raw(**changes):
                 generation_type="reference_sheet", apply_style=False, prompt="Author prompt", batch_size=2) | changes
 
 
+def test_platform_global_config_and_personal_gpt_image_are_separate(runtime, transport, monkeypatch, tmp_path):
+    import base64
+
+    monkeypatch.setenv("LUMENX_PLATFORM_ENABLED", "true")
+    monkeypatch.setenv("LUMENX_PLATFORM_DB_URL", f"sqlite:///{tmp_path / 'credential-test.db'}")
+    monkeypatch.setenv("LUMENX_PLATFORM_CREDENTIALS_KEY", base64.urlsafe_b64encode(b"x" * 32).decode())
+    monkeypatch.setenv("LUMENX_PLATFORM_REGISTRATION_INVITE_REQUIRED", "false")
+    setup(runtime)
+    personal = uuid4().hex
+    app = http.real_app(runtime)
+    platform = app.state.platform_service
+    alice = platform.register("alice", "a" * 12)
+    platform.register("admin", "b" * 12, role="admin")
+    runtime.scripts["p"].owner_user_id = alice["id"]
+    runtime._commit_storage("projects.json")
+    with TestClient(app) as client:
+        configure(app, "http")
+        user_headers = {"Authorization": "Bearer " + platform.login("alice", "a" * 12)["access_token"]}
+        admin_headers = {"Authorization": "Bearer " + platform.login("admin", "b" * 12)["access_token"]}
+        assert client.get("/config/env").status_code == 401
+        assert client.get("/config/env", headers=admin_headers).status_code == 200
+        for method, path in (("GET", "/config/env"), ("POST", "/config/env"), ("POST", "/config/test-key"),
+                             ("GET", "/debug/config"), ("POST", "/config/mulerun-login")):
+            assert client.request(method, path, headers=user_headers, json={} if method == "POST" else None).status_code == 403
+        credentials = "/api/platform/credentials"
+        def create(provider, key):
+            r = client.post(credentials, headers=user_headers, json={"provider": provider, "label": "My key", "api_key": key})
+            assert r.status_code == 200, r.text
+            assert key not in r.text
+            return r.json()["id"]
+        ref = create("mulerouter", personal)
+        wrong = create("dashscope", uuid4().hex)
+        assert client.post(f"{credentials}/{ref}/revoke", headers=admin_headers).status_code == 404
+        path = "/projects/p/asset_image_requests"
+        headers = user_headers | {"X-LumenX-Billing-Mode": "byok"}
+        legacy = client.post("/projects/p/generate_assets", headers=headers | {"X-LumenX-Credential-Ref": ref})
+        assert legacy.status_code == 422 and "不支持个人凭证" in legacy.json()["detail"]
+        rejected = client.post(path, headers=headers | {"X-LumenX-Credential-Ref": wrong}, json=raw(batch_size=1))
+        assert rejected.status_code == 422 and rejected.json()["detail"] == "studio_image_byok_mulerouter_required"
+        assert not transport["calls"]
+        queue_images(transport, "http", count=1)
+        accepted = client.post(path, headers=headers | {"X-LumenX-Credential-Ref": ref}, json=raw(batch_size=1))
+        assert accepted.status_code == 200, accepted.text
+        saved = runtime.read_committed_script("p").asset_image_requests[0]
+        assert saved.byok_identity == [alice["id"], ref]
+        assert saved.members[0].execution.phase == "completed"
+        assert personal not in (runtime.data_dir / "projects.json").read_text()
+        assert personal not in accepted.text and ref not in accepted.text
+        assert [req.headers["Authorization"] for req, _ in transport["calls"] if "api.mulerouter.ai" in req.url] == [f"Bearer {personal}"] * 2
+        assert app.state.runtime_environment.snapshot()["MULEROUTER_API_KEY"] == HTTP_SECRET
+
+
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("kind", ["http", "token", "profile"])
 def test_real_http_gpt_sheet_admission_runs_original_core_and_bound_adapter(runtime, transport, model, kind):
