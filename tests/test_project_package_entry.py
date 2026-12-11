@@ -65,6 +65,27 @@ def test_http_export_import_roundtrip_and_reimport_are_independent(tmp_path):
         assert runtime.read_committed_script(source.id).model_dump(mode="json") == source.model_dump(mode="json")
 
 
+def test_http_package_keeps_unassigned_scene_and_rejects_dangling_scene(tmp_path):
+    runtime = _runtime(tmp_path)
+    source = _seed_project(runtime)
+    with TestClient(_app(runtime)) as client:
+        added = client.post(f"/projects/{source.id}/frames", json={"action_description": "Manual shot"})
+        assert added.status_code == 200, added.text
+        runtime.scripts[source.id].frames[-1].scene_id = ""
+        runtime._commit_storage("projects.json")
+        package = _export(client, source.id)
+        copied = client.post("/projects/package/import", content=package, headers={"content-type": "application/zip"})
+        assert copied.status_code == 200, copied.text
+        result = copied.json()
+        assert result["id"] != source.id
+        assert result["frames"][0]["scene_id"] == result["scenes"][0]["id"]
+        assert result["frames"][-1]["scene_id"] == ""
+        assert result["frames"][-1]["action_description"] == "Manual shot"
+        runtime.scripts[source.id].frames[-1].scene_id = "missing-scene"
+        runtime._commit_storage("projects.json")
+        assert client.get(f"/projects/{source.id}/package/export").status_code == 422
+
+
 def test_pipeline_export_uses_committed_view_not_live_dirty_state(tmp_path):
     runtime = _runtime(tmp_path)
     source = _seed_project(runtime)
