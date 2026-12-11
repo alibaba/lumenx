@@ -480,12 +480,40 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 验证：隔离 runner 执行平台数据库、服务、项目绑定与 Paid Admission 回归（35 passed）；`python -m compileall`、`git diff --check` 通过。
 - 证据边界：已建立项目身份与 reservation 的服务端合同，但 Studio/Atelier 图片、视频、音频真实商业生成入口仍未全部传递项目 scope；供应商真实结算、余额充值和云端发布仍未验收。
 
+## 2026-11-30 Studio 分镜生成时长切片
+
+- 分支/基线：`feature/skill-runtime-production` / `b2607d12e1ad87e6daf35a6e9b30c00f4e7d352d`；证据针对含下述修改的本地工作区。
+- 责任文件：`StoryboardR2V.tsx`、`storyboard-r2v/ShotCard.tsx`、`storyboard-r2v/shotDurationOptions.ts`、中英界面消息、F11/SJ-03 规范及测试映射所列的两个 Studio 回归文件。
+- 验证：前端 Vitest 3.2.7 的 `vitest run --config vitest.ui.config.mts src/components/modules/__tests__/{ShotCardGenerationFeedback,StoryboardR2VSubmit}.spec.tsx`（54 passed）、`tsc --noEmit --incremental false`、文档结构与 diff 检查通过。首次组件测试暴露 2 项翻译命名空间错误，修复后重跑。`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_wan27_provider_recovery.py tests/test_xiangongyun_h3.py -q`（32 passed）。
+- 证据边界：前端回归使用模拟 HTTP，验证已有 4 秒分镜可改为 15 秒、保存读回后提交一个带 `shot_type: single` 的候选；Wan 2.7 的一镜到底只随提示词提交，不发送不支持的字段。未运行真实供应商，未验证成片时长与剪辑。
+- 部署：2026-11-30 仅切换静态前端，保留旧目录供回滚，未重启后端或迁移数据库。公网 HTTPS 首页和新 JS 的 SHA-256 均与本机构建一致，`/health` 返回 HTTP 200；未执行付费视频生成。
+
+## 2026-12-01 Studio H3 时长核验与角色卡管理
+
+- 分支/基线：`feature/skill-runtime-production` / `b2607d12e1ad87e6daf35a6e9b30c00f4e7d352d`；已部署此工作区切片，发布验证见下。
+- 已复现 H3 批次统一发送项目时长、忽略逐镜头设置的问题。批次现按镜头发送保存后的有效参数；单次和批量共用成片核验，优先取视频流时长，偏差超过 0.5 秒或无法探测均记为失败，不自动重试。批次依据成员任务的持久化状态汇总。
+- 项目自有角色卡提供改名、替换主图和删除入口；保留稳定 ID、旧图和历史成片，阻止删除仍被分镜引用的角色。共享角色提示到所属位置操作。角色新建可同时选择主图，已确认创建后重试失败的上传时不会再次创建角色。
+- 验证：SJ-02/SJ-03、F04/F11 对应的 4 个 Studio UI 测试文件（88 passed）；隔离 runner 执行 `test_xiangongyun_h3.py`、`test_xiangongyun_manager.py`、`test_studio_character_card.py`、`test_asset_variant_commands.py`、`test_frozen_media_probe.py`（180 passed）；文档检查与 `git diff --check` 通过。
+- 证据边界：离线 H3 使用替身供应商和真实临时 MP4；未能唯一定位线上反馈的原任务。部署冒烟未启动 GPU。后续实测见下一条。
+- 生产实测（2026-12-01）：新建隔离测试项目，保存单镜头 15 秒并上传合成参考图。批量入口返回 HTTP 500，生产日志确认 `TypeError: Object of type VideoTask is not JSON serializable`；已取消未启动的批量成员。单镜头入口接收 15 秒（任务 `36195194-e1ce-4234-b6a8-b8b29e340230`），但仙宫云拒绝启动 GPU（`GPU型号暂时不可用`），实例保持关机。未送达模型推理、未产生 MP4，真实输出时长与一镜到底仍未验收。
+- 批量 HTTP 500 修复（2026-12-01，已上线）：`src/apps/comic_gen/api.py` 将响应字典内的 `VideoTask` 显式转换为 JSON 数据；`tests/test_xiangongyun_h3.py` 新增 HTTP 回归，确认返回 200、保留 15 秒参数、调度一次替身 worker。隔离执行 H3 和 GPU 管理测试共 20 项通过。随后只读查询绑定账号的仙宫云 `/open/gpus`：浙江一区列出的四款 RTX 4090 可用数均为 0，现有 RTX 4090 D 48G 实例仍关机。生产仅更新该行（部署文件 SHA-256 `5c409ccded52517885c65e725cf81f29fe9ebf50ed3fb3878b35ad1947d7f501`），重启 `lumenx.service`，回环和公网健康检查及批量路由注册均通过。未执行数据库迁移、启动 GPU 或重新提交任务。回滚副本：`/www/server/lumenx-h3-batch-hotfix-20261201T061337Z/api.py`。
+- 生产发布：2026-12-01 发布前端静态文件与三个后端 Python 文件，重启 `lumenx.service`，未执行数据库迁移。首次公网检查误校验首页 302 响应体，自动回滚；修正为跟随重定向后重新发布成功。已验证本机及公网首页和新 JS 的 SHA-256、公网 `/health` 及后端角色改名 PATCH 路由注册。回滚副本保存在服务器 `/www/server/lumenx-release-20261201T041320Z`。
+- 生产批量复验（2026-12-01 18:21，北京时间）：浙江一区 RTX 4090 D 48G 库存显示 1。复核原测试项目无新任务或运行批次后，仅向已关机的原实例提交一条 15 秒 R2V，设置自动关机，HTTP 200（批次 `6182623e-883c-4e77-95da-a177637226ec`，任务 `a088167d-7f3f-449e-8e53-5c3f208bda53`）。仙宫云仍以 `GPU型号暂时不可用` 拒绝开机，批次及任务均为失败终态，实例确认关机。已取消库存巡检，未重试；没有 MP4，时长与切镜未验收。
+
+## 2026-12-01 平台全局密钥与个人凭证隔离
+
+- 全局密钥及共享存储迁入平台管理后台独立入口，多用户模式下由服务端验证管理员身份。个人算力中心独立管理本人的加密凭证，需要显式保存算力来源；仙宫云仍单独绑定。
+- Studio 持久化 GPT Image 2 生图接入用户自己的 MuleRouter Key，按原凭证身份绑定已接纳任务；不支持的旧生图入口拒绝个人模式，不回退到全局 Key。
+- 本地验证：隔离 runner 运行 `test_studio_gpt_reference_sheet_core.py`、`test_platform_admin_api.py`、`test_platform_service.py`（147 passed）；`ComputeHub.spec.tsx`、`SettingsPageEndpoints.spec.tsx`（12 passed）及前端 typecheck 通过。`SettingsPageMuleRun.spec.tsx` 的 3 项失败在未修改基线复现。
+- 边界：未进行双角色浏览器冒烟，不代表其他模型或产品已接通个人凭证；未调用真实付费生图，未部署或提交。
+
 ## 2026-12-03 创作工作区设置登录门禁
 
 - 分支 `feature/skill-runtime-production`，基线 `b2607d1`。本条随设置登录门禁提交。
 - 入口为 `page.tsx` 和 `WorkspaceSettings.tsx`，由 `runtimeEnvironment.ts` 读取 `comic_gen/api.py` 返回的平台模式。`SettingsPage.tsx` 按部署模式控制全局配置表单，平台后端按管理员角色授权读写。
 - 工作区验证通过设置组件回归 14 项、运行环境回归 8 项、前端类型检查和隔离后端环境与权限回归 47 项。`AppAccessGate.spec.tsx` 的 13 项失败在未修改基线同样复现。
 - 验证覆盖设置深链、登录和退出后的表单切换、单机设置，以及平台配置读写的角色门禁。发布状态为本地验证。
+
 
 ## 2026-12-04 管理员算力与凭证
 
@@ -501,22 +529,130 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 发布验证通过前端定向回归 17 项、生产 Python 文件语法编译、HTTPS `/health` 和 `/runtime/environment`（200）、匿名访问 `/config/env` 和 `/api/platform/admin/compute-center`（401）。线上首页及其引用的 14 个 JS 文件与构建产物一致。Orca 浏览器核验访客打开钱包深链仅见登录表单，打开工作区设置深链显示登录提示。管理员线上登录与保存、真实算力中心对接未验收。
 - 回滚副本保存在生产服务器 `/www/server/lumenx-portal-release-20261203T235636Z-X6QORZ` 的 `backend-before/` 和 `static-before/`。
 
-- 2026-12-09 H3 预发布接纳（`feature/skill-runtime-production` / `09cbd72` 基线）：`api.py`、`xiangongyun_scheduler.py` 和 `test_xiangongyun_staging_admission.py` 新增默认关闭的独立接纳入口和不可派发队列；替身验证同项目在原批确认终结和释放后接受第二批，原有 pilot 仍限一次。隔离 H3、调度、管理端、ComfyUI 及预发布套件共 82 项通过。新增单批/日预算超限拒绝、释放后顺序重复接纳和预算拒绝不写入任务的回归。预发布队列仍停在 `admission_held`，未验证第二次真实生成。未部署、未改生产、未调用真实供应商、未开机。
+## Studio 仙宫云原生 H3 端点与生命周期修复
 
-- H3 预发布顺序执行离线切片（`feature/skill-runtime-production` / `b03cc90` 基线）：`xiangongyun_scheduler.py` 增加显式注入替身的隔离调度入口，`api.py` 在缺少实际金额时保留当日已结束批次的估算占用。`test_xiangongyun_staging_admission.py` 验证双批顺序执行、原回执恢复、停止新接纳后继续追踪、确认释放前拒绝第二批、未知提交不重发及库存变化时不启动。隔离 H3 回归 85 项通过。未接真实预发布算力、未改生产、未启动 GPU。
+- 范围：`src/models/xiangongyun{,_manager}.py`、Studio `api.py` / `pipeline.py`、批次状态 UI 与对应 H3 测试；分支 `feature/skill-runtime-production` 本地工作树，未部署。
+- 现场失败发生在推理前：批次等待 300 秒仍为 `booting`；实例后进入 `running`，仍无 IP 或端口。后续只开机诊断只看到通用 Web/Jupyter 映射，Web 只读探测返回 502，结束后已核实关机。尚未验证原镜像的原生推理接口。
+- 部署端仅在验证实际支持 `POST /v1/video/generation` 和其原生就绪协议后设置 `XIANGONGYUN_H3_NATIVE_IMAGE_ID`、`XIANGONGYUN_H3_NATIVE_PORT`、`XIANGONGYUN_H3_NATIVE_READY_PATH`。旧实例缺镜像字段时，可用 `XIANGONGYUN_H3_NATIVE_INSTANCE_IDS` 声明已核实的实例；可选 `XIANGONGYUN_H3_INFERENCE_TOKEN` 与管理凭证分离。未配置不推断端口。Standalone 的显式 `XIANGONGYUN_H3_ENDPOINT` 仍独立可用。
+- 验证：H3 隔离后端测试 32 项、批次 UI 测试 1 项和 TypeScript 类型检查通过。无真实生成；15 秒原 MP4 及连续镜头验收仍待验证。
+
+## 仙宫云原生 H3 重建：协议首片
+
+- 本地分支 `feature/skill-runtime-production`，基线 `f116605`，新增 `src/models/xiangongyun_native.py` 与 `tests/test_xiangongyun_native.py`；不修改既有生产路由。
+- 核对 [MiniMax 官方 Ref2VA 请求](https://github.com/MiniMax-AI/MiniMax-H3/blob/199b7d0e1fd95e7b3eafa8c15eca692534142427/scripts/readme/reproducible-768p-ref2va-request.sh) 与 [SGLang 部署手册](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)：`POST /v1/videos`、查询及下载按返回 ID；官方示例为 768p／5 秒，与 15 秒能力范围区分。新客户端按明确实例映射，仅用独立推理凭证；提交响应不明不自动重发。
+- 隔离 H3 测试（native/adapter/manager）共 41 项通过。尚未注册 Studio 新路线，也未完成独立部署服务或端到端恢复。原实例的单张 4090 D 48G 未验证 15 秒 768p Ref2VA。未部署、启动 GPU 或发真实生成。
+
+## 仙宫云原生 H3 重建：权重核对与运行时镜像配方
+
+- 本地分支 `feature/skill-runtime-production`，基线 `f116605`。在 [厂商资料记录](../../../1-api-reference/xiangongyun-h3.md) 核对官方权重修订 `12253298adb81e36757eabebb81d2ba1c0cc70cc`、Ref2VA 文件清单、同修订许可证；未下载权重、未验证权重字节。记录了商业标识、地域、转分发与托管约束，未认定生产已合规。
+- `services/xiangongyun_h3/` 提供固定 SGLang v0.5.23 NVIDIA `linux/amd64` 摘要的构建配方与启动器；不打包权重，使用固定修订的只读挂载，运行时仅监听容器回环。此为内部运行时，不含 Studio 接线或持久化鉴权网关。
+- 验证：BuildKit 解析到固定 AMD64 基镜像元数据；`--check` 在 ARM64 本机构建器仍报 `InvalidBaseImagePlatform`。启动脚本语法检查通过，缺少固定权重时退出码为 1。Docker Hub 公布基镜像压缩层约 16.1 GB，宿主数据卷仅约 14 GiB 空余，未启动完整拉取和解压，未产出镜像。该切片未上传、开机或生成。
+
+## 仙宫云原生 H3：单卡卸载现场预检
+
+- 本地工作树 `feature/skill-runtime-production`，基线 `f116605`；`services/xiangongyun_h3/serve-ref2va.sh` 新增 `single-gpu-offload`，旧四卡默认值保留。Shell 语法、两种配置的替身参数和缺权重退出检查通过；不代表推理已就绪。
+- 2026-12-04 浙江一区单张 RTX 4090 D 48G 实例启动成功：驱动 610.43.03，主机内存 120 GiB。官方权重元数据和 PyPI 可访问；SGLang 依赖安装未完成。`/root/cloud` 为 WebDAV 挂载，小文件 mmap 成功，但创建符号链接返回 I/O 错误；系统盘可用约 100 GiB，不足以容纳约 144.1 GB 的 Ref2VA 权重。需另外验证无符号链接的普通文件快照方案及大分片读盘性能。
+- 未加载权重或提交生成；现场主动关机释放测试 GPU，未动旧实例；系统盘保留。
+- 存储修复：`services/xiangongyun_h3/README.md` 将 WebDAV 下载方式改为固定修订的 `--local-dir` 普通文件目录；`services/xiangongyun_h3/verify-shard.py` 按官方 LFS 大小与 SHA-256 逐字节校验首个 transformer 分片。5,227,812,968 字节的本地稀疏替身完成 mmap 全读，拒绝超过 4 GiB 位置的损坏和符号链接。未下载实际分片，也未在仙宫云 WebDAV 上验证大文件；当前控制台仅显示容量，未取得无需 GPU 的实际挂载入口。
+
+## 仙宫云 WebUI 首片与 Studio 原片回收
+
+- 分支 `feature/skill-runtime-production`，基线 `f116605`，本地候选。空白 CUDA 容器部署后未完成依赖/权重准备，未发生成任务。预装影视工作台 WebUI 则以单张 4090 D 48 GB、¥3.49/小时完成一条约 43 分钟的正式文生视频。原始 MP4 视频流 15.000 秒、1344×756、24 fps、360 帧，含 AAC；逐帧场景检测无疑似硬切，未完成目视复核。原片已取回，测试 GPU 已释放。
+- Studio 受影响切片：分镜 WebUI 指引与原片导入、候选与显式采纳、单镜/批量可用性，以及相关中英文文案。WebUI 不接管付款、任务查询或 GPU 生命周期；原片导入不触发云请求。WebUI 结果不代表严格 768p、Ref2VA 或可用自动 API。未部署生产。
+- 本地验证：隔离后端 42 项、Studio UI 86 项、TypeScript 类型检查、文档一致性与 `git diff --check` 通过。隔离 HTTP 测试使用测试 MP4 核验导入原字节与显式选用；此次没有在 Studio 浏览器中进行真实云端提交或完整现场验收。
+
+## 2026-12-05 Studio 组装音轨对齐与未分配场景包
+
+- 分支 `feature/skill-runtime-production`，基线 `f116605` 的本地工作区候选。`pipeline.py` 按镜规范化可拼接流、按视频时长裁剪或补齐音轨，短 BGM 单层循环；保留选片来源、时效性和旧成片。`project_package.py` 在闭包、校验和重映射保留合法空场景标识，仍拒绝非空悬空场景。
+- 隔离后端 132 项通过。用真实 15 秒 H3 原片（32 kHz）和 2 秒本地替身（48 kHz）经真实 loopback API 分别合成/混音；均完整解码，画面流 17.000 秒，音频流分别 17.001 / 16.982 秒。15.4 秒处实测存在第二镜声和配置的 BGM。便携包通过 ZIP 校验，重导入产生独立项目、保留空场景和已选候选，复制成片与源成片字节一致。未复跑浏览器、供应商生成或生产部署。
+
+## Studio H3 本地持久化调度
+
+- 基线 `feature/skill-runtime-production` / `f116605` 加已有未发布工作树改动。本切片涉及 Studio `xiangongyun_scheduler.py`、`api.py`、`pipeline.py`、H3 adapter/manager 与批次 UI/API 类型；不涉及生产数据库迁移。
+- 整批校验后进入本地 SQLite 等待队列；仅分配已验证兼容、初始关机且未被占用的既有实例。开机或生成结果未知时不自动重发，隔离该实例；释放需要独立读回。第一版单机串行，不自动部署、接管运行实例或接入 ComfyUI。无法证明推理终态时需要人工核验，未提供自动解锁。
+- 隔离后端回归 102 项通过，前端 H3 定向 UI 2 项、TypeScript 类型检查和 `git diff --check` 通过。测试使用替身；未连接生产、未开机、未提交真实生成，15 秒／768p 原片仍待独立验收。
+
+## Studio 剧本分析凭证上下文修复
+
+- 基线 `feature/skill-runtime-production` / `f116605` 加已有工作树改动。本切片：`api.py` 的提取预览/重解析、`llm_adapter.py`、`test_llm_environment.py`、`test_reparse_revision_contract.py`。线程保留请求的凭证及计费上下文，用户密钥对应的 SDK client 不进入共享缓存，BYOK 缺少匹配凭证时拒绝而非借平台密钥；DashScope 拒绝访问时提示核对密钥、地域及模型授权。
+- 隔离回归初次 115 passed / 1 failed；失败为现有 `test_preview_cache_expires_with_time_or_extraction_prompt[expiry]`：HEAD 已存在 1800 秒缓存与测试 301 秒过期预期不一致。后续只更新测试，覆盖 1799 秒仍复用与 1800 秒重新解析；同组隔离回归 117 passed，`git diff --check` 通过，缓存策略未改。
+- 预发布：以线上两文件的校验和为基线，只移植剧本分析修复到 `api.py` 与 `llm_adapter.py`。在同机隔离目录用线上 Python 依赖、临时项目和替身 SDK 验证健康、提取预览、重解析、用户凭证隔离与拒绝访问时不重试且不暴露密钥。复核线上两文件校验和未变、服务 active、公网健康正常。未使用真实供应商凭证、未上线、未启动 GPU。
+- 2026-12-07 生产发布：只替换经预发布核验的 `api.py` 与 `llm_adapter.py`，未修改前端、数据库或 H3。重启 `lumenx.service` 后公网 `/health` 正常，两条剧本路由均已注册，使用不存在的项目探测均返回 404，未触发供应商调用；两文件校验和匹配候选包。真实 DashScope 账号授权待验。
+
+## Studio H3 ComfyUI 本地执行路线
+
+- `feature/skill-runtime-production` / `f116605` 工作树候选：新增 `xiangongyun_comfyui.py`，接入 Studio 批量入口、SQLite 调度和成片写回。默认旧协议；不改变生产数据库。
+- 隔离 H3 与 Studio 回归 110 项通过（含 8 项 ComfyUI 替身场景）。真实 MP4 样本验证字节、视频流时长与尺寸；模拟管理端确认释放。该阶段未读取真实 `.env`、未部署、未启动 GPU。
+- 同一基线的工作树后续切片：从已运行的同镜像实例确认 ComfyUI 8188 并只读导出 API 工作流，未生成。以 `config/xiangongyun/h3_comfyui_pinngoo.json` 接入真实导出图，调整 Studio 批次接纳与 `xiangongyun_comfyui.py` 的宽高映射、上传输入和动态参考图；使用 `test_xiangongyun_comfyui.py` 与部分实测节点结构作本地替身验证。隔离 H3 与 Studio 恢复回归 112 项通过。配置保持显式启用，未部署、未为本次回归开机。修改后的工作流云端接纳、24 GB 出片、15 秒 768p 实机结果与独立释放读回仍待验证。
+
+- 灰度候选（同分支基线 `f116605`）：H3 专属文件为 `src/apps/comic_gen/xiangongyun_scheduler.py`、`src/models/xiangongyun_comfyui.py`、`src/models/xiangongyun_native.py` 和 `config/xiangongyun/h3_comfyui_pinngoo.json`；从混合改动仅提取 `api.py` 的 H3 路由和队列生命周期、`pipeline.py` 的接纳/恢复/原片写回、`xiangongyun.py` 与 `xiangongyun_manager.py` 的 H3 执行和管理、及配套媒体探测变更。未经生产基线比对与部署审批，不是可上线包。候选 profile 文件 SHA-256：`c49fd3de241b4b675c8220c43665f0fdb7ae7ecbdd8000e6fd25daf2deb4d493`。本地替身覆盖指定账号和项目、一次接纳、库存变化、停用后恢复与完整宽高校验。报价来源仍未核实，未部署、未开机。
+- 从干净 `f116605bc72060f8b65310f001d75e52bfb280ba` 组装 H3 专用候选，隔离定向回归 122 项通过；导出的补丁在另一份干净基线上通过 `git apply --check`，应用后候选文件逐字节匹配。补丁 SHA-256：`8188a562038bcde937d826914c848d4f7e92811d672714483210caca87fd70ad`。公开 API 说明和 API Playground 实例示例未找到可核实的含镜像费实例级恢复报价；这不证明供应商没有该接口。经用户决定，费用门禁改为：供应商返回 `restore_quote` 时优先采用，否则以实例自身 `price_per_hour`（≤ ¥2.39/小时）为上限依据并要求余额覆盖两小时，跑完后核对实际扣费。门禁改动后管理端与 ComfyUI 定向回归 35 项通过（含费率缺失、超上限、报价优先、余额不足）；上述补丁 SHA 对应改动前的门禁，需重新导出。
+- 首次真实提交（本地 8766 独立模式，非生产）：从影伴提交唯一一次 H3 R2V 批次 `1514c517-5b91-4a29-a73a-296d7b2e3348`（既有同镜像实例 `wtk4sbzl1iq2apfk`、单镜 5 秒 768p→1344×768、一张项目内已保存参考图、自动释放）。提交前余额 ¥13.44645054，实例 `shutdown`。批次在约 300 秒后失败，错误 `H3 推理服务未就绪`：就绪等待使用默认 300 秒上限，实例仍为 `booting`。ComfyUI `/prompt` 提交次数为零，余额未变。失败原因当时被通用文案覆盖，无法区分"实例启动超时"与"探测失败"。
+- 该次尝试暴露并已修复三处自身缺陷（工作树，未部署）：ComfyUI 路线就绪等待改为 `COMFY_READY_TIMEOUT_SEC=900`；失败原因保留供应商细节（超时秒数、最后状态、探测结果）；`release_and_verify` 新增 `release_pending`（开机未完成、确认从未发出释放）与 `release_unconfirmed`（已发出、结果未知、禁止重放）区分，`observe_release` 仅在 `release_pending` 且实例离开 booting 时补发一次释放。此前旧代码在该情形下不会再释放，而手动释放接口又拒绝非 `done` 行，形成 GPU 无人释放的死锁。定向回归 45 项通过。GPU 释放结果待核验后补记。
+- 第二次真实提交已完成（本地 8766 独立模式，非生产）：批次 `5b0afd53-39e3-4a91-9f98-c66c5a9993d9`，幂等键 `h3-second-20261208-01`，复用既有同镜像实例 `wtk4sbzl1iq2apfk`，1800 秒就绪上限。批次 1/1 完成并写回任务 `576ed1f4-8ac2-4a74-a696-23e852591398`，原始 MP4 保存在本地 `video/video_h3_576ed1f4-8ac2-4a74-a696-23e852591398.mp4`，ffprobe 核验 H.264、1344×768、5.166667 秒、124 帧并含 AAC 音轨。批次 `release_status=released`；独立仙宫云 `/open/instances` 回读 `status=shutdown`、单张 RTX 4090 D，余额最终 ¥13.28829708。分镜对应的 video task 已完成并持久化 `video_url`，未自动选片到 `selected_video_id`，需在 Studio UI 中按产品选择语义由用户确认是否选中。
+- 生产部署方案已写入 [仙宫云 H3 API 参考](../../../1-api-reference/xiangongyun-h3.md) 的“生产部署方案（仅准备，未执行）”章节：生产默认旧协议、ComfyUI 灰度关闭；先以生产基线重打候选包和回滚包，再部署代码但保持灰度关闭，随后仅对指定账号/项目/既有实例开启单次灰度；上线前后核对 profile、费用/库存、原始 MP4、项目写回、实际扣费和 GPU 释放；异常时关闭灰度并恢复旧协议，已受理外部任务只查询原任务和执行释放，不删除队列或回滚数据库。方案未部署、未修改生产配置。
+- 生产代码部署预检（灰度保持关闭）：以生产现行五个受影响文件的只读快照检查刷新后的八文件候选（SHA-256 `9c110bb1502169a03e0d48a0a494aec90b999720348fad0005515bdf452009a3`）；`git apply --check` 在 `api.py`、`pipeline.py`、`xiangongyun_manager.py`、`media_probe.py` 四处失败。生产还保留旧批次入口；候选在灰度关闭时会把非灰度请求转到要求显式原生 H3 配置的路由，不能当作保持旧行为的代码部署。须基于生产快照保留旧处理器和既有修复，并在隔离环境证明关闭时旧入口行为等价，再重打候选与回滚包。公网 `/health` HTTP 200；没有写入生产、没有重启生产、没有开机或提交生成。
+- 基于上述生产只读快照重做七文件 H3 候选（工作分支 `feature/skill-runtime-production`，周边测试源码基线 `f116605`；未提交、未部署）。补丁 SHA-256 `fa9802099f559775bf6710620a60d29ae61ee3060792f4f8003a9d445c45522f`；在独立快照通过正向 `git apply --check`、应用后文件逐字节比对、逆向应用并恢复基线。保留生产旧处理器、旧推理模型和媒体探测；未设置或显式关闭灰度时，不要求原生合同、不切换旧入口。隔离运行 `tests/test_h3_production_legacy_equivalence.py`、`tests/test_xiangongyun_manager.py`、`tests/test_xiangongyun_comfyui.py`，27 项通过：其中 6 项对照旧状态、批次提交、批次查询和释放的 HTTP 响应及替身调用，2 项验证无既有队列文件时的实际应用启动不创建 H3 队列。未使用真实供应商、未重启生产。上线前仍需重新校验线上文件哈希和在途批次；开启灰度前另核对旧批次与灰度实例的互斥、发布环境及供应商库存字段。
+- 生产仅代码部署完成：应用上条 SHA-256 对应的七文件补丁（4 个旧文件、2 个新增 Python 模块、1 个新增工作流 profile），仅重启 `lumenx.service`。切换前五个基线文件校验和一致；项目存储无 `pending` / `processing` 视频任务，近两小时服务日志无 H3 批次提交记录，此核对不等同于供应商侧全量确认。切换后服务 active，本机及生产域名反代 `/health` 通过；逐一核对七个线上文件的 SHA-256 与通过回归的候选一致。保留原始源码归档，反向补丁检查通过，未执行回滚。
+- 生产只读冒烟：旧 `GET /projects/{script_id}/xiangongyun/batch/{batch_id}` 用不存在的项目和批次 ID 返回预期的 HTTP 404 `Batch not found`，验证旧查询处理器已挂载；不代表真实批次查询或生成通过。复核运行进程与持久配置均未启用灰度，无 H3 持久队列。未改生产配置或迁移数据，未启动 GPU、未提交生成。生产灰度实机验证与 15 秒原生 768p 连续镜头验收仍待进行。
+- 生产灰度只读预检：服务 `.env` 仅发现平台开关与凭证加密密钥，未发现可供服务进程直接使用的仙宫云访问令牌或灰度绑定变量；生产状态接口返回 `verified=false`、余额与实例列表为空、无 active batch。近 24 小时日志无 H3 批次提交，项目存储无 `pending` / `processing` 视频任务。因无法在不改配置的前提下读取平台绑定账号、目标项目、既有实例的供应商库存、机房和费用字段，本次不放行灰度、不启动 GPU、不提交任务。
+- 重新读取生产平台凭证后的只读灰度预检：平台数据库存在有效的仙宫云绑定，直接使用已存绑定完成供应商只读查询，余额为 ¥13.01652784。既有 H3 镜像实例 `wtk4sbzl1iq2apfk` 当前 `shutdown`，价格 ¥2.39/小时，镜像为已验证 H3 profile，供应商返回机房名“浙江一区”但实例 `data_center_id` 为空，且实例字段未提供可核验的 24 GB / 单卡绑定信息。供应商库存接口显示浙江一区有 7 张 RTX 4090 D 24 GB，费用 ¥1.99/小时，满足库存存在但不能补足既有实例机房 ID 门禁。生产仍未配置灰度 actor/project/instance 绑定变量，服务进程未启用灰度；无持久 H3 队列、无在途视频任务、近 24 小时无 H3 提交。凭证已确认可读，灰度仍因绑定变量和既有实例字段不足而不放行，未开机、未改配置、未提交任务。
+- 已写入生产灰度绑定变量并重启服务加载：actor 对应已绑定仙宫云凭证的生产平台账号，project 为已绑定的“`H3 15 秒一镜到底 · 生产验收 2026-12-01T05:50:59.057Z`”，instance 为 `wtk4sbzl1iq2apfk`；`PILOT_ENABLED` 保持 `0`，未开启灰度。只读复核确认 actor/project/instance 精确匹配，目标实例仍关机、H3 镜像匹配、余额与浙江一区 24 GB RTX 4090 D 库存可读；管理端门禁仍返回“无法确认原实例已关机且绑定单张指定 GPU 和机房”，原因是实例 `data_center_id` 为空。服务健康正常，无 H3 队列文件，无生成或 H3 提交日志。已保留配置变更前的受控 `.env` 备份，未启动 GPU、未提交任务。
+- 供应商未提供修改既有实例 `data_center_id` 的公开写接口；针对只返回 `data_center_name` 的旧实例响应，生产 `pilot_preflight` 增加了确定性兼容映射。只有当 `/open/gpus` 对同名机房、同型号、24 GB 显存和正库存唯一解析出数值机房 ID 时才继续原有精确 ID 门禁，多候选、缺字段、错误型号、错误显存和全局库存仍拒绝。单文件修复经 33 项隔离管理端/调度回归通过，生产保留原文件回滚备份，服务重启后健康 200。
+- 修复后的生产只读灰度预检通过：目标实例实时仍为 `shutdown`、`RTX 4090 D`、单卡、H3 镜像、¥2.39/小时，库存接口按“浙江一区”唯一解析 `data_center_id=1`，24 GB RTX 4090 D 可用 7 张、库存价 ¥1.99/小时；余额 ¥12.98907784，满足两小时实例费率。`PILOT_ENABLED=0`，无 H3 队列文件，近十分钟无开机、部署、释放或生成调用，健康检查 HTTP 200。未启动 GPU、未提交任务。
+
+- 2026-12-09 生产灰度单次测试：已由登录后的 Studio 影伴页面选中 1 个分镜，选择 `仙宫云 H3 R2V`、5 秒、768p、自动关机和仙宫云批量入口，并点击一次“启动服务器并批量生成”。生产日志确认请求到达 `POST /projects/0afe756a-6f6e-4fd1-aac6-43806c1633ea/xiangongyun/batch_generate`，返回 HTTP 400；服务错误为分镜校验失败，批量请求未携带参考图片 URL。没有创建 batch ID、provider task ID 或 idempotency receipt，没有启动 GPU，也没有 MP4、项目写回或可追踪原任务。按一次性约束未重发。测试后独立仙宫云回读仍为 `shutdown`，余额 ¥12.96162784；24 GB RTX 4090 D 浙江一区库存为 7。已重启服务并将 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED=0`，服务为 active，灰度关闭。此次结果是生产灰度接纳失败，不是视频生成验收通过。
+
+- 2026-12-09 参考图修复与单次复测（`feature/skill-runtime-production` / `f116605`）：Studio H3 批量请求在无标签参考图时将已保存的当前分镜图放入 `reference_image_urls`；后端在显式引用和已有标签解析之后回退至活动 T2I 或已保存分镜图。隔离 H3 回归 65 项、生产旧路由对照 8 项、前端批量 UI 2 项、TypeScript 检查及生产静态构建通过。只发布生产基线上的 H3 批量表单与灰度接纳补丁；后端候选 SHA-256 `ed04c0585d2f4512f578396286bcd7dd7e1b8b725004c58d49d062d9a7a09479`。确认无在途任务后，在 headless 实际读取的 `data/config.json` 中开启原有范围的灰度。Studio 仅提交一次，生产返回 HTTP 422：指定实例、单镜 5 秒、1344×768、幂等键与自动释放的组合校验未通过。未取得实际请求体，不能确认哪个字段不符；部署基线的批量时长取全局参数而非界面显示的逐镜时长，是待核对点。持久队列 0 条，未开机、未生成、未重发。独立读回实例 `shutdown`，余额前后均为 ¥12.93417784；实际运行配置已关闭灰度，服务重启后健康。生产参考图接纳和生成仍未验收。
+
+- 2026-12-09 H3 逐镜分辨率修复（`feature/skill-runtime-production` / `f116605` 工作树）：线上只读发现批量请求将使用全局 `720p`，足以触发灰度 422；没有上次请求体，不能认定这是当时唯一不符项。`StoryboardR2V.tsx` 与 `XiangongyunBatchBar.tsx` 改为逐镜解析分辨率并写入每个批次项，H3 不支持的共享值回退到模型默认值。离线 UI 回归 `XiangongyunBatchDuration.spec.tsx`、`StoryboardR2VSubmit.spec.tsx` 共 55 项通过，TypeScript 检查通过；HTTP 由测试替身接收，验证了单镜 5 秒 `768p` R2V、已有参考图、自动释放和 UUID 幂等键，并验证同批不同镜头保留各自分辨率。未部署、未提交真实请求、未开机、未改灰度。
+
+- 2026-12-09 H3 逐镜分辨率生产基线候选（未部署）：以已发布参考图修复的源快照及静态入口 SHA-256 `952fd723a76fe185c068d4b9a0de488ac2fd5cee725b17ab1da2516c585c4e40` 为基线。仅移植逐镜分辨率逻辑及一条 Studio 请求回归，不移植工作树内的时长、后端或其他变更。隔离候选 Studio UI 50 项、TypeScript 检查和 `/static` 静态构建通过；模拟请求验证单镜 5 秒、768p R2V、已保存参考图、自动释放和客户端幂等键。已核对生成 HTML 的静态资源引用和未改公共资源。候选静态入口 SHA-256 `ce99832ee84e156c2087ef7843cc74e94f5f02a069561521f30cfe3a32e25f76`；本地 `/tmp/lumenx-h3-resolution-release.gzgJxY/` 保留 `h3-resolution-static.tar.gz`、`rollback-reference-static.tar.gz` 和 `SHA256SUMS`，两份归档校验通过。部署前须重新只读核对线上基线及灰度状态。候选验证期间未改生产、未提交真实请求、未开机。
+
+- 2026-12-09 H3 逐镜分辨率仅前端发布：切换前核对线上五个静态入口、后端 API 基线、灰度关闭和无在途任务；保留旧入口并先同步、校验新静态资源，再切换入口。发布后公网 Studio 入口 SHA-256 为 `ce99832ee84e156c2087ef7843cc74e94f5f02a069561521f30cfe3a32e25f76`，公网主页面 JS 与服务器副本一致。后端文件及服务 PID 未变、健康检查通过；灰度仍关闭，项目在途视频任务和 H3 持久队列均为 0。回滚入口保存在 `/www/server/lumenx-h3-resolution.40yg2V/before`，旧静态资源保留。未提交生成请求、未开机；生产生成仍未验收。
+
+- 2026-12-09 生产限定灰度单次验收通过：仅从影伴 Studio 提交单镜 `frame_aa10ccd0` 的 H3 R2V 请求（5 秒、768p、自动释放），HTTP 200；批次 `0d602ef2-66cf-4539-bbea-5d371a54f450`，影伴任务 `8dd9408f-3c52-406b-97b0-c007c1663558`，ComfyUI 原任务 `d506b14a-a1ef-49fe-900a-36e925eae6da`。批次完成 1/1，无错误。原始文件 `data/output/video/video_h3_8dd9408f-3c52-406b-97b0-c007c1663558.mp4` 保留，479125 字节，SHA-256 `0fd5de0a109c819396f63a4478cfca556701bc85f353d5faffbf7e7fad29193b`；ffprobe 确认 H.264、1344×768、5.166667 秒、124 帧及 AAC 音轨。持久化项目修订 22 的镜头视频路径及 `selected_video_id` 均指向本次结果。仙宫云独立读回原实例 `wtk4sbzl1iq2apfk` 为 `shutdown`，原批次 `done/released`。关闭实际 headless 配置中的限定灰度并重启后，服务健康，配置、`.env` 和进程环境均确认灰度关闭。试跑前余额 ¥12.93417784，确认释放并关闭灰度后 ¥12.78166696，账户净扣款 ¥0.15251088（余额差额，非供应商逐项账单）。未重发生成或关机请求；CronList 确认无遗留定时巡检。本记录仅验收本次限定单镜链路。
+
+- 2026-12-09 H3 预发布接纳（`feature/skill-runtime-production` / `09cbd72` 工作树，未提交）：`api.py`、`xiangongyun_scheduler.py` 和 `test_xiangongyun_staging_admission.py` 新增默认关闭的独立接纳入口和不可派发队列；替身验证同项目在原批确认终结和释放后接受第二批，原有 pilot 仍限一次。隔离 H3、调度、管理端、ComfyUI 及预发布套件共 82 项通过。新增单批/日预算超限拒绝、释放后顺序重复接纳和预算拒绝不写入任务的回归。预发布队列仍停在 `admission_held`，未验证第二次真实生成。未部署、未改生产、未调用真实供应商、未开机。
+
+- H3 预发布顺序执行离线切片（`feature/skill-runtime-production` / `b03cc90`，工作树）：`xiangongyun_scheduler.py` 增加显式注入替身的隔离调度入口，`api.py` 在缺少实际金额时保留当日已结束批次的估算占用。`test_xiangongyun_staging_admission.py` 验证双批顺序执行、原回执恢复、停止新接纳后继续追踪、确认释放前拒绝第二批、未知提交不重发及库存变化时不启动。隔离 H3 回归 85 项通过。未接真实预发布算力、未改生产、未启动 GPU。
 
 - H3 Studio 预发布离线接线（`5aa1c83` / `276cb14`）：隔离应用启停预发布 worker，Studio 可接纳单镜、读取原批次并跟踪释放；替身验证同项目两批顺序完成和响应不明时不重发。H3 后端定向离线回归 86 项通过。未部署、未调用真实供应商、未启动 GPU。
 
 - 2026-12-09 新项目生产限定灰度收尾（北京时间）：项目 `edbdccc3-65c5-45a8-af64-ab6de31c88c6` 的 `frame_ab28b124` 仅提交一次 H3 R2V（单镜 5 秒、768p、已保存参考图、自动释放），HTTP 200；批次 `be8eccec-a26f-4e65-a6e0-d82890b2b60b`，影伴任务 `84c07974-c2f5-436d-a6b4-c19ebaed4408`，完成 1/1。原始 MP4 `data/output/video/video_h3_84c07974-c2f5-436d-a6b4-c19ebaed4408.mp4` 为 531543 字节，SHA-256 `d7528efdaaef811b0c10d047b2523c7be82fb6120c5d7395b410b2708ab11d22`；ffprobe 确认 H.264、1344×768、5.166667 秒、24 fps、124 帧及 AAC 音轨。项目修订 7 已持久化分镜关联的已完成任务与候选视频；分镜 `selected_video_id` 和 `video_url` 仍为空，未自动选片。本次验收覆盖单镜生成、候选写回和自动释放，不覆盖自动选片、15 秒或预发布同项目重复执行。
 - 同次释放及费用核对：19:22:12 实例 `wtk4sbzl1iq2apfk` 仍为 `shutdown_backing_up`；19:27:59 仙宫云独立读回 `shutdown`，影伴原批次 `done/released`，确认 GPU 已释放。随后只关闭限定灰度开关（`data/config.json` 与 `.env`），保留原绑定，预发布保持关闭；重启后运行进程确认生效，回环及公网 `/health` 均 HTTP 200。试跑前余额 ¥12.56207158，释放、关闭灰度后 19:30:37 复核余额 ¥12.40881468，**账户净扣款 ¥0.15325690**（按余额差计算，未取得供应商逐项账单，不能核定单批费用构成）。未重发生成或关机请求。
 
+- 2026-12-09 H3 预发布真机适配器准备（`feature/skill-runtime-production` / `1dfe33e` 基线，工作树）：新增 `xiangongyun_staging_hardware.py` 及离线运输层回归，复用现有仙宫云、ComfyUI 客户端和隔离队列接线。工厂默认关闭接纳与硬件执行，限定实例和推理端点，不接入默认启动路径。隔离后端定向六套共 97 项通过，含模拟开机、原回执查询与释放读回；未接入本地监听服务、未使用真实凭证、未调用供应商、未开机、未改生产。
+
+- H3 独立测试入口（`feature/skill-runtime-production` / `1dfe33e` 基线，工作树）：新增 `xiangongyun_staging_entry.py` 和启动回归，不接入现有影伴。4 套隔离回归 43 项通过，另以本地回环服务验证健康、鉴权状态、关闭接纳与独立队列，验证后已停止监听。未部署、未联系供应商、未开机、未改生产。
+
+- 2026-12-09 影伴页面复测（批次 `7c52eba2-fa91-4a3e-9fa6-6a5e08182a7f`）：生产调用栈确认请求落入旧 `run_xiangongyun_batch_worker`，其固定 300 秒就绪等待超时；不是 ComfyUI 队列超时。Headless 实际读取 `data/config.json`，仅修改 `.env` 没有启用限定灰度；页面模型标签不能作为路由证据。单文件调度器候选仅通过本地 ComfyUI 14 项回归，且与线上管理客户端的 `wait_until_ready` 签名不兼容，已还原生产调度器及 `.env`、重启并验证回环健康；实际灰度保持关闭。没有 ComfyUI 回执、MP4 或选片写回，未重发。仙宫云实例在批次失败后读回仍 `running`，仅对该实例发出一次受理成功的关机请求；`shutdown_backing_up` 不能作为最终释放证据。下一次真实提交前须确认 GPU 为 `shutdown`，并在已登录的绑定项目验证状态接口确实返回 ComfyUI 灰度能力、指定实例及无阻塞项；不能仅核对进程环境或页面文案。
+
+- 2026-12-09 H3 在线日志复测（`feature/skill-runtime-production`，生产调度器 SHA-256 `5a6ddbacb76ed7820e486bb8bfb2ab8036c4aed5d470281eadfa5db00c15a087`，本轮未改代码）：上一轮真实 ComfyUI 批次 `fb90638f-c0dc-466f-a8f3-7d66ead5e5cf` 的参考文件扩展名为 `.png`，内容为 HTTP 404 JSON。旧任务没有保留失败节点，不能确认具体异常。本轮换用此前成功使用的 PNG，校验文件签名、解码和上传后字节一致性。限定灰度绑定新项目 `de58d766-f172-4f87-b453-991c482b1224`，从影伴分镜只提交一次 5 秒、768p、自动释放请求。批次 `68e7319d-b39e-4257-ab47-4fa807e00524`，影伴任务 `3fe2f168-1dd8-490c-a582-6586fc1f6a26`。实例在线期间以只读轮询读取 ComfyUI 原任务 `74691021-8448-4031-beb7-4e7ce7f486c8` 的 `/history`，HTTP 200 且状态为 `success`。原始 MP4 696384 字节，SHA-256 `485434f3a2fffb42034991bbaf04ba4227a93057ee8a5e5f5b8a4be4be43570d`；ffprobe 确认 H.264、1344×768、5.166667 秒和 AAC 音轨。分镜 `frame_46138868` 已持久化关联并选中该任务，登录浏览器请求媒体范围返回 HTTP 206。北京时间 23:48:31 核对批次 `released`、实例 `shutdown`。余额由 ¥12.05250848 降至 ¥11.91651381，账户差额 ¥0.13599467。未重发生成或额外发送关机请求。北京时间 23:54 只关闭生产 `data/config.json` 的限定灰度开关并重启服务，回环与公网健康检查均为 HTTP 200。登录后的项目状态不再返回 ComfyUI 灰度能力，原批次仍可查询且为 `completed` / `released`，仙宫云实例为 `shutdown`，余额仍为 ¥11.91651381。
+
+- H3 隔离入口 15 秒接纳（`feature/skill-runtime-production` / `105a718` 基线，工作树）：`api.py` 仅在隔离队列接纳路径允许单镜 15 秒／768p，保留原有 5 秒及媒体、预算、库存、幂等和自动释放门禁。`test_xiangongyun_staging_admission.py` 验证 15 秒规格原样传给替身 ComfyUI 适配器，生产灰度入口对 15 秒返回 422 且不写任务。隔离 H3 后端六套共 94 项通过。未部署、未改生产、未联系供应商、未开机或提交真实生成。
+
+- 2026-12-10 H3 生产单次 15 秒试验（`feature/skill-runtime-production` / `105a718` 工作树）：本地 `api.py`、`test_xiangongyun_staging_admission.py` 和 `XiangongyunBatchDuration.spec.tsx` 验证默认关闭、限定绑定以及一次接纳；隔离后端 95 项和 UI 57 项通过，强化 H3 15 秒请求断言后该套 2 项再次通过。生产候选仅基于线上 API 移植限定补丁（SHA-256 `c38aff60dcc2aaca2daf3d3fcbe5330e77363cba5c6ccd204de9f177cf7396d9`）。绑定新项目 `fe47f303-f329-4f07-9a25-5a73db038e33` 的 `frame_d32bccbe` 及已解码 PNG，从影伴页面只提交一次；任务 `3425f767-2453-40c2-b5b4-e73dead31bdc` 持久记录单镜 15 秒／768p、R2V 及一张参考图。批次 `0070e4ee-a8c0-4c07-abec-674677aa06f9`，ComfyUI 原任务 `265407df-8e21-4f07-bcb3-93f64349d167`。在线 history HTTP 200、执行 `error`，节点 `289`（`SamplerCustomAdvanced`）、`torch.OutOfMemoryError`；24 GB RTX 4090 D 本次无 MP4。回执 `done/failed/released`；供应商先为 `shutdown_backing_up`，随后独立读回 `shutdown`。余额下降 ¥0.05437660（仅余额差）。未重发生成或关机。已撤回试验配置与 API（恢复 SHA-256 `b742a9c580a13cca2f512c5541f06449fba8f5d9a749286b8152e847769eaec1`），回环／公网健康 HTTP 200，登录页灰度能力已关闭，原回执仍返回 HTTP 200。
+
+- 2026-12-10 H3 48 GB 限定补丁（`feature/skill-runtime-production` / `105a718` 工作树）：`api.py`、`xiangongyun_scheduler.py`、`xiangongyun_manager.py` 为单次 15 秒试验加入默认关闭的 48 GB 预检，覆盖页面状态、接纳、调度及开机前复核。只允许浙江一区单张 RTX 4090 D 48G、原镜像及不高于 ¥3.69／小时的含镜像恢复报价。`test_xiangongyun_staging_admission.py` 覆盖错误规格、机房、报价、库存、并发与开机前库存变化；隔离后端六套共 96 项通过。未部署、未改生产、未开机。
+
 - 2026-12-10 H3 48 GB 生产出片：按本次授权在生产候选 `PILOT_48G_SWITCH` 路径免除价格门槛，复用原 Pinngoo H3 镜像和浙江一区实例 `wtk4sbzl1iq2apfk`，一次开机指定单张 RTX 4090 D 48G，推理前供应商读回确认。四套本地隔离 H3 回归 81 项通过，生产候选开机参数及错绑拒绝经过离线替身验证。从影伴项目 `31de732f-a91e-456c-a027-f68dc1e576c7` 的 `frame_8f619602` 提交一次 15 秒／768p R2V，使用一张已保存参考图及自动释放。原批次 `399f5623-655f-449d-a987-349c9bce74ad`，影伴任务 `e01ae1de-618b-4328-ada6-40f6ed47d0ab`，ComfyUI 任务 `62d3c488-160a-4e7e-ac88-90218d521a31`。在线监视读到 history HTTP 200，成片以持久回执、项目写回及原文件核验为准。
 - 原始 MP4 `data/output/video/video_h3_e01ae1de-618b-4328-ada6-40f6ed47d0ab.mp4`，4,015,842 字节，SHA-256 `9be7910e556bf30c0fd03a34ff7a84ddb8f77c4212c853ee411d4c19877a400c`。完整解码通过，H.264、1344×768、24 fps、362 帧、视频流 15.083333 秒、AAC 15.008 秒。任务 `completed`，分镜已自动选用该任务的 MP4。登录浏览器验证授权媒体 Range HTTP 206，浏览器实际解码并开始播放。画面连续性未做目视验收。
 - 原批次 `done/released`，供应商由 `shutdown_backing_up` 进入 `shutdown`，关机读回仍显示最后选定的 48 GB 规格。余额 ¥11.68493812 → ¥11.05650514，差 ¥0.62843298，为余额观测值，逐项账单未核对。已校验并恢复试验前配置及 API、scheduler、manager 三处生产源码并重启 `lumenx.service`。回环和公网健康 HTTP 200，登录后状态与原回执 HTTP 200，项目无试验协议或试验实例，原媒体 Range HTTP 206。一次提交，一条回执。
 
+- 2026-12-10 H3 48 GB 正式入口（`feature/skill-runtime-production`，`8712812` 基线工作树）：在原 Studio 批次入口新增默认关闭的 `FORMAL_48G_*` 绑定，限单镜 15 秒／768p R2V、一张项目内参考图及自动释放。正式入口按用户授权免除报价、费率、余额、单批和每日预算门禁。接纳持久化并限制同一 Studio 队列一个付费在途正式批次，核验目标机房库存与开机后实际 48 GB 规格，供应商独立关机后可提交下一批。旧 pilot 与隔离 staging 继续采用原政策。七套隔离 H3 后端测试共 145 项通过，包含替身两批顺序执行、写回和独立释放。 Studio 定向前端 67 项、TypeScript 类型检查和 `git diff --check` 均通过。本轮未调用真实供应商、未开机、未更改生产。
+
 - 2026-12-10 普通账号 H3 48 GB 正式批次（`feature/skill-runtime-production`，`ed5c419` 基线工作树）：`api.py`、`xiangongyun_scheduler.py`、`xiangongyun_comfyui.py`、`xiangongyun_manager.py` 与 Studio 分镜／批次栏新增默认关闭的个人正式路径。普通账号用本人的仙宫云绑定选择已有实例，单镜 15 秒／768p R2V、一张已保存项目参考图及自动释放。双账号替身验证凭证、实例和回执隔离，停接与重开仍查询原回执，备份和凭证变化期间保留占用，原实例关机后下一账号可提交。隔离后端六套 157 项、Studio 前端四套 75 项、TypeScript 类型检查、文档链接及 `git diff --check` 通过。该轮本地验证未修改生产或实际绑定，未调用真实仙宫云、开机或提交真机生成。
 
 - 2026-12-10 15:32（北京时间）普通账号 H3 48 GB 正式上线。四个后端文件基于已校验的生产源码合入，Studio 静态包基于 `ed5c419` 构建。生产候选隔离定向 31 项通过，两个本次未发布的 15 秒灰度用例排除。扩大回归范围后 59 项通过、19 项失败，原生产基线复现了这 19 项。本次保留部署前的后端、运行配置与静态站点备份。上线后核验公网及回环健康、固定入口状态接口、发布的 HTML 与 JavaScript。用已有登录账号在非固定项目只读验证个人入口及禁用提交状态，页面提示该账号没有符合要求的已关机实例。15:32:15 浙江一区 RTX 4090 D 48G 库存读回为 0。部署后生产队列仍有 7 条历史记录、0 条个人正式批次，本轮未提交生成或启动 GPU。 从干净的 `ed5c419` 提取本次提交范围后，隔离后端四套 114 项和前端三套 69 项通过。
+
+- 2026-12-10 普通账号 H3 多机房选机（`feature/skill-runtime-production`，`b95ac52` 基线工作树）：普通正式入口的配置、管理客户端、API、调度器和 Studio 批次栏支持配置多个机房，并按所选实例绑定机房、按机房独立核验库存。新增机房用供应商机房 ID，浙江一区保留旧名称兼容。隔离后端四套 128 项、批次栏前端 13 项及文档检查通过。北京时间 20:12:50 普通账号的供应商库存目录仍仅返回浙江一区，账号实例 0 台；20:10:58 读回浙江一区 4090 D 48G 可用 1 张。新增机房线上开放与普通账号 15 秒真机生成仍待资源满足。此轮未修改生产、创建实例或发出付费生成。
+
+## 2026-12-11 影伴顶部导航课件入口
+
+- 分支/基线：`feature/skill-runtime-production` / `b95ac52` 工作树；候选基于与生产首页校验值一致的上次静态发布快照，只加入下列两个前端文件。
+- 责任文件：`frontend/src/components/layout/TopNavbar.tsx`、`frontend/public/yingban-training.html`。顶部「入门课件」在新标签页打开同站静态 HTML，保留原「课程培训」入口；不涉及后台、数据迁移或密钥。
+- 验证：隔离目录中 Next 静态导出通过；补齐仓库自带的风格测试夹具后 TypeScript 检查通过。产物含菜单链接，课件与源文件逐字节一致。生产静态发布完成：保留旧首页与索引备份，先补齐带内容哈希的静态资源和课件，再切换首页；公网首页、导航包、课件校验及健康检查通过，后端进程未重启。Orca 在生产首页确认原「课程培训」保留，点击「入门课件」打开正确的公网课件地址。
 
 ## 2026-12-11 影伴「算力与凭证」供应商凭证分层
 
