@@ -78,9 +78,9 @@ class _ReadOnlyProvider:
     def get_balance(self):
         return self._client.get_balance()
 
-    def pilot_preflight(self, instance):
+    def pilot_preflight(self, instance, *, trial_48g=False):
         self._client._check(instance.get('id'))
-        return XiangongyunClient.pilot_preflight(self, instance)
+        return XiangongyunClient.pilot_preflight(self, instance, trial_48g=trial_48g)
 
 
 class _LifecycleProvider(_ReadOnlyProvider):
@@ -88,10 +88,10 @@ class _LifecycleProvider(_ReadOnlyProvider):
         super().__init__(client)
         self._contract = contract
 
-    def pilot_preflight(self, instance):
+    def pilot_preflight(self, instance, *, trial_48g=False):
         if not self._client._execute:
             return 'Staging hardware execution is disabled'
-        return super().pilot_preflight(instance)
+        return super().pilot_preflight(instance, trial_48g=trial_48g)
 
     def boot_instance(self, instance_id):
         return self._client.boot_instance(instance_id)

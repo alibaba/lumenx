@@ -128,3 +128,37 @@ def test_explicit_binding_reuses_clients_over_fake_transport(setup, monkeypatch)
         DEFAULT_XIANGONGYUN_OPEN_API + '/open/instance/boot', endpoint + '/prompt',
         DEFAULT_XIANGONGYUN_OPEN_API + '/open/instance/shutdown_release_gpu',
     ]
+
+
+def test_staging_preflight_accepts_the_48g_trial_flag(setup, monkeypatch):
+    adapters = setup(allow_execution=True, admission_open=True)
+    _, contract = batch_contract(adapters.environment, selected='comfyui')
+    state = dict(id=INSTANCE, image_id=contract.image_id, status='shutdown',
+                 gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_used=1, data_center_id=1,
+                 restore_quote={'includes_image_fee': True, 'currency': 'CNY', 'price_per_hour': 3.69})
+
+    def request(session, method, url, **kwargs):
+        path = url.removeprefix(DEFAULT_XIANGONGYUN_OPEN_API)
+        if path == '/open/instances':
+            payload = {'data': {'list': [state.copy()]}}
+        elif path == '/open/balance':
+            payload = {'data': {'balance': 10}}
+        elif path == '/open/gpus':
+            payload = {'data': [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48,
+                                     data_centers=[dict(data_center_id=1, available=1)])]}
+        else:
+            pytest.fail(f'unexpected request: {method} {url}')
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests.Session, 'request', request)
+    readonly = adapters.readonly('fixture')
+    instance = readonly.get_instance(INSTANCE)
+    # The scheduler passes trial_48g through the same keyword for every provider.
+    assert readonly.pilot_preflight(instance, trial_48g=True) is None
+    assert adapters.provider('fixture').pilot_preflight(instance, trial_48g=True) is None
+    # The 24 GB gate must not accept a 48 GB card.
+    assert readonly.pilot_preflight(instance) == '无法确认原实例已关机且绑定单张指定 GPU 和机房'
