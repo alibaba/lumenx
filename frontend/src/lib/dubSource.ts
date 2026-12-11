@@ -13,6 +13,7 @@ export type MediaRefsLike = {
 };
 
 export type VideoTaskLike = {
+    imported_video?: object | null;
     id?: string | null;
     frame_id?: string | null;
     status?: string | null;
@@ -176,7 +177,7 @@ export function selectCurrentVideoTask(frame: FrameDubLike, tasks: VideoTaskLike
         return { kind: 'selected-mismatch', task: null };
     }
 
-    const firstCompleted = tasks.find(sameFrameCompleted) ?? null;
+    const firstCompleted = tasks.find(task => !task.imported_video && sameFrameCompleted(task)) ?? null;
     if (firstCompleted) return { kind: 'default', task: firstCompleted };
     return { kind: 'none', task: null };
 }

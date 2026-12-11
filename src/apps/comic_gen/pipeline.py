@@ -3949,6 +3949,67 @@ class ComicGenPipeline:
         except Exception as e:
             logger.error(f"Failed to download image: {e}")
             raise
+    def import_shot_video(self, script_id: str, frame_id: str, source, *, max_bytes: int):
+        from tempfile import TemporaryDirectory
+        from ...utils.media_probe import MediaProbeError, probe_media_file
+        from ...utils.media_versions import store_media_stream
+        from .models import ImportedShotVideo
+
+        def require_frame():
+            script = self.scripts.get(script_id)
+            if script is None or not any(frame.id == frame_id for frame in script.frames):
+                raise LookupError("Storyboard shot not found")
+            return script
+
+        with self._save_lock:
+            self.assert_storage_available()
+            require_frame()
+        with TemporaryDirectory(prefix="studio-shot-video-") as tmp:
+            staged = Path(tmp) / "original.mp4"
+            size = 0
+            with staged.open("xb") as dest:
+                while chunk := source.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise OverflowError("MP4 exceeds the upload limit")
+                    dest.write(chunk)
+            with staged.open("rb") as validated:
+                if validated.read(8)[4:8] != b"ftyp":
+                    raise MediaProbeError("Expected an MP4 file")
+            info = probe_media_file(staged, "video")
+            if "mp4" not in info.format_names or info.width is None or info.height is None:
+                raise MediaProbeError("Expected an MP4 video stream")
+            task_id = uuid.uuid4().hex
+            ref = f"video/shot-import-{task_id}.mp4"
+            task = VideoTask(
+                id=task_id, project_id=script_id, frame_id=frame_id,
+                status="completed", video_url=ref, image_url="", prompt="", model="external-import",
+                duration=round(info.stream_duration or info.duration), resolution=f"{info.width}x{info.height}",
+                prompt_extend=False, imported_video=ImportedShotVideo(
+                    stream_duration=info.stream_duration, width=info.width, height=info.height, fps=info.fps,
+                ),
+            )
+            with self._save_lock, staged.open("rb") as input_file:
+                self.assert_storage_available()
+                script = require_frame()
+                store_media_stream(
+                    iter(lambda: input_file.read(1024 * 1024), b""), output_ref=ref,
+                    output_root=self.data_dir, writer_lock=self._writer_lock,
+                    storage_guard=self._provider_media_storage_guard, max_bytes=max_bytes,
+                )
+                script.video_tasks.append(task)
+                try:
+                    self._save_data()
+                except StorageError as exc:
+                    # An uncertain write may have committed the reference. Preserve its bytes.
+                    if not exc.commit_uncertain:
+                        try:
+                            (self.data_dir / ref).unlink(missing_ok=True)
+                        except OSError:
+                            logger.warning("Failed to clean up uncommitted shot import", exc_info=True)
+                    raise
+            return task
+
     def select_video_for_frame(self, script_id: str, frame_id: str, video_id: str) -> Script:
         """Manual select: user pins this video as the active take.
 
@@ -4006,6 +4067,7 @@ class ComicGenPipeline:
                 t for t in script.video_tasks
                 if t.frame_id == frame_id
                 and t.status == GenerationStatus.COMPLETED
+                and t.imported_video is None
                 and t.video_url
             ]
             if not frame_tasks:
@@ -4225,7 +4287,7 @@ class ComicGenPipeline:
         frame_tasks = [task for task in tasks if task.frame_id == frame.id and task.video_url and task.status == "completed"]
         if frame.selected_video_id:
             return next((task for task in frame_tasks if task.id == frame.selected_video_id), None)
-        return frame_tasks[0] if frame_tasks else None
+        return next((task for task in frame_tasks if task.imported_video is None), None)
 
     def _dub_source_matches(
         self,

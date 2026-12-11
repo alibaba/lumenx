@@ -36,6 +36,7 @@ import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
 import CompareModal from "./storyboard-r2v/shot-panel/CompareModal";
 import TaskQueueButton from "./storyboard-r2v/shot-panel/TaskQueueButton";
 import TaskQueuePanel, { canContinueProviderTask } from "./storyboard-r2v/shot-panel/TaskQueuePanel";
+import XiangongyunWebUI from "./storyboard-r2v/XiangongyunWebUI";
 import XiangongyunBatchBar from "./storyboard-r2v/XiangongyunBatchBar";
 import { GenerationBanner, type BannerState } from "./storyboard-r2v/GenerationBanner";
 import { FrameReadbackError, clearFrameEditFailures, frameEditFailure, frameEditsPending, frameRefiningKey, trackFrameEdit, useFrameCommand } from '@/lib/useFrameCommand';
@@ -2163,6 +2164,7 @@ function StoryboardR2VSession() {
     const tasksForShot = useCallback((shot: ShotNode): VideoTask[] => {
         return allVideoTasks.filter((t) => {
             if (t.frame_id !== shot.id) return false;
+            if (t.imported_video) return true;
             if (t.workbench_tab != null) {
                 return t.workbench_tab === shot.tabMode;
             }
@@ -2847,6 +2849,16 @@ function StoryboardR2VSession() {
                                 catch (e) { debugLog.error("Studio", "update dialogue failed", e); }
                             }}
                         />
+                        {isXiangongyunModel && projectId && <XiangongyunWebUI
+                            key={`${projectId}:${shot.id}`}
+                            projectId={projectId}
+                            frameId={shot.id}
+                            prompt={buildAssembledPrompt(shot)}
+                            duration={paramsState.duration}
+                            ratio={paramsState.ratio ?? "16:9"}
+                            makeReadGuard={() => currentProjectReadGuard(projectId)}
+                            onImported={isCurrent => readProjectOnce(projectId, undefined, { isCurrent })}
+                        />}
                         {/* PR-3j · Frame-level dialogue audio row. Only renders
                             when the frame has dialogue text; resolves the
                             bound character's voice_id and tracks stale state. */}

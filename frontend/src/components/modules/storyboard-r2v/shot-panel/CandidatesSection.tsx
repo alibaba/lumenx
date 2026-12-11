@@ -383,10 +383,15 @@ function BatchBlock({
                     </span>
                     <span className="truncate font-sans text-body-sm font-medium text-foreground">
                         ×{batch.tasks.length}
-                        <span className="ml-1 font-mono text-chrome-sm text-text-muted">{batch.model}</span>
+                        <span className="ml-1 font-mono text-chrome-sm text-text-muted">{batch.model === "external-import" ? t("h3ExternalImport") : batch.model}</span>
                     </span>
                     <span className="truncate font-mono text-chrome-sm tracking-tight text-text-muted">
-                        · {formatBatchAge(batch.createdAt)}
+                        · {batch.tasks[0]?.imported_video ? t("h3ImportedStats", {
+                            duration: batch.tasks[0].imported_video.stream_duration?.toFixed(3) ?? "—",
+                            width: batch.tasks[0].imported_video.width,
+                            height: batch.tasks[0].imported_video.height,
+                            fps: batch.tasks[0].imported_video.fps ?? "—",
+                        }) : formatBatchAge(batch.createdAt)}
                     </span>
                     <span className="ml-auto flex shrink-0 items-center gap-1.5">
                         {runningCount > 0 ? (
@@ -409,7 +414,7 @@ function BatchBlock({
                         ) : null}
                     </span>
                 </button>
-                {onReuseBatchParams ? (
+                {onReuseBatchParams && batch.model !== "external-import" ? (
                     <button
                         type="button"
                         onClick={(e) => {

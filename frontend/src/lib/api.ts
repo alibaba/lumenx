@@ -368,6 +368,7 @@ export interface StudioMotionReceipt {
 }
 
 export interface VideoTask {
+    imported_video?: { stream_duration?: number | null; width: number; height: number; fps?: number | null } | null;
     id: string;
     project_id: string;
     image_url: string;
@@ -727,6 +728,13 @@ export const api = {
             watermark,
             workbench_tab: workbenchTab,
         });
+        return res.data;
+    },
+
+    importShotVideo: async (projectId: string, frameId: string, file: File): Promise<VideoTask> => {
+        const data = new FormData();
+        data.append("file", file);
+        const res = await axios.post(`${API_URL}/projects/${encodeURIComponent(projectId)}/frames/${encodeURIComponent(frameId)}/import_video`, data);
         return res.data;
     },
 

@@ -380,7 +380,15 @@ class MotionReferenceReceipt(ProviderRequestReceiptMember):
 
 ProviderRequestReceiptUnion = Union[MotionReferenceReceipt, ProviderBatchRequestReceipt, ProviderRequestReceipt]
 
+class ImportedShotVideo(BaseModel):
+    stream_duration: Optional[float] = None
+    width: int
+    height: int
+    fps: Optional[float] = None
+
+
 class VideoTask(BaseModel):
+    imported_video: Optional[ImportedShotVideo] = None
     id: str
     project_id: str
     frame_id: Optional[str] = Field(None, description="ID of the storyboard frame this video belongs to")
@@ -451,6 +459,13 @@ class VideoTask(BaseModel):
     )
     motion_reference: Optional[MotionReferenceBinding] = None
     created_at: float = Field(default_factory=time.time)
+
+    @model_serializer(mode="wrap")
+    def _serialize_video_task(self, handler):
+        data = handler(self)
+        if data.get("imported_video") is None:
+            data.pop("imported_video", None)
+        return data
 
     def has_completed_motion_artifact(self) -> bool:
         """Completion belongs to paid proof, independently of asset adoption."""

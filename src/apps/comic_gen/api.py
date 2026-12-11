@@ -6873,6 +6873,27 @@ class SelectVideoRequest(BaseModel):
     video_id: str
 
 
+@router.post("/projects/{script_id}/frames/{frame_id}/import_video", status_code=201)
+def import_shot_video(
+    script_id: str, frame_id: str, request: Request, file: UploadFile = File(...),
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    from ...utils.media_probe import MediaProbeError
+
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        task = active_pipeline.import_shot_video(script_id, frame_id, file.file, max_bytes=100 * 1024 * 1024)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OverflowError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except MediaProbeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response = signed_response(task.model_dump(mode="json"), runtime=active_pipeline)
+    response.status_code = 201
+    return response
+
+
 @router.post("/projects/{script_id}/frames/{frame_id}/select_video", response_model=Script)
 def select_video(script_id: str, frame_id: str, request: SelectVideoRequest,
     pipeline: Any = Depends(get_pipeline),
