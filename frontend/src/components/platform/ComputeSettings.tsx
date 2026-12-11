@@ -77,9 +77,7 @@ export default function ComputeSettings({
             找不到大模型 API-Key 的配置入口？
           </h3>
           <p className="text-xs text-text-secondary leading-relaxed max-w-2xl">
-            • <strong className="text-foreground">系统全局 API-Key</strong>：整站默认使用的阿里百炼（DashScope / Qwen / 万相）、MiniMax 开放平台（H3-Image / Image-01）、快手可灵（Kling）、生数科技（Vidu）、MuleRouter（Seedance / GPT-Image-2）以及阿里云 OSS 存储密钥，位于【系统设置】中统一配置。
-            <br />
-            • <strong className="text-foreground">创作者自备 Key (BYOK)</strong>：如果您希望使用个人账户的 API-Key 自行承担生成调用成本，可在下方【添加自备凭证】中录入。
+            在这里管理自己的供应商凭证（BYOK）：加密保存，仅本人可见可用。平台共享兜底密钥由管理员在「供应商凭证（平台）」标签页维护，共享存储与系统全局密钥在管理后台配置。
           </p>
         </div>
 

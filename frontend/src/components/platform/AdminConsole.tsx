@@ -60,7 +60,7 @@ const navItems: Array<{ id: Section; label: string; icon: LucideIcon }> = [
   { id: "agents", label: "渠道代理管理", icon: Building2 },
   { id: "invites", label: "邀请码管理", icon: KeyRound },
   { id: "keys", label: "系统全局密钥（管理员）", icon: ShieldCheck },
-  { id: "providers", label: "供应商凭证", icon: KeyRound },
+  { id: "providers", label: "供应商凭证（平台）", icon: KeyRound },
   { id: "storage", label: "共享存储", icon: ShieldCheck },
   { id: "audit", label: "审计日志", icon: ClipboardList },
 ];

@@ -64,9 +64,12 @@ export default function PlatformPortal() {
   useEffect(() => {
     const syncSection = () => {
       const match = window.location.hash.match(/^#\/platform\?section=([^&]+)/);
-      if (match && match[1] === "apikeys") {
+      if (match && (match[1] === "apikeys" || match[1] === "platform-config")) {
         setSection("compute");
-        setComputeSubTab("providers");
+        setComputeSubTab("byok");
+      } else if (match && match[1] === "providers") {
+        setSection("compute");
+        setComputeSubTab(user?.role === "admin" ? "providers" : "byok");
       } else if (match && match[1] === "xiangongyun") {
         setSection("compute");
         setComputeSubTab("xiangongyun");
@@ -85,14 +88,14 @@ export default function PlatformPortal() {
         setSection("users");
       } else if (window.location.hash === "#/apikeys" || window.location.hash === "#/api-key" || window.location.hash === "#/apikey") {
         setSection("compute");
-        setComputeSubTab("providers");
+        setComputeSubTab("byok");
       } else if (window.location.hash.startsWith("#/platform")) {
         setSection("tasks");
       }
     };
     syncSection(); window.addEventListener("hashchange", syncSection);
     return () => window.removeEventListener("hashchange", syncSection);
-  }, []);
+  }, [user?.role]);
 
   useEffect(() => {
     if (!user) return;

@@ -1,31 +1,37 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import ComputeHub from "./ComputeHub";
+import AdminComputeCenter from "./AdminComputeCenter";
 import WalletSettings from "./WalletSettings";
 import { platformApi } from "@/lib/platformApi";
 
 vi.mock("./ComputeSettings", () => ({ default: () => <div>个人算力偏好</div> }));
-vi.mock("./XiangongyunSettings", () => ({ default: () => null }));
-vi.mock("@/components/settings/SettingsPage", () => ({ default: ({ embeddedCategory }: { embeddedCategory: string }) => <div>{embeddedCategory}配置表单</div> }));
+vi.mock("./XiangongyunSettings", () => ({ default: () => <div>仙宫云独立绑定</div> }));
 vi.mock("@/lib/platformApi", () => ({ platformApi: {
   adminComputeCenter: vi.fn(), saveAdminComputeCenter: vi.fn(), adminUsers: vi.fn(), adminGrantCredits: vi.fn(),
   wallet: vi.fn(), transactions: vi.fn(), creditExchangeRate: vi.fn(), convertCredits: vi.fn(),
 } }));
 
-it("shows separate admin tabs and protects direct tab selection for creators", async () => {
-  vi.mocked(platformApi.adminComputeCenter).mockResolvedValue({ endpoint: "", credits_per_yuan: 120, key_configured: false });
-  const { rerender } = render(<ComputeHub initialTab="providers" isAdmin />);
-  expect(screen.getByText("apikeys配置表单")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "系统全局密钥（管理员）" }));
-  expect(await screen.findByLabelText("每 1 元钱包收益可兑换的算力积分")).toHaveValue(120);
-  expect(screen.queryByText("apikeys配置表单")).not.toBeInTheDocument();
-  rerender(<ComputeHub initialTab="providers" />);
+it("keeps platform credentials out of the personal compute hub", () => {
+  render(<ComputeHub />);
+
   expect(screen.getByText("个人算力偏好")).toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "供应商凭证" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "供应商凭证（我的）" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "仙宫云 H3 GPU 算力" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "供应商凭证（平台）" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "系统全局密钥（管理员）" })).not.toBeInTheDocument();
 });
 
-it("saves the exchange rate and grants credits to the selected user", async () => {
+it("lets administrators reach the platform provider credentials inside the compute hub", () => {
+  render(<ComputeHub isAdmin />);
+
+  expect(screen.getByRole("tab", { name: "供应商凭证（我的）" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "供应商凭证（平台）" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "系统全局密钥（管理员）" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "仙宫云 H3 GPU 算力" })).toBeInTheDocument();
+});
+
+it("keeps the administrator compute center functional in its dedicated panel", async () => {
   vi.mocked(platformApi.adminComputeCenter).mockResolvedValue({ endpoint: "", credits_per_yuan: 120, key_configured: false });
   vi.mocked(platformApi.saveAdminComputeCenter).mockResolvedValue({ endpoint: "", credits_per_yuan: 150, key_configured: false });
   vi.mocked(platformApi.adminUsers).mockResolvedValue({
@@ -33,7 +39,7 @@ it("saves the exchange rate and grants credits to the selected user", async () =
     total: 1, limit: 50, offset: 0,
   });
   vi.mocked(platformApi.adminGrantCredits).mockResolvedValue({ amount_credits: 25 });
-  render(<ComputeHub initialTab="platform-config" isAdmin />);
+  render(<AdminComputeCenter />);
   fireEvent.change(await screen.findByLabelText("每 1 元钱包收益可兑换的算力积分"), { target: { value: "150" } });
   fireEvent.click(screen.getByRole("button", { name: "保存算力中心配置" }));
   expect(await screen.findByText("配置已保存。")).toBeInTheDocument();
