@@ -32,4 +32,3 @@ def test_character_rename_preserves_active_references_and_replacement_history(tm
         assert len(character.reference_sheet.image_variants) == 2
     finally:
         pipe.close()
-
