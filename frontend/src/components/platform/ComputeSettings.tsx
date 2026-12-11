@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { KeyRound, Settings, ShieldCheck, Sparkles, AlertCircle, CheckCircle2, ChevronRight, Coins } from "lucide-react";
+import { KeyRound, ShieldCheck, Sparkles, AlertCircle, CheckCircle2, Coins } from "lucide-react";
 import { platformApi } from "@/lib/platformApi";
 import { getBillingMode, getCredentialRef, saveComputePreference, type BillingMode } from "@/lib/computePreference";
 
@@ -14,11 +14,7 @@ type Credential = {
   last_verified_at?: string | null;
 };
 
-export default function ComputeSettings({
-  onOpenGlobalKeys,
-}: {
-  onOpenGlobalKeys?: () => void;
-} = {}) {
+export default function ComputeSettings() {
   const [mode, setMode] = useState<BillingMode>(getBillingMode());
   const [credentialRef, setCredentialRef] = useState(getCredentialRef() || "");
   const [credentials, setCredentials] = useState<Credential[]>([]);
@@ -26,6 +22,9 @@ export default function ComputeSettings({
   const [provider, setProvider] = useState("dashscope");
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [rotating, setRotating] = useState<string | null>(null);
+  const [replacement, setReplacement] = useState("");
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const refresh = () =>
@@ -46,22 +45,39 @@ export default function ComputeSettings({
   };
 
   const addCredential = async () => {
-    if (!apiKey || !label) return;
+    if (!apiKey.trim() || !label.trim() || busy) return;
+    setBusy(true);
     try {
       const created = (await platformApi.createCredential({
         provider,
-        label,
-        api_key: apiKey,
+        label: label.trim(),
+        api_key: apiKey.trim(),
       })) as Credential;
       setApiKey("");
       setLabel("");
       setCredentialRef(created.id);
       setMode("byok");
       await refresh();
-      setMessage("API-Key 已加密保存并切换为默认自备凭证。");
+      setMessage("API-Key 已加密保存。请点击「保存算力来源偏好」以启用。");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "API-Key 保存失败");
-    }
+    } finally { setBusy(false); }
+  };
+
+  const manageCredential = async (id: string, action: "rotate" | "revoke") => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (action === "rotate") await platformApi.rotateCredential(id, replacement.trim());
+      else await platformApi.revokeCredential(id);
+      setRotating(null);
+      setReplacement("");
+      if (action === "revoke" && credentialRef === id) setCredentialRef("");
+      await refresh();
+      setMessage(action === "rotate" ? "个人凭证已轮换。" : "个人凭证已撤销；如曾启用，请重新选择并保存算力来源。");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "凭证更新失败");
+    } finally { setBusy(false); }
   };
 
   return (
@@ -81,17 +97,6 @@ export default function ComputeSettings({
           </p>
         </div>
 
-        {onOpenGlobalKeys && (
-          <button
-            type="button"
-            onClick={onOpenGlobalKeys}
-            className="px-5 py-3 rounded-xl bg-primary text-white text-xs sm:text-sm font-semibold hover:bg-primary/90 transition-all shadow-md shrink-0 flex items-center gap-2 cursor-pointer"
-          >
-            <Settings size={16} />
-            <span>打开系统全局密钥 (管理员)</span>
-            <ChevronRight size={14} />
-          </button>
-        )}
       </div>
 
       {message && (
@@ -121,7 +126,7 @@ export default function ComputeSettings({
             生成算力扣除偏好
           </h2>
           <p className="text-xs text-text-secondary mt-1">
-            在 Studio 漫剧流水线与 Atelier 节点画布提交生成任务时，优先读取此处的扣除策略。
+            此偏好用于支持个人凭证的生成入口。Studio GPT Image 2 生图使用 MuleRouter 个人凭证。
           </p>
         </div>
 
@@ -138,7 +143,7 @@ export default function ComputeSettings({
             <div className="flex items-center justify-between mb-1">
               <strong className="text-foreground text-sm">平台官方算力积分池</strong>
               {mode === "platform_credits" && (
-                <span className="text-[0.625rem] px-2 py-0.5 rounded bg-primary text-white font-semibold">当前生效</span>
+                <span className="text-[0.625rem] px-2 py-0.5 rounded bg-primary text-white font-semibold">已选</span>
               )}
             </div>
             <p className="text-xs text-text-secondary mt-1 leading-relaxed">
@@ -161,11 +166,11 @@ export default function ComputeSettings({
             <div className="flex items-center justify-between mb-1">
               <strong className="text-foreground text-sm">我的自备凭证 (BYOK)</strong>
               {mode === "byok" && (
-                <span className="text-[0.625rem] px-2 py-0.5 rounded bg-primary text-white font-semibold">当前生效</span>
+                <span className="text-[0.625rem] px-2 py-0.5 rounded bg-primary text-white font-semibold">已选</span>
               )}
             </div>
             <p className="text-xs text-text-secondary mt-1 leading-relaxed">
-              使用您自己保存的 MiniMax / 百炼 DashScope / Vidu / Kling 独立凭证，多用户完全隔离，不扣减平台账户算力。
+              仅在支持个人凭证的生成入口使用；保存了凭证不代表该模型已接入个人计费。
             </p>
           </button>
         </div>
@@ -210,7 +215,7 @@ export default function ComputeSettings({
             添加创作者自备凭证 (BYOK)
           </h2>
           <p className="text-xs text-text-secondary mt-1">
-            API-Key 明文仅在提交时通过加密通道写入服务器凭据库，与您的登录账号严格物理隔离，前端仅展示脱敏指纹，保障个人密钥安全。
+            API-Key 明文仅在提交时通过加密通道写入服务器凭据库，按登录账号隔离，前端仅展示脱敏指纹，保障个人密钥安全。
           </p>
         </div>
 
@@ -281,7 +286,7 @@ export default function ComputeSettings({
           type="button"
           className="glass-button text-xs font-semibold px-4 py-2 hover:border-primary disabled:opacity-50"
           onClick={() => void addCredential()}
-          disabled={!label || !apiKey}
+          disabled={busy || !label.trim() || !apiKey.trim()}
         >
           加密保存此凭证
         </button>
@@ -302,13 +307,19 @@ export default function ComputeSettings({
                   </span>
                   <span className="text-text-muted">{item.masked_key}</span>
                 </div>
-                <button
-                  type="button"
-                  className="text-status-failed-fg hover:underline font-medium text-xs ml-3"
-                  onClick={() => void platformApi.revokeCredential(item.id).then(refresh)}
-                >
-                  撤销
-                </button>
+                {item.status === "active" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {rotating === item.id ? (
+                      <>
+                        <input type="password" aria-label="新 API-Key" value={replacement} onChange={e => setReplacement(e.target.value)} />
+                        <button type="button" disabled={busy || !replacement.trim()} onClick={() => void manageCredential(item.id, "rotate")}>保存新密钥</button>
+                        <button type="button" onClick={() => { setRotating(null); setReplacement(""); }}>取消</button>
+                      </>
+                    ) : <button type="button" disabled={busy} onClick={() => { setRotating(item.id); setReplacement(""); }}>轮换</button>}
+                    <button type="button" disabled={busy} className="text-status-failed-fg" onClick={() => void manageCredential(item.id, "revoke")}>撤销</button>
+                  </div>
+                )}
+                {item.status !== "active" && <span>已撤销</span>}
               </div>
             ))}
           </div>

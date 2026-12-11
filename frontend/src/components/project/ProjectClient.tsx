@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo } from "react";
 import { Palette, Layout, Film, BookOpen, Users, Video, Settings, Key, MessageSquareCode, Clapperboard } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { projectReadFailureKey, useProjectStore } from "@/store/projectStore";
+import { usePlatformStore } from "@/store/platformStore";
 import PipelineSidebar from "@/components/layout/PipelineSidebar";
 import EpisodeMiniList from "@/components/layout/EpisodeMiniList";
 import type { BreadcrumbSegment } from "@/components/layout/BreadcrumbBar";
@@ -64,6 +65,7 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
 }) {
     const [requestedStep, setActiveStep] = useState(initialStep);
     const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
+    const platformUser = usePlatformStore((state) => state.user);
     const [envDialogOpen, setEnvDialogOpen] = useState(false);
     const [promptConfigOpen, setPromptConfigOpen] = useState(false);
     const t = useTranslations("project");
@@ -214,13 +216,15 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
 
     const settingsActions = (
         <>
-            <button
-                onClick={() => setEnvDialogOpen(true)}
-                className="p-2 hover:bg-hover-bg rounded-lg transition-colors group"
-                title={t("apiKeyConfig")}
-            >
-                <Key size={16} className="text-text-secondary group-hover:text-green-400 transition-colors" />
-            </button>
+            {!platformUser && (
+                <button
+                    onClick={() => setEnvDialogOpen(true)}
+                    className="p-2 hover:bg-hover-bg rounded-lg transition-colors group"
+                    title={t("apiKeyConfig")}
+                >
+                    <Key size={16} className="text-text-secondary group-hover:text-green-400 transition-colors" />
+                </button>
+            )}
             <button
                 onClick={() => setPromptConfigOpen(true)}
                 className="p-2 hover:bg-hover-bg rounded-lg transition-colors group"
@@ -281,7 +285,7 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
 
             {/* Environment Config Dialog */}
             <EnvConfigDialog
-                isOpen={envDialogOpen}
+                isOpen={envDialogOpen && !platformUser}
                 onClose={() => setEnvDialogOpen(false)}
             />
 

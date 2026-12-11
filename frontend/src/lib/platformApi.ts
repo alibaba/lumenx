@@ -196,6 +196,8 @@ export function formatPlatformError(detail: unknown): string {
       password: "密码",
       email: "电子邮箱",
       invite_code: "邀请码",
+      api_key: "API-Key",
+      label: "凭证备注",
       code: "邀请码",
     };
 
