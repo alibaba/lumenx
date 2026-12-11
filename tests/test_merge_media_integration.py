@@ -45,16 +45,17 @@ def _run(command: list[str], *, capture: bool = False) -> subprocess.CompletedPr
     )
 
 
-def _make_clip(ffmpeg: str, path: Path, *, color: str, freq: int, duration: float = 0.6) -> None:
+def _make_clip(ffmpeg: str, path: Path, *, color: str, freq: int, duration: float = 0.6,
+               sample_rate: int = 44100, channels: int = 1, audio_duration: float | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lavfi = (
         f"color=c={color}:s=64x64:d={duration}:r=25[out0];"
-        f"sine=frequency={freq}:duration={duration}:sample_rate=44100[out1]"
+        f"sine=frequency={freq}:duration={audio_duration if audio_duration is not None else duration}:sample_rate={sample_rate}[out1]"
     )
     _run([
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
         "-f", "lavfi", "-i", lavfi,
-        "-shortest", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac",
+        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", "-ac", str(channels),
         str(path),
     ])
 
@@ -70,7 +71,7 @@ def _make_tone(ffmpeg: str, path: Path, *, freq: int, duration: float = 1.0) -> 
 
 def _probe_json(ffprobe: str, path: Path) -> dict:
     result = _run([
-        ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+        ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,duration",
         "-of", "json", str(path),
     ], capture=True)
     return json.loads(result.stdout.decode("utf-8"))
@@ -227,3 +228,40 @@ def test_real_bgm_mix_mutes_dialogue_and_keeps_bgm_energy(real_pipeline, ffmpeg_
 
     assert bgm_power > 1.0
     assert bgm_power > dialogue_power * 8, {"bgm": bgm_power, "dialogue": dialogue_power}
+
+
+@pytest.mark.parametrize("with_bgm", [False, True])
+def test_mixed_audio_layouts_keep_later_shot(real_pipeline, ffmpeg_tools, tmp_path, with_bgm):
+    ffmpeg, ffprobe = ffmpeg_tools
+    item = real_pipeline
+    video = item.data_dir / "video"
+    _make_clip(ffmpeg, video / "early.mp4", color="red", freq=440, duration=1,
+               sample_rate=32000, audio_duration=0.4)
+    _run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:r=25:d=1",
+          "-an", "-c:v", "libx264", str(video / "silent.mp4")])
+    _make_clip(ffmpeg, video / "late.mp4", color="lime", freq=880, duration=1,
+               sample_rate=48000, channels=2, audio_duration=1.5)
+    names = ["early", "silent", "late"]
+    bgm = "audio/short.wav" if with_bgm else None
+    if bgm:
+        _make_tone(ffmpeg, item.data_dir / bgm, freq=1500, duration=0.24)
+    _install_script(item, [StoryboardFrame(id=n, scene_id="", selected_video_id=n) for n in names],
+                    [VideoTask(id=n, project_id="p", frame_id=n, image_url="", prompt="", status="completed",
+                               video_url=f"video/{n}.mp4") for n in names], bgm_url=bgm)
+    merged = item.merge_videos("p")
+    out = Path(item._output_ref_path(merged.merged_video_url))
+    streams = {s["codec_type"]: float(s["duration"]) for s in _probe_json(ffprobe, out)["streams"]}
+    assert streams == pytest.approx({"video": 3, "audio": 3}, abs=.05)
+    for sec, channel in ((.2, 0), (1.5, 2), (2.5, 1)):
+        rgb = _sample_rgb(ffmpeg, out, sec, tmp_path)
+        assert rgb[channel] > max(v for i, v in enumerate(rgb) if i != channel) + 100
+    pcm = _decode_pcm(ffmpeg, out, tmp_path)
+    rate = 44100
+    late = pcm[2 * rate:3 * rate]
+    assert _goertzel_power(late, rate, 880) > 1
+    if with_bgm:
+        assert _goertzel_power(late, rate, 1500) > 1
+        assert _goertzel_power(pcm[rate:2 * rate], rate, 1500) > 1
+    else:
+        assert max(map(abs, pcm[int(1.2 * rate):int(1.8 * rate)])) < .002
+        assert max(map(abs, pcm[int(.6 * rate):int(.8 * rate)])) < .002

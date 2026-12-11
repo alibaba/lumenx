@@ -74,6 +74,17 @@ def runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(item, "_separate_background_audio", separate)
 
+    def prepare_segments(ffmpeg, paths, frames, work_dir):
+        state.merge_sources = list(paths)
+        staged = []
+        for index, path in enumerate(paths):
+            segment = Path(work_dir) / f"shot-{index}.mkv"
+            segment.write_bytes(Path(path).read_bytes())
+            staged.append(segment)
+        return staged
+
+    monkeypatch.setattr(item, "_prepare_merge_segments", prepare_segments)
+
     def run(command, **kwargs):
         state.calls.append(command)
         if "-version" in command:
@@ -83,8 +94,7 @@ def runtime(tmp_path, monkeypatch):
         inputs = [Path(command[index + 1]) for index, value in enumerate(command) if value == "-i"]
         if "concat" in command:
             paths = [line.removeprefix("file '").removesuffix("'") for line in inputs[0].read_text().splitlines()]
-            state.merge_sources = paths
-            data = b"CONCAT:" + b"|".join(Path(path).read_bytes() for path in paths)
+            data = b"CONCAT:" + b"|".join((inputs[0].parent / path).read_bytes() for path in paths)
         else:
             data = b"MUX:" + b"|".join(path.read_bytes() for path in inputs)
         output = Path(command[-1])

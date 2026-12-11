@@ -256,6 +256,8 @@ def test_bgm_ffmpeg_failure_fails_and_preserves_previous_merge(runtime, monkeypa
     script.bgm_url = "audio/bgm.wav"
     script.mix_settings = {"dialogue": 80, "bgm": 35, "sfx": 60}
     item._save_data()
+    import src.utils.media_probe as media_probe
+    monkeypatch.setattr(media_probe, "probe_media_file", lambda *_args, **_kwargs: type("Probe", (), {"stream_duration": 1.0})())
     original_run = pipeline_module.subprocess.run
 
     def fail_bgm_mux(command, **kwargs):

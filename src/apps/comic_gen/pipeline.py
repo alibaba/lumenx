@@ -4678,22 +4678,17 @@ class ComicGenPipeline:
                 "After installation, restart the application."
             )
 
+        from tempfile import TemporaryDirectory
+
         abs_video_paths = self._merge_input_paths(script)
         run_id = uuid.uuid4().hex
-        list_path = self._output_path(f"merge_list_{script.id}_{run_id}.txt")
         output_filename = f"merged_{script.id}_{run_id}.mp4"
         output_path = _safe_resolve_path(self._output_subdir("video"), output_filename)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        cmd = [
-            ffmpeg_path, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
-            "-c:v", "libx264", "-crf", "23", "-preset", "fast", "-c:a", "aac",
-            "-b:a", "128k", "-movflags", "+faststart", output_path,
-        ]
+        retain_output = False
         try:
-            with open(list_path, "w") as handle:
-                for path in abs_video_paths:
-                    handle.write(f"file '{path}'\n")
-            subprocess.run(cmd, check=True, capture_output=True, timeout=600)
+            with TemporaryDirectory(prefix="studio-merge-") as work_dir:
+                self._render_merge_timeline(ffmpeg_path, abs_video_paths, script.frames, work_dir, output_path)
             if not os.path.isfile(output_path) or os.path.getsize(output_path) <= 0:
                 raise RuntimeError("Video merge did not create a non-empty output file")
 
@@ -4706,6 +4701,9 @@ class ComicGenPipeline:
             with self._save_lock:
                 self.assert_storage_available()
                 current = self.scripts.get(script_id)
+                # Keep a complete render when publication is refused or its
+                # commit outcome is uncertain; only discard failed renders.
+                retain_output = True
                 if (current is not identity
                     or len(current.frames) != len(frame_identities)
                     or any(a is not b for a, b in zip(current.frames, frame_identities))
@@ -4722,8 +4720,65 @@ class ComicGenPipeline:
             logger.error(f"[MERGE] FFmpeg failed: {stderr}")
             raise RuntimeError(self._extract_ffmpeg_error_message(stderr, abs_video_paths)) from exc
         finally:
-            if os.path.exists(list_path):
-                os.remove(list_path)
+            if not retain_output:
+                for path in (output_path, output_path.removesuffix(".mp4") + "_mixed.mp4"):
+                    try:
+                        Path(path).unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("Could not clean up an unpublished merge artifact")
+
+    def _render_merge_timeline(self, ffmpeg, paths, frames, work_dir, output):
+        segments = self._prepare_merge_segments(ffmpeg, paths, frames, work_dir)
+        listing = Path(work_dir) / "segments.txt"
+        listing.write_text("".join(f"file '{Path(path).name}'\n" for path in segments), encoding="utf-8")
+        subprocess.run([
+            ffmpeg, "-nostdin", "-y", "-f", "concat", "-safe", "1", "-i", str(listing),
+            "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac",
+            "-b:a", "128k", "-movflags", "+faststart", output,
+        ], check=True, capture_output=True, timeout=600)
+
+    def _prepare_merge_segments(self, ffmpeg, paths, frames, work_dir):
+        from ...utils.media_probe import MediaProbeError, probe_media_file
+
+        sources = []
+        for index, (path, frame) in enumerate(zip(paths, frames), 1):
+            try:
+                metadata = probe_media_file(Path(path), "video")
+                has_audio = self._merge_video_has_audio(path, ffmpeg)
+                if metadata.stream_duration is None:
+                    raise MediaProbeError("Video stream duration is unavailable")
+            except (MediaProbeError, RuntimeError) as exc:
+                raise RuntimeError(f"Unable to prepare frame {frame.id} (#{index}): {exc}") from exc
+            sources.append((path, metadata, has_audio))
+
+        first = sources[0][1]
+        width, height = (max(2, n - n % 2) for n in (first.width, first.height))
+        fps = first.fps or 24
+        use_audio = any(has_audio for _, _, has_audio in sources)
+        segments = []
+        for index, (path, metadata, has_audio) in enumerate(sources):
+            # Align audio to the number of frames emitted by the common FPS filter.
+            count = max(1, round(metadata.stream_duration * fps))
+            duration = f"{count / fps:.9f}"
+            output = Path(work_dir) / f"shot-{index}.mkv"
+            command = [ffmpeg, "-nostdin", "-y", "-i", path]
+            if use_audio and not has_audio:
+                command += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            command += [
+                "-map", "0:v:0", "-vf", f"setpts=PTS-STARTPTS,fps={fps:.12g},"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
+                f"tpad=stop_mode=clone:stop={count},trim=end_frame={count}",
+                "-c:v", "libx264", "-crf", "23", "-preset", "fast", "-bf", "0",
+            ]
+            if use_audio:
+                command += ["-map", "0:a:0" if has_audio else "1:a:0", "-af",
+                            f"aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+                            f"apad,atrim=duration={duration}", "-c:a", "pcm_s16le"]
+            command += ["-t", duration, str(output)]
+            subprocess.run(command, check=True, capture_output=True, timeout=600)
+            segments.append(output)
+        return segments
 
     def _maybe_apply_bgm_mux(
         self,
@@ -4767,22 +4822,34 @@ class ComicGenPipeline:
         if not os.path.exists(bgm_abs):
             raise RuntimeError(f"BGM file is missing: {bgm_rel}")
 
+        from ...utils.media_probe import MediaProbeError, probe_media_file
+
+        try:
+            duration = probe_media_file(Path(video_path), "video").stream_duration
+        except MediaProbeError as exc:
+            raise RuntimeError("Unable to determine video duration for BGM mix") from exc
+        if duration is None:
+            raise RuntimeError("Video stream duration is unavailable for BGM mix")
+        # Neither the looped BGM nor a padded dialogue stream provides EOF.
+        # Bound output by video duration instead of relying on -shortest alone.
+        output_limit = ["-t", f"{duration:.9f}"]
+
         if not self._merge_video_has_audio(video_path, ffmpeg_path):
             cmd = [
                 ffmpeg_path, "-y", "-i", video_path,
                 "-stream_loop", "-1", "-i", bgm_abs,
                 "-map", "0:v", "-map", "1:a:0", "-af", f"volume={bgm_lvl:.3f}",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-shortest", "-movflags", "+faststart", mixed_path,
+                "-shortest", *output_limit, "-movflags", "+faststart", mixed_path,
             ]
             self._run_merge_mux_command(cmd, mixed_path, "BGM mux")
             return mixed_path
 
-        # -stream_loop -1 loops BGM until shortest (the video) ends.
-        # apad on the dialogue side avoids amix cutting early on silence.
+        # Use the input loop only: aloop can buffer the whole track while waiting
+        # for EOF, which never arrives on an already-looping input.
         filter_complex = (
-            f"[0:a]volume={dial:.3f},apad[a0];"
-            f"[1:a]volume={bgm_lvl:.3f},aloop=loop=-1:size=2e9[a1];"
+            f"[0:a:0]volume={dial:.3f},apad[a0];"
+            f"[1:a:0]volume={bgm_lvl:.3f}[a1];"
             f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[aout]"
         )
         cmd = [
@@ -4793,7 +4860,7 @@ class ComicGenPipeline:
             "-map", "0:v", "-map", "[aout]",
             "-c:v", "copy",
             "-c:a", "aac", "-b:a", "192k",
-            "-shortest",
+            "-shortest", *output_limit,
             "-movflags", "+faststart",
             mixed_path,
         ]
