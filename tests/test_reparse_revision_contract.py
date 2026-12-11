@@ -177,3 +177,38 @@ def test_preview_remains_text_only_and_does_not_write(runtime):
         assert set(response.json()) == {"characters", "scenes", "props"}
         assert disk(runtime) == before
         assert runtime.read_committed_script("p").original_text == "Saved text"
+
+
+@pytest.mark.parametrize("endpoint", ["extract_preview", "reparse"])
+def test_script_analysis_keeps_user_credential_in_worker(runtime, endpoint):
+    from src.core.compute_billing import current_compute_billing
+    from src.core.provider_credentials import current_provider_credential
+
+    parse = runtime.script_processor.parse_novel.side_effect
+
+    def parse_in_worker(*args):
+        assert current_provider_credential("dashscope")["secret"] == "test-only-user-key"
+        assert current_compute_billing()["mode"] == "byok"
+        return parse(*args)
+
+    runtime.script_processor.parse_novel.side_effect = parse_in_worker
+    with client_for(runtime) as client:
+        platform = Mock()
+        platform.authenticate.return_value = {"id": "actor", "role": "admin"}
+        platform.resolve_credential.return_value = {"provider": "dashscope", "secret": "test-only-user-key"}
+        original_platform = getattr(client.app.state, "platform_service", None)
+        client.app.state.platform_service = platform
+        try:
+            payload = {"text": "New text"}
+            if endpoint == "reparse":
+                payload["expected_revision"] = runtime.read_committed_script("p").revision
+            response = client.request("PUT" if endpoint == "reparse" else "POST", f"/projects/p/{endpoint}", json=payload, headers={
+                "Authorization": "Bearer test-token",
+                "X-LumenX-Billing-Mode": "byok",
+                "X-LumenX-Credential-Ref": "test-credential",
+            })
+        finally:
+            client.app.state.platform_service = original_platform
+        assert response.status_code == 200, response.text
+        assert "test-only-user-key" not in response.text
+        platform.resolve_credential.assert_called_once_with(platform.authenticate.return_value, "test-credential")

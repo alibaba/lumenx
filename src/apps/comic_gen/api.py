@@ -1856,12 +1856,9 @@ async def reparse_project(
     from .pipeline import ProjectGenerationError
 
     try:
-        # Run the blocking LLM call in a thread pool to avoid blocking the event loop (Python 3.8 compatible)
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None,  # Use default executor
-            partial(active_pipeline.reparse_project, script_id, request.text,
-                    expected_revision=request.expected_revision)
+        result = await asyncio.to_thread(
+            active_pipeline.reparse_project, script_id, request.text,
+            expected_revision=request.expected_revision,
         )
         return signed_response(result, runtime=active_pipeline)
     except ProjectGenerationError as e:
@@ -1887,11 +1884,8 @@ async def extract_preview(
     from .pipeline import ProjectGenerationError
 
     try:
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None,
-            partial(active_pipeline.extract_preview, script_id, request.text)
-        )
+        # to_thread preserves the request's credential and billing context.
+        result = await asyncio.to_thread(active_pipeline.extract_preview, script_id, request.text)
         return {
             "characters": [c.dict() for c in result.characters],
             "scenes": [s.dict() for s in result.scenes],

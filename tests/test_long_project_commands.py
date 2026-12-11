@@ -160,15 +160,17 @@ def test_extraction_rechecks_after_an_unlocked_llm_call(runtime, method, change)
         runtime.assert_storage_available()
 
 
-@pytest.mark.parametrize("change", ["expiry", "prompt"])
-def test_preview_cache_expires_with_time_or_extraction_prompt(runtime, monkeypatch, change):
+@pytest.mark.parametrize(("change", "expected_parse_calls"), [("before_expiry", 1), ("expiry", 2), ("prompt", 2)])
+def test_preview_cache_expires_with_time_or_extraction_prompt(runtime, monkeypatch, change, expected_parse_calls):
     clock = [1000.0]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
     runtime.script_processor.parse_novel.side_effect = lambda title, text, *args: parsed(text)
     revision = runtime.read_committed_script("p").revision
     runtime.extract_preview("p", "same text")
-    if change == "expiry":
-        clock[0] += 301
+    if change == "before_expiry":
+        clock[0] += 1799
+    elif change == "expiry":
+        clock[0] += 1800
     else:
         runtime.scripts["p"].prompt_config.entity_extraction = "custom extraction policy"
         runtime._save_data()
@@ -177,7 +179,7 @@ def test_preview_cache_expires_with_time_or_extraction_prompt(runtime, monkeypat
         runtime.script_processor.parse_novel.assert_called_once()
         revision = runtime.read_committed_script("p").revision
     runtime.reparse_project("p", "same text", expected_revision=revision)
-    assert runtime.script_processor.parse_novel.call_count == 2
+    assert runtime.script_processor.parse_novel.call_count == expected_parse_calls
     if change == "prompt":
         assert runtime.script_processor.parse_novel.call_args.args[2] == "custom extraction policy"
 
