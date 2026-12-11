@@ -6,6 +6,17 @@
 - **Family**: `xiangongyun`
 - **Model**: `h3-video` / `xiangongyun-h3-i2v` / `xiangongyun-h3-r2v`
 
+## Native Ref2VA rebuild — 2026-12-04
+
+This is a new inference runtime for Xiangongyun, not a new catalog entry or a verification of the older integration below. It does not change defaults, routing, or UI visibility. The first scope is image-reference R2V at 768p (short edge), 4–15 s, served by SGLang; no 1080p or 3-second support is claimed for this route.
+
+- **Weights:** [official model metadata](https://huggingface.co/api/models/MiniMaxAI/MiniMax-H3) reported revision `12253298adb81e36757eabebb81d2ba1c0cc70cc`. The [pinned Ref2VA directory](https://huggingface.co/MiniMaxAI/MiniMax-H3/tree/12253298adb81e36757eabebb81d2ba1c0cc70cc/Ref2VA) includes a 13-shard transformer, 14-shard text encoder, audio/video VAEs, and tokenizer/processor files. File names verified from metadata; weight bytes were not downloaded or checked.
+- **Runtime:** [SGLang v0.5.23](https://github.com/sgl-project/sglang/releases/tag/v0.5.23) identifies the NVIDIA CUDA 13 image; [Docker Hub manifest metadata](https://hub.docker.com/v2/repositories/lmsysorg/sglang/tags/v0.5.23) identifies `linux/amd64` digest `sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5`. The [versioned cookbook](https://github.com/sgl-project/sglang/blob/v0.5.23/docs/cookbook/diffusion/MiniMax/MiniMax-H3.mdx) and [MiniMax launch example](https://github.com/MiniMax-AI/MiniMax-H3/blob/199b7d0e1fd95e7b3eafa8c15eca692534142427/README.md) document the native variant and 768p pipeline. The official launch example uses four GPUs, and its reference request is 5 s; it is not evidence for this project's 15 s target on a single 4090 D 48 GB.
+- **License:** [MiniMax H3 Community License Agreement, pinned to the weight revision](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE), dated 2026-08-02. Sections I–II and V exclude the EU, UK, Republic of Korea and US; V.4 also restricts use, reproduction, modification, distribution and display of outputs outside the applicable territory. Section IV requires prominent “MiniMax H3” labeling in the commercial UI and prior written authorization when yearly revenue from commercial products/services exceeds US$20 million (or equivalent). Section III requires providing the agreement to downstream recipients/users, marking modified files, and a `NOTICE` for distributions other than Hosted Services. Section V and Exhibit A require downstream binding use terms, notice to users, safeguards, a reporting mechanism and a response process for third-party generation services. Do not infer global redistribution or service rights from the location of the GPU.
+- **Project boundary:** build a runtime without weights and bind the inference server to loopback. Keep Studio disabled pending the authenticated gateway, production license/compliance checks and hardware acceptance. External source archive and Context Hub sync were not performed.
+
+## Historical integration (not the native Ref2VA contract)
+
 ## 1. Overview
 仙宫云是按小时租赁的私有 GPU 算力云平台（提供 RTX 4090 / 4090D 等算力节点）。
 MiniMax H3 自部署量化版（`minimax_h3_selfhost`）部署于仙宫云 GPU 实例上，作为 LumenX 算力分层中的草稿层与对白音画一体试产工具。
@@ -24,6 +35,76 @@ MiniMax H3 自部署量化版（`minimax_h3_selfhost`）部署于仙宫云 GPU �
   - `GET /open/whoami`: 查询账户昵称、手机号及 UUID
   - `GET /open/balance`: 查询账户余额
   - `GET /open/instances`: 查询 GPU 实例池状态（`name`, `gpu_model`, `status: running/stopped`, `price_per_hour`）
+
+## 预装 WebUI 实测（手动流程，不是 API）
+
+[MiniMax H3 影视工作台 WebUI 版](https://www.xiangongyun.com/image/detail/4fb5b2d9-8d75-469c-bd24-47f657993f15) 已用单张 RTX 4090 D 48 GB 直接生成一条 15 秒正式文生视频，无需安装运行时。该次约 43 分钟，控制台报价 ¥3.49/小时，不代表性能或费率承诺。推荐 768p 档裁成 1344×756；原片视频流 15.000 秒、24 fps、360 帧，自动场景检测未见疑似硬切，尚缺目视确认。测试 GPU 已释放。未验证此镜像的原生推理 API、无 ComfyUI 后端或 15 秒 Ref2VA。Studio 手动入口可导入原片作为候选，但不会自动部署、转发素材、点击生成或改用该镜像的私有接口。
+
+## ComfyUI 托管批次（显式启用，生产限定单镜已验收）
+
+默认仍使用旧路线。设置 `XIANGONGYUN_H3_BATCH_PROTOCOL=comfyui` 并通过 `XIANGONGYUN_H3_COMFYUI_PROFILE` 指向服务端只读 JSON；可选 `XIANGONGYUN_H3_COMFYUI_TOKEN` 为独立推理凭证。`profile` 包含 `image_id`、`port`、API 格式 `workflow`、`slots`（`prompt`、`seconds`、有序 `references` 及 `short_edge` 或 `width`/`height`）、`durations`、`resolutions`（档位对应的短边像素）、`output_node`、`output_key`。尺寸分两槽时以 `dimensions` 配置每档的宽高。批次仅接纳已保存的本地 R2V 参考图，且必须开启自动释放。未配置 `min_references` 时，参考图数量须等于槽位数。
+
+[同镜像候选配置](../../config/xiangongyun/h3_comfyui_pinngoo.json) 源自「Pinngoo H3 真人电影感 采样+高清化」预装工作流的 API 导出。端口为 8188；候选接纳 1–6 张参考图及 5 秒、15 秒的 1344×768 请求。使用标准 `LoadImage` 读取影伴上传文件，剪除未使用的参考节点与连线，由 VHS 节点 `270` 的 `gifs` 条目读回 MP4。配置默认不启用；该配置已通过下文的一次生产单镜 5 秒 R2V 验收，旧的本地替身回归不作为生产证据。未由此验收 15 秒、多参考图或并发。
+
+标准 ComfyUI 请求链为 `/object_info`、`/upload/image`、`/prompt`、`/history/{prompt_id}`、`/view`；用户无需上传工作流。仅使用配置指定的原片，不把高清化分支作为原片。测试模板不可用于生产。
+
+## 线上限定灰度（单次验收通过，灰度已关闭）
+
+平台模式不使用全局 `XIANGONGYUN_H3_BATCH_PROTOCOL` 切换项目。仅当 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED=1` 且服务端 `PILOT_ACTOR`、`PILOT_PROJECT`、`PILOT_INSTANCE`（同为 `XIANGONGYUN_H3_COMFYUI_` 前缀）匹配时才启用。指定测试账号与项目关停灰度后拒绝新批次，其他入口保留旧协议。保持 profile 与凭证不变，已受理且已开机的批次仍按持久化协议处理原任务与释放；切勿通过还原队列来回滚。
+
+仅接纳一镜、5 秒、1344×768、指定既有实例、自动释放及明确的客户端幂等键。同一项目成功接纳后，不同键不得开启下一批；缺货不留队等候。`GET /projects/{id}/xiangongyun/status` 对授权项目报告协议、工作流摘要及灰度算力阻塞原因。关机实例不探测推理端。
+
+生产 headless 实际读取数据目录下的 `config.json`（线上为 `data/config.json`）；仅改 `.env` 或看到页面模型显示「仙宫云 H3 R2V」不代表已进入灰度。提交前必须用同一登录会话在绑定项目读取状态，确认返回 ComfyUI 灰度能力、匹配的指定实例已 `shutdown`、无在途批次且无阻塞。若状态只返回普通实例列表或没有灰度能力，不要点击生成：此时请求可能进入旧 worker 的 300 秒等待路径，未触达 ComfyUI。
+
+费用门禁要求实例已关机、绑定单张 RTX 4090 D 24 GB、机房明确，且小时费率不高于 ¥2.39/小时，账户余额至少覆盖两小时该费率，库存明确匹配同机房。供应商若返回实例级含镜像费恢复报价（`restore_quote`，`currency=CNY` 且 `includes_image_fee=true`）则优先采用；公开 API 未提供该字段时改用实例自身的 `price_per_hour` 作为上限依据，并在跑完后核对实际扣费。公开部署报价和汇总库存均不放行。费用门禁为小时费率与余额下限约束，不是总费用上限。
+
+## 生产部署与验收流程
+
+### 当前结论
+
+生产版已通过限定范围的 ComfyUI 单镜 5 秒、768p R2V 验收。最新一次复测在实例在线期间确认了 ComfyUI 执行成功、原片写回与自动释放，详见[实时日志复测](#同日实时日志复测限定灰度已关闭)。限定灰度已关闭，默认使用旧协议。
+
+生产灰度门禁兼容供应商只返回 `data_center_name` 而缺少 `data_center_id` 的实例响应，但只有库存接口按同名机房、同型号、24 GB 显存和正库存唯一解析出数值机房 ID 时才放行。
+
+### 上线前检查
+
+- [ ] 以生产当前提交为基线，重新导出 H3 专用候选补丁并通过 `git apply --check`，确认不包含无关前端、Atelier、LLM 或个人配置改动。
+- [ ] 运行 H3 管理端、ComfyUI、调度恢复和释放回归，记录完整命令、退出码和测试数量；至少包含 `release_pending` 单次补发、`release_unconfirmed` 禁止重放、1800 秒就绪上限和真实工作流 graph 校验。
+- [ ] 校验 `config/xiangongyun/h3_comfyui_pinngoo.json` 的 SHA-256，并确认 profile 中镜像、8188 端口、节点槽位、1344×768 尺寸和输出 `gifs` 未被改写。
+- [x] 在生产环境只读核对仙宫云账号、余额、既有实例、GPU 型号、同机房库存和实例小时费率。生产上线不创建新实例，不扩大 GPU 费用范围。
+- [x] 准备平台灰度变量 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED`、`PILOT_ACTOR`、`PILOT_PROJECT`、`PILOT_INSTANCE`、profile 路径和独立 ComfyUI 凭证。当前 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED=0`，凭证只写入受控环境，不进入聊天、日志或仓库。
+- [x] 只读复核目标实例缺少数值 `data_center_id` 时，库存接口按同名机房、同型号、24 GB 显存和正库存唯一解析出 `data_center_id=1`；目标实例仍为 `shutdown`，灰度门禁通过，未开机、未提交。
+- [ ] 开启灰度前再次核对旧批次与目标实例互斥，并确认一次提交的客户端幂等键。
+- [ ] 确认数据库备份、当前服务配置备份、候选文件包和回滚包均可读；确认生产只有一个 H3 调度写入进程。
+
+### 部署顺序
+
+1. 先部署代码和 profile，保持 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED=0`，验证服务启动、健康检查、旧 H3 路线和非灰度项目不受影响。
+2. 只对指定测试账号、指定项目和指定既有实例开启灰度变量，其他项目继续使用旧协议；灰度配置只允许一镜、5 秒、1344×768、自动释放和幂等键。
+3. 只读检查灰度状态接口，确认协议、工作流摘要、实例匹配、费用门禁和库存阻塞原因均与现场一致。关机实例不探测推理端口。
+4. 由 Studio 发起一次灰度批次，提交前保存请求参数和客户端幂等键。结果不明时只查询原批次和 ComfyUI 原 prompt，不重发。
+5. 成功后核验原始 MP4 的 H.264、1344×768、时长、帧数、音轨和项目任务写回；再独立查询仙宫云确认实例为 `shutdown`，记录实际扣费与余额差额。
+6. 通过单次验收后再决定是否扩大账号或项目范围。扩大范围前重新核对供应商镜像、许可证、库存、费率和并发模型。
+
+### 回滚和停止条件
+
+- 任何 profile、镜像、端口、节点 schema、输出格式或尺寸校验失败，保持灰度关闭并回滚候选文件。
+- 开机状态不明、ComfyUI 就绪探测超时、批次回执不明、`/prompt` 已提交但原任务无法查询，停止后续提交，保留实例隔离，禁止自动重试。
+- MP4 规格不符、项目写回不完整、实际扣费超出上限或 GPU 释放无法独立确认，立即停止扩大灰度。回滚代码前先保留批次、原任务、媒体和供应商状态证据。
+- 回滚仅关闭灰度变量并恢复旧协议代码和配置。已受理批次继续按持久化协议查询和释放，不通过删除队列记录或回滚数据库来取消外部任务。
+- 生产恢复到旧版本后执行健康检查、旧 H3 路线 smoke test、队列读回和实例状态读回，并记录回滚后的版本与证据。
+
+### 发布后观察
+
+上线首个灰度批次期间只允许一个在途批次，观察实例启动时长、ComfyUI 就绪时间、`/prompt`/`/history`/`/view` 错误、原片规格、项目写回、实际余额变化和 GPU 释放。1800 秒是当前同镜像实例的实测余量，不是供应商 SLA；连续验收前不得缩短或扩大并发。
+
+## 2026-12-09 生产灰度测试结果
+
+- Studio 已登录并从项目 `0afe756a-6f6e-4fd1-aac6-43806c1633ea` 发起一次唯一的 5 秒 H3 灰度提交，选择 1 镜、768p、自动关机和仙宫云批量入口。生产服务收到 `POST /projects/{id}/xiangongyun/batch_generate`，返回 HTTP 400。
+- 失败原因：分镜校验发现批量请求没有携带参考图片 URL。服务没有创建 batch ID、provider task ID 或提交回执，没有启动 GPU，没有生成 MP4，也没有写回视频任务。按一次提交约束没有重试。
+- 提交后的独立供应商读回显示目标实例 `wtk4sbzl1iq2apfk` 仍为 `shutdown`，余额为 ¥12.96162784，浙江一区 RTX 4090 D 24 GB 可用 7 张。灰度开关已关闭，服务重启后为 active。
+- 单次复测：已在生产发布参考图修复。Studio 在无标签参考图时把已保存的当前分镜图放入 `reference_image_urls`；后端优先使用显式列表，其次解析提示词标签，最后回退到已保存的活动 T2I 或分镜图。R2V 不以 `image_url` 作为参考输入，原有 ComfyUI 项目媒体校验不变。
+- 复测仅从 Studio 提交一次，真正进入灰度路由，但返回 HTTP 422，未通过单镜 5 秒、1344×768、指定实例、自动释放及幂等键的组合校验。实际请求体未保留，尚未定位具体失败字段，也未验证生产参考图接纳。队列无记录、未开机、未重发；独立查询显示实例仍为 `shutdown`，余额前后均为 ¥12.93417784。Headless 服务实际读取的灰度配置已关闭，重启后健康。
 
 ## 2026-12-09 生产限定灰度验收通过
 
@@ -94,11 +175,55 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 
 离线生命周期回归覆盖应用启停、状态权限、停接后原批收尾、旧入口隔离、两批顺序执行和独立释放确认。真实供应商、生产应用、GPU 和费用均未接触。
 
+## 预发布真机适配器（源码已准备，未接入）
+
+`build_h3_staging_hardware_adapters` 只供未来隔离启动器显式注入，默认关闭接纳和硬件执行。接纳使用只读客户端；开机、释放和 ComfyUI 客户端需要独立执行授权。适配器仅使用显式配置和独立平台绑定，限制到指定实例、固定仙宫云管理端及工作流合同推导的推理端点，不跟随重定向或使用环境代理。不改生产启动路径，也不回落到旧入口。
+
+只读预检不要把真机适配器挂到调度队列：注入会启动预发布 worker，而关闭接纳不停止已受理批次。真机接线前须核对独立账号、独立数据目录和队列、实例在测试窗口内独占、同机房库存、费用预算和值守，另行取得执行授权。当前仅用假 HTTP 运输层核对接线，没有连接真实供应商或验收出片。
+
+### 独立测试入口（默认关闭）
+
+`python -m src.apps.comic_gen.xiangongyun_staging_entry` 默认直接退出，不读取凭证、不启动 worker、不监听端口。独立启动需显式 `--serve`，仅监听 `127.0.0.1`（默认 8766）。它只提供健康检查、绑定项目的 H3 状态、接纳和原批查询，不提供 Studio 页面、配置接口或旧批量入口，也不挂载到现有影伴服务。
+
+启动前准备服务用户私有的独立绝对目录：放置 `.lumenx-h3-staging` 标记、`workflow.json`、独立账号库 `platform.db` 和 `data/projects.json`。队列只在 `data/.h3-staging.sqlite3`。传入 `--root`、`--actor`、`--project`、`--instance` 和三项预发布预算（`--estimate-cny`、`--batch-budget-cny`、`--daily-budget-cny`）；独立平台加密密钥通过进程环境提供，不使用命令行或生产凭证。账号和项目需要事先配置，入口不负责创建或登录。
+
+`--allow-execution` 和 `--open-admission` 是独立许可，默认均关闭。无执行授权时，若队列存在未收尾批次，入口拒绝挂载。停接新单不等于停止原批收尾；已授权且仍在收尾时不要移除执行授权或删除队列。确认无在途且释放已核验后，再停服务。当前未部署或启用。
+
+### 隔离入口 15 秒接纳（本地回归）
+
+隔离 `staging_admission` 在工作流配置支持时允许单镜 5 秒或 15 秒的 768p（1344×768）R2V。仍要求指定实例、恰好一张已保存参考图、客户端幂等键、自动释放及原有预算和库存门禁。生产限定灰度仍只允许 5 秒。本次仅以替身验证 15 秒请求进入隔离队列并按原规格传给 ComfyUI 适配器；未验证真机出片或实时日志。
+
+### 生产单次 15 秒实测（2026-12-10，临时放行已撤回）
+
+登录影伴，从现有分镜入口仅提交一次 H3 R2V：单镜 15 秒、768p（请求 1344×768）、一张已保存并通过解码和哈希校验的 PNG、自动释放。原批次 `0070e4ee-a8c0-4c07-abec-674677aa06f9` 按原规格进入 ComfyUI。监视器在实例在线时读到原任务 `265407df-8e21-4f07-bcb3-93f64349d167` 的 history HTTP 200、执行状态 `error`：节点 `289`（`SamplerCustomAdvanced`）抛出 `torch.OutOfMemoryError`。本次 24 GB RTX 4090 D 与当前工作流组合未出片；无原始 MP4，不构成 15 秒出片验收。
+
+持久回执先到 `done/released`，供应商仍为 `shutdown_backing_up`；随后独立读回 `shutdown` 才确认收尾。未重发生成或关机。余额 ¥11.89568856 → ¥11.84131196，差额 ¥0.05437660（非逐项账单）。临时配置与 API 已恢复生产基线；回环与公网健康检查 HTTP 200，登录页面不再返回灰度能力，原失败回执仍可查询。
+
+### 48 GB 单次试验补丁（本地）
+
+`PILOT_48G_ENABLED` 是现有 H3 ComfyUI 灰度配置前缀下的附加开关，默认关闭，仅与 `PILOT_15S_ENABLED` 同时启用时作用于绑定的单分镜。沿用单次回执、自动释放及参考图哈希。接纳及调度在开机前复核原关机实例与镜像，要求浙江一区（ID `1`）单张 RTX 4090 D 48G、同机房同型号 48 GB 库存、CNY 含镜像费恢复报价至多 ¥3.69／小时，以及至少覆盖两小时该报价的余额。缺含镜像费恢复报价即拒绝；部署页预览只供参考。旧 24 GB 策略继续使用原门槛。48 GB 标记写入原回执，排队时授权或绑定变更则停止派发。本地验证使用替身。
+
 ### 48 GB 生产单次出片（2026-12-10，临时放行已撤回）
 
 从影伴原分镜入口提交一次单镜 H3 R2V，设为 15 秒、768p、一张已保存的参考图并自动释放。浙江一区原实例 `wtk4sbzl1iq2apfk` 保留原 Pinngoo H3 镜像及磁盘，使用官方开机接口指定一张 RTX 4090 D 48G，推理前读回实际规格和镜像。此次授权免除价格门槛。批次 `399f5623-655f-449d-a987-349c9bce74ad` 对应 ComfyUI 任务 `62d3c488-160a-4e7e-ac88-90218d521a31`。
 
 原始 MP4 完整解码通过，H.264，1344×768，24 fps，362 帧，视频流 15.083333 秒，AAC 音频流 15.008 秒。影伴任务完成，分镜写回并自动选用该片。供应商独立读回 `shutdown`，原批次 `done/released`，余额差 ¥0.62843298（余额观测值，逐项账单未核对）。临时配置和三处生产源码已恢复，回环及公网健康和原回执均返回 HTTP 200，授权媒体 Range 返回 HTTP 206。验收范围限于本次单镜出片与资源释放。详见[执行台账](../agents/context/lumenx-first-principles/EXECUTION-STATUS.md)。
+
+### 48 GB 正式入口（本地实现，默认关闭）
+
+影伴继续使用分镜页的 `/projects/{script_id}/xiangongyun/batch_generate`、`/status` 和原批次查询。现有 H3 ComfyUI 配置前缀下增加 `FORMAL_48G_ENABLED`、`FORMAL_48G_ACTOR`、`FORMAL_48G_PROJECT`、`FORMAL_48G_INSTANCE`。绑定一个授权账号、项目及既有浙江一区实例，复用同一前缀的 ComfyUI 镜像与工作流配置。只接纳 H3 R2V 单镜 15 秒／768p（1344×768）、一张项目内已保存参考图、幂等键和自动释放。正式项目暂停时保留项目绑定，仍读原回执和收尾状态。
+
+此入口不设含镜像恢复报价、费率、余额、单批或每日预算门禁；仙宫云仍按供应商规则计费。接纳和开机前核验关机实例、指定镜像与浙江一区同型号库存，开机请求显式选择一张 RTX 4090 D 48G，推理前再读回实际运行规格。同一 Studio 队列内有付费批次在途时拒绝新正式批次。正式批次占用期间也阻止其他 H3 批次接纳。同键同请求返回原批次；新键须等原实例确认 `shutdown` 或明确未启动。`shutdown_backing_up` 及未知写操作结果继续占用，保留回执供核对。排他范围是同一 Studio 数据目录和队列。
+
+本地用替身验收两批顺序接纳、生成回执、写回和独立关机；覆盖错绑、缺货、开机及释放响应丢失。真机复验及生产部署尚待单独授权。
+
+## 普通账号的 48 GB 正式批次（默认关闭，生产已启用）
+
+在启用了创作者平台的运行时配置中，使用现有 H3 ComfyUI 前缀设置 `FORMAL_48G_PERSONAL_ENABLED=1`，并配置相同的预装镜像和工作流。登录普通账号后，在「算力与凭证 → 仙宫云」绑定个人凭证，再进入自己拥有或获授权的 Studio 项目。选择 H3 R2V 并从镜头卡片进入算力调度台。调度台按个人正式入口配置的机房列出当前绑定下可见的关机单卡实例，校验镜像和实例所在机房的 48 GB 库存，并显示机房；一台时默认选中，多台时选择一台。若没有符合条件的已有实例，正式批次会显示具体原因，实例由用户在仙宫云准备。
+
+普通账号正式入口可通过同一前缀的 `FORMAL_48G_PERSONAL_DATACENTER_IDS` 配置机房 ID（逗号分隔），未配置时默认 `1`（浙江一区）。新增机房依赖供应商返回的有效机房 ID，浙江一区保留旧实例只返回准确机房名称的兼容路径。接纳、开机和提交工作流绑定所选实例及其机房。移除机房会停接该机房的新工作，已提交的原任务仍可查询并释放。固定正式入口及灰度继续使用各自既有的机房约束。
+
+普通账号提交在既有 `batch_generate` 请求中携带 `formal_mode: "personal"`、所选 `instance_id` 和 `client_request_id`。批次使用一镜 15 秒、768p（1344×768）、一张项目内已保存参考图和自动释放。供应商按实际用量计费。开关关闭后拒绝新的个人正式请求，原账号仍可查询原批次，已开始的任务按原回执和凭证收尾。批次状态和 GPU 释放分别确认。同一 Studio 队列同时接纳一个在途付费正式批次。正式入口不设恢复报价、小时费率、余额、单批预算或每日预算门槛。
 
 ## 两次真机预发布测试方案（待批准执行）
 
@@ -137,8 +262,12 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 
 离线回归共 **82 项通过**，覆盖重复接纳、释放前拒绝、预算门禁、幂等、并发、恢复、正式 pilot 一次性约束，以及现有 H3、调度、管理端和 ComfyUI 回归。验证命令：`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_xiangongyun_staging_admission.py tests/test_xiangongyun_h3.py tests/test_xiangongyun_scheduler.py tests/test_xiangongyun_manager.py tests/test_xiangongyun_comfyui.py -q`。本切片未改生产、未启用预发布配置、未调用真实供应商、未开机、未提交生成请求。
 
-## 普通账号的 48 GB 正式批次（默认关闭，生产已启用）
+本次只准备方案，不改生产、不启用灰度、不启动 GPU、不提交生成请求。
 
-在启用了创作者平台的运行时配置中，使用现有 H3 ComfyUI 前缀设置 `FORMAL_48G_PERSONAL_ENABLED=1`，并配置相同的预装镜像和工作流。登录普通账号后，在「算力与凭证 → 仙宫云」绑定个人凭证，再进入自己拥有或获授权的 Studio 项目。选择 H3 R2V 并从镜头卡片进入算力调度台。调度台展示当前个人绑定下通过镜像、关机状态、浙江一区单卡和 48 GB 库存校验的已有实例；一台时默认选中，多台时选择一台。若没有符合条件的已有实例，正式批次会显示具体原因，实例由用户在仙宫云准备。
+## 预发布接纳机制（已实现，离线验证；未接生产）
 
-普通账号提交在既有 `batch_generate` 请求中携带 `formal_mode: "personal"`、所选 `instance_id` 和 `client_request_id`。批次使用一镜 15 秒、768p（1344×768）、一张项目内已保存参考图和自动释放。供应商按实际用量计费。开关关闭后拒绝新的个人正式请求，原账号仍可查询原批次，已开始的任务按原回执和凭证收尾。批次状态和 GPU 释放分别确认。同一 Studio 队列同时接纳一个在途付费正式批次。正式入口不设恢复报价、小时费率、余额、单批预算或每日预算门槛。
+新增独立的默认关闭 `POST /projects/{id}/xiangongyun/staging_admission` 接纳入口，仅在显式预发布配置、隔离的 SQLite 队列、平台账号绑定和只读算力替身同时存在时启用。它只接受单镜、5 秒、768p（1344×768）R2V、已保存本地参考图、自动释放及非空客户端幂等键；接纳记录停在 `admission_held`，不会启动 worker、开机、提交 `/prompt`、下载、关机或释放 GPU。生产 pilot、legacy 路线和 Studio 入口不改变。
+
+预发布队列复用 `H3Queue` 的 SQLite 锁、接纳事务、幂等回执和 `admitting` 恢复逻辑。同键同指纹返回原回执，同键异参返回冲突；未确认上一批终结和释放前拒绝下一批，确认后才允许下一批。预发布队列不能调用 `start()`，即使普通 worker 误读记录也不会派发。正式开放前仍需另行补齐预算、可重复正式接纳、值守和合规门禁。
+
+离线替身回归共 **81 项通过**，覆盖默认关闭、账号/项目/实例/凭证、规格/媒体、库存/费率/余额、幂等冲突、并发只接纳一个、终结释放后顺序接纳、接纳中断恢复、正式 pilot 一次性约束，以及现有 H3/调度/管理端/ComfyUI 回归。测试使用临时项目和 SQLite，供应商开机、建机、生成、下载、关机及释放均为零调用。验证命令：`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_xiangongyun_staging_admission.py tests/test_xiangongyun_h3.py tests/test_xiangongyun_scheduler.py tests/test_xiangongyun_manager.py tests/test_xiangongyun_comfyui.py -q`。本切片未改生产、未开机、未提交生成请求。
