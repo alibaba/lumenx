@@ -166,6 +166,13 @@ def personal_formal_48g_enabled(env, project):
             and personal_formal_48g_scope(env, project))
 
 
+def personal_formal_48g_datacenters(env):
+    value = env.get(PREFIX + 'FORMAL_48G_PERSONAL_DATACENTER_IDS', '1')
+    if not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]*(?:\s*,\s*[1-9][0-9]*)*', value.strip()):
+        return frozenset()
+    return frozenset(int(part) for part in value.split(','))
+
+
 def personal_formal_48g_instance_allowed(env, instance_id):
     return bool(isinstance(instance_id, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', instance_id)
                 and instance_id not in {

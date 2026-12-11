@@ -250,41 +250,41 @@ class XiangongyunClient:
         return False
 
     @staticmethod
-    def _is_single_card_in_zhejiang_zone_1(instance: Dict[str, Any]) -> bool:
-        card_count = instance.get("gpu_used")
+    def formal_datacenter_id(instance: Dict[str, Any]) -> int | None:
         dc = instance.get("data_center_id")
-        return (
-            type(card_count) is int and card_count == 1
-            and (
-                (type(dc) is int and dc == 1)
-                or (dc is None and instance.get("data_center_name") == "浙江一区")
-            )
-        )
+        if type(dc) is int and dc > 0:
+            return dc
+        if dc is None and instance.get("data_center_name") == "浙江一区":
+            return 1
+        return None
 
     @classmethod
-    def is_formal_48g_instance(cls, instance: Dict[str, Any]) -> bool:
+    def _is_formal_single_card(cls, instance: Dict[str, Any], datacenter_id: int) -> bool:
+        count = instance.get("gpu_used")
+        return type(count) is int and count == 1 and cls.formal_datacenter_id(instance) == datacenter_id
+
+    @classmethod
+    def is_formal_48g_instance(cls, instance: Dict[str, Any], *, datacenter_id: int = 1) -> bool:
         """Verify the running hardware reported after a formal boot."""
         model = str(instance.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
-        return (
-            instance.get("status") == "running"
-            and model == "rtx 4090 d 48g"
-            and cls._is_single_card_in_zhejiang_zone_1(instance)
-        )
+        return (instance.get("status") == "running" and model == "rtx 4090 d 48g"
+                and cls._is_formal_single_card(instance, datacenter_id))
 
     @classmethod
-    def is_formal_48g_stopped_instance(cls, instance: Dict[str, Any]) -> bool:
+    def is_formal_48g_stopped_instance(cls, instance: Dict[str, Any], *, datacenter_id: int = 1) -> bool:
         model = str(instance.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
         return (instance.get("status") == "shutdown"
                 and model in {"rtx 4090 d", "rtx 4090 d 24g", "rtx 4090 d 48g"}
-                and cls._is_single_card_in_zhejiang_zone_1(instance))
+                and cls._is_formal_single_card(instance, datacenter_id))
 
-    def formal_48g_preflight(self, instance: Dict[str, Any]) -> str | None:
-        """Check a stopped instance and confirm Zhejiang Zone 1 has exact 48 GB stock."""
-        if not self.is_formal_48g_stopped_instance(instance):
-            return "H3 48 GB 要求浙江一区原单卡实例已关机"
-        return self.formal_48g_stock_blocker()
+    def formal_48g_preflight(self, instance: Dict[str, Any], *, datacenter_id: int = 1) -> str | None:
+        if not self.is_formal_48g_stopped_instance(instance, datacenter_id=datacenter_id):
+            location = "浙江一区原" if datacenter_id == 1 else "原机房的"
+            return f"H3 48 GB 要求{location}单卡实例已关机"
+        return self.formal_48g_stock_blocker(datacenter_id=datacenter_id)
 
-    def formal_48g_stock_blocker(self) -> str | None:
+    def formal_48g_stocked_datacenters(self) -> dict[int, str]:
+        stocked = {}
         for gpu in self.list_gpus():
             model = str(gpu.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
             memory = gpu.get("gpu_memory")
@@ -298,11 +298,17 @@ class XiangongyunClient:
                     continue
                 dc = center.get("data_center_id")
                 available = center.get("available")
-                if type(dc) is int and dc == 1 and type(available) is int and available > 0:
-                    return None
-        return "浙江一区 RTX 4090 D 48G 无可核实库存"
+                if type(dc) is int and dc > 0 and type(available) is int and available > 0:
+                    stocked[dc] = str(center.get("name") or ("浙江一区" if dc == 1 else dc))
+        return stocked
 
-    def pilot_preflight(self, instance):
+    def formal_48g_stock_blocker(self, *, datacenter_id: int = 1) -> str | None:
+        if datacenter_id in self.formal_48g_stocked_datacenters():
+            return None
+        location = "浙江一区" if datacenter_id == 1 else f"机房 {datacenter_id}"
+        return f"{location} RTX 4090 D 48G 无可核实库存"
+
+    def pilot_preflight(self, instance, *, trial_48g=False):
         """Gate one pilot boot on instance facts, the hourly cap, balance and same-datacenter stock.
 
         An instance-level restore quote is used when the provider returns one; otherwise the
@@ -311,22 +317,29 @@ class XiangongyunClient:
         from decimal import Decimal, InvalidOperation
 
         model = str(instance.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
+        memory = 48 if trial_48g else 24
+        models = {'rtx 4090 d 48g'} if trial_48g else {'rtx 4090 d', 'rtx 4090 d 24g'}
+        cap = Decimal('3.69' if trial_48g else '2.39')
         dc = instance.get('data_center_id')
-        if (instance.get('status') != 'shutdown' or model not in {'rtx 4090 d', 'rtx 4090 d 24g'}
+        if (instance.get('status') != 'shutdown' or model not in models
                 or (dc is not None and (type(dc) is not int or dc <= 0))
                 or type(instance.get('gpu_used')) is not int or instance['gpu_used'] != 1):
             return '无法确认原实例已关机且绑定单张指定 GPU 和机房'
+        if trial_48g and not (dc == 1 or (dc is None and instance.get('data_center_name') == '浙江一区')):
+            return 'H3 48 GB 测试仅允许浙江一区'
         quote = instance.get('restore_quote')
         if isinstance(quote, dict) and quote.get('includes_image_fee') is True and quote.get('currency') == 'CNY':
             source, raw = '含镜像费恢复报价', quote.get('price_per_hour')
+        elif trial_48g:
+            return '无法确认 H3 48 GB 含镜像费恢复报价'
         else:
             source, raw = '实例小时费率', instance.get('price_per_hour')
         try:
             price = Decimal(str(raw))
         except InvalidOperation:
             return f'无法确认原实例{source}'
-        if not price.is_finite() or not 0 < price <= Decimal('2.39'):
-            return f'原实例{source}无效或超出 ¥2.39/小时'
+        if not price.is_finite() or not 0 < price <= cap:
+            return f'原实例{source}无效或超出 ¥{cap}/小时'
         try:
             balance = Decimal(str(self.get_balance()))
         except (InvalidOperation, TypeError, ValueError):
@@ -340,7 +353,7 @@ class XiangongyunClient:
             if instance_dc_name:
                 for gpu in stock:
                     name = str(gpu.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
-                    if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != 24:
+                    if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != memory:
                         continue
                     centers = gpu.get('data_centers')
                     if not isinstance(centers, list):
@@ -353,12 +366,14 @@ class XiangongyunClient:
                                 and type(available) is int and available > 0):
                             candidates.add(center_id)
             if len(candidates) != 1:
-                return '无法确认原机房的 24 GB GPU 库存'
+                return f'无法确认原机房的 {memory} GB GPU 库存'
             dc = candidates.pop()
+            if trial_48g and dc != 1:
+                return 'H3 48 GB 测试仅允许浙江一区'
 
         for gpu in stock:
             name = str(gpu.get('gpu_model') or '').strip().lower().removeprefix('nvidia geforce ')
-            if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != 24:
+            if name != model or type(gpu.get('gpu_memory')) is not int or gpu['gpu_memory'] != memory:
                 continue
             centers = gpu.get('data_centers')
             if isinstance(centers, list) and any(
@@ -366,7 +381,7 @@ class XiangongyunClient:
                 and type(c.get('available')) is int and c['available'] > 0 for c in centers
             ):
                 return None
-        return '无法确认原机房的 24 GB GPU 库存'
+        return f'无法确认原机房的 {memory} GB GPU 库存'
 
     def select_available_gpu_for_deploy(self, preferred_dc_id: int = 1) -> Optional[Tuple[str, int]]:
         """Select the best in-stock GPU model and data_center_id (preferring 48G for H3)."""

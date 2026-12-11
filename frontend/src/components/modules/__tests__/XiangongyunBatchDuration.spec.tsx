@@ -60,7 +60,10 @@ it('uses the normal route, pinned settings, one saved reference and automatic re
 });
 
 it('requires a choice among personal instances and keeps ambiguous requests scoped to their account', async () => {
-    const instances = ['gpu-one', 'gpu-two'].map(id => ({ id, name: id, gpu_model: 'RTX 4090 D', status: 'shutdown' }));
+    const instances = ['gpu-one', 'gpu-two'].map((id, index) => ({
+        id, name: id, gpu_model: 'RTX 4090 D', status: 'shutdown',
+        data_center_id: index + 1, data_center_name: ['浙江一区', '测试二区'][index],
+    }));
     const status = vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
         ...formalStatus, instances, capability: { ...formalStatus.capability, personal_formal_48g: true },
     });
@@ -68,6 +71,7 @@ it('requires a choice among personal instances and keeps ambiguous requests scop
     const first = renderWithIntl(<XiangongyunBatchBar {...formalProps} accountId="creator-one" />);
     const select = await screen.findByRole('combobox', { name: '仙宫云实例' });
     expect(formalButton()).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'gpu-two · 测试二区 (gpu-two)' })).toHaveValue('gpu-two');
     fireEvent.change(select, { target: { value: 'gpu-two' } });
     fireEvent.click(formalButton());
     await screen.findByText(/正在核对原批次接纳结果/);

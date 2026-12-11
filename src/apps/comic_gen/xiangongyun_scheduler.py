@@ -13,7 +13,8 @@ from ...models.xiangongyun_manager import STOPPED_STATES, XiangongyunClient, Xia
 from ...models.xiangongyun import H3GenerationUncertain
 from ...models.xiangongyun_comfyui import (
     ComfyH3Client, ComfyPending, ComfyTerminalError, PREFIX, batch_contract, formal_48g_instance,
-    personal_formal_48g_enabled, personal_formal_48g_instance_allowed, pilot_instance, reference_bytes, reference_digest,
+    personal_formal_48g_datacenters, personal_formal_48g_enabled, personal_formal_48g_instance_allowed,
+    pilot_instance, reference_bytes, reference_digest,
 )
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,12 @@ class H3Queue:
                     raise ValueError('H3 48G 正式入口已停接或绑定已变更')
                 if row.get('pilot') and phase == 'queued' and pilot_instance(env, row['actor'], row['project_id']) != row['requested_instance']:
                     raise ValueError('灰度已停止或配置有变化')
+                if row.get('pilot_48g') and phase == 'queued' and (
+                        env.get(PREFIX + 'PILOT_48G_ENABLED') != '1' or
+                        env.get(PREFIX + 'PILOT_15S_ENABLED') != '1' or
+                        row['frame_ids'] != [env.get(PREFIX + 'PILOT_15S_FRAME')] or
+                        list(row['references'].values()) != [[env.get(PREFIX + 'PILOT_15S_REFERENCE_SHA256')]]):
+                    raise ValueError('48 GB 测试授权已停止或绑定有变化')
                 if staging and phase == 'queued':
                     prefix = PREFIX + 'STAGING_'
                     if (env.get(prefix + 'ACTOR'), env.get(prefix + 'PROJECT'), env.get(prefix + 'INSTANCE')) != (
@@ -305,7 +312,8 @@ class H3Queue:
             if phase in {'comfy_reading', 'comfy_next'}:
                 instance = client.get_instance(row['instance_id']) or {}
                 if formal:
-                    ready = self.formal_running(client, contract, row['instance_id'], instance)
+                    ready = self.formal_running(client, contract, row['instance_id'], instance,
+                                                datacenter_id=row.get('datacenter_id', 1))
                     if phase == 'comfy_next' and (not ready or not self.formal_binding_active(env, row)):
                         if row['completed_count'] == len(row['task_ids']):
                             self.finish(row, client, 'completed', None)
@@ -355,7 +363,8 @@ class H3Queue:
             if row.get('pilot') or staging:
                 try:
                     instance = client.get_instance(row['requested_instance']) or {}
-                    reason = self.pilot_blocker(client, contract, row['requested_instance'], instance)
+                    reason = self.pilot_blocker(client, contract, row['requested_instance'], instance,
+                                                trial_48g=bool(row.get('pilot_48g')))
                     if not reason and client.get_balance() <= 0:
                         reason = '仙宫云余额不足'
                 except Exception:
@@ -410,24 +419,27 @@ class H3Queue:
         self.update(row, phase='done', status='failed', current_step='批次未执行', error=reason, **fields)
 
     @staticmethod
-    def pilot_blocker(client, contract, instance_id, instance):
+    def pilot_blocker(client, contract, instance_id, instance, *, trial_48g=False):
         if instance.get('id') != instance_id or not contract.accepts(instance):
             return '无法确认指定灰度实例及镜像'
+        if trial_48g:
+            return client.pilot_preflight(instance, trial_48g=True)
         return client.pilot_preflight(instance)
 
     @staticmethod
-    def formal_blocker(client, contract, instance_id, instance=None):
+    def formal_blocker(client, contract, instance_id, instance=None, *, datacenter_id=1):
         if instance is None:
             instance = client.get_instance(instance_id) or {}
         if instance.get('id') != instance_id or not contract.accepts(instance):
             return '无法确认指定 H3 48G 实例及镜像'
-        return client.formal_48g_preflight(instance)
+        return client.formal_48g_preflight(instance, datacenter_id=datacenter_id)
 
     @staticmethod
     def formal_binding_active(env, row):
         if row.get('personal_formal_48g'):
             return (personal_formal_48g_enabled(env, row['project_id'])
-                    and personal_formal_48g_instance_allowed(env, row['requested_instance']))
+                    and personal_formal_48g_instance_allowed(env, row['requested_instance'])
+                    and row.get('datacenter_id', 1) in personal_formal_48g_datacenters(env))
         try:
             return formal_48g_instance(env, row['actor'], row['project_id']) == row['requested_instance']
         except XiangongyunManagerError:
@@ -442,9 +454,9 @@ class H3Queue:
         return contract_key(contract, base) == row['contract']
 
     @staticmethod
-    def formal_running(client, contract, instance_id, instance):
+    def formal_running(client, contract, instance_id, instance, *, datacenter_id=1):
         return (instance.get('id') == instance_id and contract.accepts(instance)
-                and client.is_formal_48g_instance(instance))
+                and client.is_formal_48g_instance(instance, datacenter_id=datacenter_id))
 
     def run(self, pipeline, row, token, contract, client, *, comfy_factory=None, admission_active=None):
         comfy_factory = comfy_factory or ComfyH3Client
@@ -456,7 +468,7 @@ class H3Queue:
             instance = {}
         if formal:
             try:
-                reason = self.formal_blocker(client, contract, iid, instance)
+                reason = self.formal_blocker(client, contract, iid, instance, datacenter_id=row.get('datacenter_id', 1))
                 if not reason and (self.stop.is_set() or (admission_active and not admission_active())):
                     reason = 'H3 48G 正式入口已停接'
             except Exception:
@@ -466,7 +478,7 @@ class H3Queue:
                 return
         elif row.get('pilot') or row.get('admission_only'):
             try:
-                reason = self.pilot_blocker(client, contract, iid, instance)
+                reason = self.pilot_blocker(client, contract, iid, instance, trial_48g=bool(row.get('pilot_48g')))
             except Exception:
                 reason = '无法复核灰度库存或恢复报价'
             if reason:
@@ -502,7 +514,7 @@ class H3Queue:
                     if running.get('id') == iid and running.get('status') == 'running':
                         self.update(row, formal_boot_observed=True)
                     if (self.stop.is_set() or (admission_active and not admission_active()) or
-                            not self.formal_running(client, contract, iid, running)):
+                            not self.formal_running(client, contract, iid, running, datacenter_id=row.get('datacenter_id', 1))):
                         raise ValueError('48G 正式授权或实际实例规格未通过复核')
             else:
                 endpoint = client.wait_until_ready(iid, contract=contract)
@@ -568,6 +580,12 @@ class H3Queue:
                         allowed = False
                     if not allowed:
                         raise ValueError('H3 48G 正式入口已停接；未提交生成')
+                    if row.get('personal_formal_48g'):
+                        iid = row['instance_id']
+                        instance = client.get_instance(iid) or {}
+                        if not self.formal_running(client, contract, iid, instance,
+                                                   datacenter_id=row.get('datacenter_id', 1)):
+                            raise ValueError('H3 48G 原机房或实例规格已变化；未提交生成')
                 self.update(row, phase='comfy_submitting', current_task=tid, current_step='正在提交 H3 工作流')
                 prompt_id = provider.submit(graph)
                 if not prompt_id:

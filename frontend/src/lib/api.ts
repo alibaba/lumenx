@@ -434,6 +434,8 @@ export interface CameraMovementStructured {
 export interface XiangongyunInstance {
     id: string;
     name: string;
+    data_center_id?: number;
+    data_center_name?: string;
     gpu_model: string;
     status: string;
     price_per_hour?: number;

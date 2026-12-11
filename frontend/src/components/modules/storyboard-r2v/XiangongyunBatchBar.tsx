@@ -450,7 +450,7 @@ export default function XiangongyunBatchBar({
                     <select className="rounded bg-slate-800 px-2 py-1" value={formalInstanceId}
                         onChange={event => setChosenInstanceId(event.target.value)} disabled={submitting || formalPending}>
                         <option value="" disabled>选择实例</option>
-                        {instances.map(instance => <option key={instance.id} value={instance.id}>{instance.name} ({instance.id})</option>)}
+                        {instances.map(instance => <option key={instance.id} value={instance.id}>{instance.name}{instance.data_center_name ? ` · ${instance.data_center_name}` : ""} ({instance.id})</option>)}
                     </select>
                 </label>
             )}

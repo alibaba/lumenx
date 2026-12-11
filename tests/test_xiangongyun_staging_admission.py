@@ -41,7 +41,7 @@ def setup(monkeypatch, tmp_path):
     center = dict(data_center_id=1, available=1)
     provider = SimpleNamespace(get_instance=lambda _: instance, get_balance=lambda: 10,
                                list_gpus=lambda: [dict(gpu_model='RTX 4090 D', gpu_memory=24, data_centers=[center])])
-    provider.pilot_preflight = lambda item: XiangongyunClient.pilot_preflight(provider, item)
+    provider.pilot_preflight = lambda item, **kwargs: XiangongyunClient.pilot_preflight(provider, item, **kwargs)
     app = FastAPI()
     app.state.pipeline = pipeline
     app.state.runtime_environment = SimpleNamespace(snapshot=lambda: env.copy())
@@ -159,6 +159,11 @@ def test_existing_pilot_still_rejects_second_key_after_release(setup, monkeypatc
     url = '/projects/p/xiangongyun/batch_generate'
     headers = {'Authorization': 'Bearer actor'}
     payload = {'client_request_id': 'original', 'items': [{'frame_id': 'f'}]}
+    rejected = client.post(url, headers=headers, json=payload | {'items': [{'frame_id': 'f', 'duration': 15, 'resolution': '768p'}]})
+    assert rejected.status_code == 422, rejected.text
+    assert '单镜 5 秒' in rejected.json()['detail']
+    assert q.active('p') is None
+    s.pipeline.commit_h3_batch_members.assert_not_called()
     first = client.post(url, headers=headers, json=payload)
     assert first.status_code == 200, first.text
     row = q.get(first.json()['batch_id'])
@@ -166,6 +171,76 @@ def test_existing_pilot_still_rejects_second_key_after_release(setup, monkeypatc
     q.update(row, phase='done', status='completed', release_status='released')
     assert client.post(url, headers=headers, json=payload).json()['batch_id'] == row['batch_id']
     assert client.post(url, headers=headers, json=payload | {'client_request_id': 'next'}).status_code == 409
+    s.pipeline.commit_h3_batch_members.assert_called_once()
+
+
+@pytest.mark.parametrize('trial_48g', [False, True])
+def test_production_15s_trial_is_bound_and_one_shot(setup, monkeypatch, tmp_path, trial_48g):
+    from src.models import xiangongyun_manager
+    from src.models.xiangongyun_comfyui import reference_digest
+
+    s = setup
+    for suffix in ('ENABLED', 'ACTOR', 'PROJECT', 'INSTANCE'):
+        s.env[PREFIX + 'PILOT_' + suffix] = s.env[PREFIX + 'STAGING_' + suffix]
+    s.env.update({PREFIX + 'PILOT_15S_ENABLED': '1', PREFIX + 'PILOT_15S_FRAME': 'f',
+                  PREFIX + 'PILOT_15S_REFERENCE_SHA256': reference_digest(b'fixture')})
+    monkeypatch.setattr(xiangongyun_manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    q = s.app.state.h3_queue = H3Queue(tmp_path / 'live-fixture.sqlite3')
+    client = TestClient(s.app)
+    url = '/projects/p/xiangongyun/batch_generate'
+    headers = {'Authorization': 'Bearer actor'}
+    item = dict(frame_id='f', duration=15, resolution='768p')
+    payload = dict(client_request_id='first', items=[item])
+    for overrides in ({'items': [item | {'duration': 5}]}, {'items': [item | {'frame_id': 'other'}]},
+                      {'items': [item | {'resolution': '1080p'}]}, {'auto_shutdown': False},
+                      {'instance_id': 'wrong'}, {'client_request_id': '   '}):
+        response = client.post(url, headers=headers, json=payload | overrides)
+        assert response.status_code == 422, response.text
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(b'changed')
+    assert client.post(url, headers=headers, json=payload).status_code == 422
+    ref.write_bytes(b'fixture')
+    assert q.active('p') is None
+    s.pipeline.commit_h3_batch_members.assert_not_called()
+    if trial_48g:
+        s.env[PREFIX + 'PILOT_48G_ENABLED'] = '1'
+        assert client.post(url, headers=headers, json=payload).status_code == 422
+        s.instance['gpu_model'] = 'RTX 4090 D 48G'
+        s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center])]
+        assert client.post(url, headers=headers, json=payload).status_code == 422  # No inclusive restore quote.
+        s.instance['restore_quote'] = dict(currency='CNY', includes_image_fee=True, price_per_hour='3.70')
+        assert client.post(url, headers=headers, json=payload).status_code == 422
+        s.instance['restore_quote']['price_per_hour'] = '3.69'
+        s.instance['data_center_id'] = 2
+        assert client.post(url, headers=headers, json=payload).status_code == 422
+        s.instance['data_center_id'] = 1
+        s.center['available'] = 0
+        assert client.post(url, headers=headers, json=payload).status_code == 422
+        s.center['available'] = 1
+        assert q.active('p') is None
+        s.pipeline.commit_h3_batch_members.assert_not_called()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda key: client.post(url, headers=headers,
+            json=payload | {'client_request_id': key}), ('first', 'second')))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    original = next(r.json()['batch_id'] for r in responses if r.status_code == 200)
+    row = q.get(original)
+    assert row['protocol'] == 'comfyui' and row['requested_instance'] == 'gpu-1'
+    assert bool(row.get('pilot_48g')) is trial_48g
+    if trial_48g:
+        s.center['available'] = 0
+        s.provider.boot_instance = s.forbidden
+        _, contract = batch_contract(s.env, selected='comfyui')
+        q.update(row, instance_id='gpu-1')
+        q.run(s.pipeline, row, 'fixture', contract, s.provider)
+        failed = q.get(original)
+        assert failed['phase'] == 'done' and failed['status'] == 'failed'
+        assert '48 GB GPU 库存' in failed['error']
+
+    task, = s.pipeline.get_script.return_value.video_tasks
+    assert (task.duration, task.resolution) == (15, '768p')
+    replay = client.post(url, headers=headers, json=payload | {'client_request_id': row['key']})
+    assert replay.status_code == 200 and replay.json()['batch_id'] == original
     s.pipeline.commit_h3_batch_members.assert_called_once()
 
 
@@ -179,10 +254,13 @@ def test_formal_48g_http_and_lifecycle(setup, monkeypatch, tmp_path, outcome):
     s.env.update({prefix + key: value for key, value in dict(ACTOR='actor', PROJECT='p', INSTANCE='gpu-1').items()})
     s.provider.get_balance = s.forbidden
     s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center])]
-    s.provider.formal_48g_preflight = lambda instance: XiangongyunClient.formal_48g_preflight(s.provider, instance)
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
     s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
     s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
-    s.provider.formal_48g_stock_blocker = lambda: XiangongyunClient.formal_48g_stock_blocker(s.provider)
+    s.provider.formal_48g_stocked_datacenters = lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    s.provider.formal_48g_stock_blocker = lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
     s.instance.pop('price_per_hour')
     monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
     monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
@@ -319,14 +397,27 @@ def test_formal_48g_http_and_lifecycle(setup, monkeypatch, tmp_path, outcome):
 
 
 
-@pytest.mark.parametrize('stop_during', ['queued', 'prepare', 'prompt_receipt', None])
-def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monkeypatch, tmp_path, stop_during):
+@pytest.mark.parametrize('datacenter_id', [1, 2])
+@pytest.mark.parametrize('stop_during', ['queued', 'stock_lost', 'prepare', 'moved_at_prompt', 'prompt_receipt', None])
+def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monkeypatch, tmp_path, stop_during, datacenter_id):
     from src.apps.comic_gen import xiangongyun_scheduler as scheduler
     from src.models import xiangongyun_manager as manager
     from src.models.xiangongyun_comfyui import ComfyPending
 
     s = setup
     flag = PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'
+    centers_key = PREFIX + 'FORMAL_48G_PERSONAL_DATACENTER_IDS'
+    if datacenter_id == 2:
+        s.env[centers_key] = '1,2'
+
+    def admission_enabled():
+        return s.env.get(centers_key) == '1,2' if datacenter_id == 2 else flag in s.env
+
+    def stop_admission():
+        if datacenter_id == 2:
+            s.env[centers_key] = '1'
+        else:
+            s.env.pop(flag)
     projects = {
         pid: Script.model_construct(id=pid, owner_user_id=actor, video_tasks=[], frames=[
             StoryboardFrame(id='f', scene_id='', video_prompt='Train', rendered_image_url='ref.png'),
@@ -345,13 +436,17 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
 
     class Provider(XiangongyunClient):
         def __init__(self, instance_id):
-            self.instance = s.instance | {'id': instance_id, 'name': instance_id}
+            self.instance = s.instance | {'id': instance_id, 'name': instance_id, 'data_center_id': datacenter_id}
             self.list_gpus = MagicMock(return_value=[
-                dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center]),
+                dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[
+                    s.center | {'available': int(datacenter_id == 1)},
+                    {'data_center_id': 2, 'name': '测试二区', 'available': int(datacenter_id == 2)},
+                ]),
             ])
 
         def list_instances(self):
             return [self.instance, self.instance | {'id': 'invalid', 'image_id': 'wrong-image'},
+                    self.instance | {'id': 'sold-out', 'data_center_id': 3 - datacenter_id},
                     self.instance | {'id': 'multi', 'gpu_used': 2}, self.instance | {'id': 'reserved'}]
 
         get_balance = deploy_instance = s.forbidden
@@ -379,7 +474,9 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
         def prepare(self, task, images):
             assert (task.duration, task.resolution, images) == (15, '768p', [('ref.png', b'fixture')])
             if stop_during == 'prepare':
-                s.env.pop(flag, None)
+                stop_admission()
+            if stop_during == 'moved_at_prompt':
+                first_provider.instance['data_center_id'] = 3 - datacenter_id
             return 'graph'
 
         def submit(self, graph):
@@ -389,8 +486,8 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
 
         def result(self, receipt):
             assert receipt == 'original-prompt'
-            if stop_during == 'prompt_receipt' and flag in s.env:
-                s.env.pop(flag)
+            if stop_during == 'prompt_receipt' and admission_enabled():
+                stop_admission()
                 raise ComfyPending()
             return receipt
 
@@ -436,8 +533,13 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
     for pid, actor, instance in [('p', 'actor', 'gpu-one'), ('other', 'creator', 'gpu-two')]:
         status = request('GET', pid, actor, 'status').json()
         assert status['capability']['personal_formal_48g'] and status['capability']['admission_open']
-        assert [item['id'] for item in status['instances']] == [instance]
+        assert [(item['id'], item['data_center_id']) for item in status['instances']] == [(instance, datacenter_id)]
     first_provider.list_gpus.assert_called_once()
+    assert post('p', 'actor', 'sold-out').status_code == 422
+    if datacenter_id == 2:
+        s.env[centers_key] = '1'
+        assert post('p', 'actor', 'gpu-one').status_code == 422
+        s.env[centers_key] = '1,2'
     assert post('p', 'actor', 'gpu-two').status_code == 422
     assert post('p', 'actor', 'invalid').status_code == 422
     assert post('p', 'actor', 'reserved').status_code == 422
@@ -448,6 +550,7 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
     first = post('p', 'actor', 'gpu-one')
     assert first.status_code == 200, first.text
     batch_id = first.json()['batch_id']
+    assert queue.get(batch_id)['datacenter_id'] == datacenter_id
     assert queue.get(batch_id)['personal_formal_48g']
     assert post('other', 'creator', 'gpu-two').status_code == 409
     assert request('GET', 'p', 'creator', 'batch/' + batch_id).status_code == 404
@@ -455,12 +558,14 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
     assert post('p', 'actor', 'gpu-two').status_code == 409
     assert not calls
     if stop_during == 'queued':
-        s.env.pop(flag)
+        stop_admission()
+    if stop_during == 'stock_lost':
+        first_provider.list_gpus.return_value[0]['data_centers'][datacenter_id - 1]['available'] = 0
     queue = s.app.state.h3_queue = H3Queue(queue.path)
     queue.tick(s.pipeline, resolve)
     assert post('p', 'actor', 'gpu-one').json()['batch_id'] == batch_id
     assert request('GET', 'p', 'actor', 'status').json()['active_batch']['batch_id'] == batch_id
-    if stop_during == 'queued':
+    if stop_during in {'queued', 'stock_lost'}:
         assert not calls and queue.get(batch_id)['release_status'] == 'not_started'
         return
     if stop_during == 'prompt_receipt':
@@ -468,12 +573,14 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
         queue = s.app.state.h3_queue = H3Queue(queue.path)
         queue.tick(s.pipeline, resolve)
     expected = [('boot', 'gpu-one')]
-    if stop_during != 'prepare':
+    if stop_during not in {'prepare', 'moved_at_prompt'}:
         expected.append(('prompt', 'graph'))
         assert projects['p'].video_tasks[0].status == 'completed'
     expected.append(('release', 'gpu-one'))
     assert calls == expected
     s.env[flag] = '1'
+    if datacenter_id == 2:
+        s.env[centers_key] = '1,2'
     assert post('other', 'creator', 'gpu-two').status_code == 409
     tokens['actor'] = tokens['creator']
     queue.tick(s.pipeline, resolve)
@@ -537,8 +644,14 @@ def test_two_batches_execute_through_original_receipts_and_verified_release(setu
     s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '0.20'
     assert '日预算' in s.post(key='key-2').json()['detail']  # No bill yet: keep the estimate.
     s.env[PREFIX + 'STAGING_DAILY_BUDGET_CNY'] = '1.00'
-    second = s.post(key='key-2').json()
+    response = s.post(key='key-2', item={'duration': 15, 'resolution': '768p'})
+    assert response.status_code == 200, response.text
+    second = response.json()
+    assert second['tasks'][0]['duration'] == 15
+    assert second['tasks'][0]['resolution'] == '768p'
     tick()
+    rendered_task = comfy.prepare.call_args.args[0]
+    assert (rendered_task.duration, rendered_task.resolution) == (15, '768p')
     s.instance.update(status='shutdown')
     tick()
     assert queue.get(second['batch_id'])['phase'] == 'done'

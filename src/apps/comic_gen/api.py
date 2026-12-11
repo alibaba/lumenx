@@ -5067,7 +5067,8 @@ class XiangongyunShutdownRequest(BaseModel):
 
 def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=False, status=None):
     from ...models.xiangongyun_comfyui import (
-        batch_contract, formal_48g_instance, personal_formal_48g_enabled, personal_formal_48g_instance_allowed,
+        batch_contract, formal_48g_instance, personal_formal_48g_datacenters,
+        personal_formal_48g_enabled, personal_formal_48g_instance_allowed,
     )
     from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
 
@@ -5103,17 +5104,24 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
             base = env.get("XIANGONGYUN_OPEN_API_BASE")
             client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
             if personal:
+                datacenters = personal_formal_48g_datacenters(env)
+                candidates = []
+                for item in client.list_instances():
+                    dc = client.formal_datacenter_id(item)
+                    if (dc in datacenters and personal_formal_48g_instance_allowed(env, item.get("id"))
+                            and contract.accepts(item) and client.is_formal_48g_stopped_instance(item, datacenter_id=dc)):
+                        candidates.append((item, dc))
+                stocked = client.formal_48g_stocked_datacenters() if candidates else {}
                 instances = [
                     {"id": item["id"], "name": str(item.get("name") or item["id"]),
-                     "gpu_model": str(item["gpu_model"]), "status": "shutdown"}
-                    for item in client.list_instances()
-                    if personal_formal_48g_instance_allowed(env, item.get("id"))
-                    and contract.accepts(item) and client.is_formal_48g_stopped_instance(item)
+                     "gpu_model": str(item["gpu_model"]), "status": "shutdown",
+                     "data_center_id": dc, "data_center_name": stocked[dc]}
+                    for item, dc in candidates if dc in stocked
                 ]
-                blocker = (client.formal_48g_stock_blocker() if instances else
-                           "个人仙宫云账号没有符合镜像和硬件要求的已关机实例")
-                if blocker:
-                    instances = []
+                blocker = None if instances else (
+                    "兼容实例所在机房的 RTX 4090 D 48G 无可核实库存" if candidates else
+                    "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
+                )
             else:
                 blocker = queue.formal_blocker(client, contract, instance_id)
             capability.update(pilot_blocker=blocker, matching_instance=not blocker, admission_open=not blocker)
@@ -5203,7 +5211,10 @@ def get_xiangongyun_server_status(
         capability["matching_instance"] = bool(matching)
         if pilot:
             instance = matching[0] if matching else {}
-            capability["pilot_blocker"] = request.app.state.h3_queue.pilot_blocker(client, contract, pilot, instance)
+            from ...models.xiangongyun_comfyui import PREFIX
+            trial_48g = all(env.get(PREFIX + key) == "1" for key in ("PILOT_15S_ENABLED", "PILOT_48G_ENABLED"))
+            capability["pilot_blocker"] = request.app.state.h3_queue.pilot_blocker(
+                client, contract, pilot, instance, trial_48g=trial_48g)
         running = next((item for item in matching if str(item.get("status") or "").lower() == "running"), None)
         if running and contract:
             endpoint = contract.endpoint(running["id"])
@@ -5328,6 +5339,9 @@ def create_xiangongyun_batch(
         protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
     except XiangongyunManagerError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if (env.get(PREFIX + "PILOT_15S_ENABLED") == "1" and
+            script_id == env.get(PREFIX + "PILOT_PROJECT") and not pilot):
+        raise HTTPException(status_code=409, detail="H3 15 秒测试项目不允许回退到旧入口")
     return _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
                                    env, protocol, contract, pilot)
 
@@ -5393,19 +5407,28 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                             budget_limits=None, formal_48g=False):
     from decimal import Decimal
     from ...models.xiangongyun_manager import XiangongyunClient
-    from ...models.xiangongyun_comfyui import reference_bytes, reference_digest
+    from ...models.xiangongyun_comfyui import PREFIX, personal_formal_48g_datacenters, reference_bytes, reference_digest
     from .xiangongyun_scheduler import H3QueueConflict, contract_key, digest
     from .prompt_assembly import enrich_prompt_with_dialogue
 
+    trial = not formal_48g and staging_queue is None and pilot and env.get(PREFIX + "PILOT_15S_ENABLED") == "1"
     if formal_48g and (batch_req.model != "xiangongyun-h3-r2v" or not (batch_req.client_request_id or "").strip()):
         raise HTTPException(status_code=422, detail="H3 48G 正式入口需要 R2V 和幂等键")
-    allowed_durations = (15,) if formal_48g else (5, 15) if staging_queue is not None else (5,)
+    trial_48g = bool(trial and env.get(PREFIX + "PILOT_48G_ENABLED") == "1")
+    if trial and (protocol != "comfyui" or batch_req.model != "xiangongyun-h3-r2v" or
+                  not (batch_req.client_request_id or "").strip() or len(batch_req.items) != 1 or
+                  not env.get(PREFIX + "PILOT_15S_FRAME") or
+                  batch_req.items[0].frame_id != env.get(PREFIX + "PILOT_15S_FRAME")):
+        raise HTTPException(status_code=422, detail="H3 15 秒测试仅允许已绑定的 R2V 分镜及幂等键")
+    allowed_durations = (15,) if trial or formal_48g else (5, 15) if staging_queue is not None else (5,)
     if pilot and (len(batch_req.items) != 1 or not batch_req.auto_shutdown
                   or not batch_req.client_request_id or batch_req.instance_id not in (None, pilot)
                   or batch_req.items[0].duration not in allowed_durations or batch_req.items[0].resolution.lower() != "768p"
                   or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
         if formal_48g:
             raise HTTPException(status_code=422, detail="H3 48G 正式入口仅允许单镜 15 秒 1344×768、指定实例及自动释放")
+        if trial:
+            raise HTTPException(status_code=422, detail="H3 15 秒测试仅允许单镜 15 秒 1344×768、指定实例及自动释放")
         if staging_queue is not None:
             raise HTTPException(status_code=422, detail="H3 预发布仅允许指定实例、单镜 5 或 15 秒 1344×768、幂等键及自动释放")
         raise HTTPException(status_code=422, detail="H3 灰度仅允许指定实例、单镜 5 秒 1344×768、幂等键及自动释放")
@@ -5528,7 +5551,7 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         if comfy and (expected_mode != "r2v" or not batch_req.auto_shutdown or
                       item.duration not in contract.profile["durations"] or spec not in contract.profile["resolutions"] or
                       not contract.accepts_reference_count(len(ref_images)) or
-                      ((formal_48g or staging_queue is not None) and len(ref_images) != 1)):
+                      ((trial or formal_48g or staging_queue is not None) and len(ref_images) != 1)):
             raise HTTPException(status_code=422, detail="ComfyUI 路线需要兼容的参考图数量、规格及自动释放")
         if (item.generation_mode != expected_mode or not 3 <= item.duration <= 15 or
                 (not comfy and spec != "768p") or not prompt.strip() or
@@ -5566,7 +5589,10 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
             try:
                 if any(ref not in saved or urlsplit(ref).scheme for ref in ref_images):
                     raise ValueError
-                references[task.id] = [reference_digest(reference_bytes(active_pipeline.data_dir, ref)) for ref in ref_images]
+                digests = [reference_digest(reference_bytes(active_pipeline.data_dir, ref)) for ref in ref_images]
+                if trial and digests != [env.get(PREFIX + "PILOT_15S_REFERENCE_SHA256")]:
+                    raise ValueError("参考图与试验预检不一致")
+                references[task.id] = digests
             except (OSError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail="ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图") from exc
         created_tasks.append(task)
@@ -5590,6 +5616,9 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         row["fingerprint"] = digest([row["fingerprint"], pilot])
         if staging_queue is None:
             row["pilot"] = True
+            if trial_48g:
+                row["pilot_48g"] = True
+                row["fingerprint"] = digest([row["fingerprint"], "48g"])
         else:
             row.update(admission_only=True, status="admission_held", current_step="已接纳，等待预发布调度")
             estimate, batch_budget, daily_budget = budget_limits or (None, None, None)
@@ -5600,15 +5629,24 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
         try:
             client = (readonly(token) if staging_queue is not None else
                       XiangongyunClient(token, **({"open_api_base": base} if base else {})))
-            if formal_48g:
+            if row.get("personal_formal_48g"):
+                instance = client.get_instance(pilot) or {}
+                dc = client.formal_datacenter_id(instance)
+                if dc not in personal_formal_48g_datacenters(env):
+                    blocker = "无法确认 H3 48G 实例位于已开放机房"
+                else:
+                    blocker = queue.formal_blocker(client, contract, pilot, instance, datacenter_id=dc)
+                    if not blocker:
+                        row["datacenter_id"] = dc
+            elif formal_48g:
                 blocker = queue.formal_blocker(client, contract, pilot)
             else:
                 instance = client.get_instance(pilot) or {}
-                blocker = queue.pilot_blocker(client, contract, pilot, instance)
+                blocker = queue.pilot_blocker(client, contract, pilot, instance, trial_48g=trial_48g)
                 if not blocker and client.get_balance() <= 0:
                     blocker = "仙宫云余额不足"
         except Exception as exc:
-            raise HTTPException(status_code=503, detail="无法只读核验灰度算力") from exc
+            raise HTTPException(status_code=503, detail="无法只读核验 H3 算力") from exc
         if blocker:
             raise HTTPException(status_code=422, detail=blocker)
 
