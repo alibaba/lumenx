@@ -1668,7 +1668,7 @@
     "currentModel": "Model",
     "computeBudgetLabel": "Project budget",
     "computeBudgetUnset": "Unlimited",
-    "computeBudgetSave": "Save",
+    "computeBudgetSave": "Save budget",
     "computeBudgetSaving": "Saving…",
     "computeBudgetSaved": "Project budget saved",
     "computeBudgetInvalid": "Enter a budget of 0 or more, or leave it blank for unlimited",

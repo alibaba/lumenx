@@ -1668,7 +1668,7 @@
     "currentModel": "当前模型",
     "computeBudgetLabel": "项目预算",
     "computeBudgetUnset": "不限",
-    "computeBudgetSave": "保存",
+    "computeBudgetSave": "保存预算",
     "computeBudgetSaving": "保存中…",
     "computeBudgetSaved": "项目预算已保存",
     "computeBudgetInvalid": "请输入不小于 0 的预算，或留空表示不限",

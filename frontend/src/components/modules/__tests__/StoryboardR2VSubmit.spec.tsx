@@ -541,7 +541,7 @@ describe('StoryboardR2V video submit readback', () => {
 
         const input = screen.getByRole('spinbutton', { name: /project budget|项目预算/i });
         fireEvent.change(input, { target: { value: '12.5' } });
-        fireEvent.click(screen.getByRole('button', { name: /save|保存/i }));
+        fireEvent.click(screen.getByRole('button', { name: /^(save budget|保存预算)$/i }));
 
         await waitFor(() => expect(axios.put).toHaveBeenCalledWith(
             `${API_URL}/projects/${initial.id}/compute_budget`,
@@ -549,6 +549,28 @@ describe('StoryboardR2V video submit readback', () => {
         ));
         await waitFor(() => expect(axios.get).toHaveBeenCalled());
         await waitFor(() => expect(useProjectStore.getState().currentProject?.compute_budget_cny).toBe(12.5));
+    });
+
+    it('does not send a budget write when the unset budget has not changed', () => {
+        renderPage(projectWithVideoTasks());
+        fireEvent.click(screen.getByRole('button', { name: /^(save budget|保存预算)$/i }));
+        expect(axios.put).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('confirms a cleared budget when the server omits the unset field', async () => {
+        const initial = { ...projectWithVideoTasks(), compute_budget_cny: 12.5 };
+        vi.mocked(axios.put).mockResolvedValueOnce({ data: { id: initial.id, revision: 4 } });
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: enriched(ack(initial.frames, initial.id, 4)) });
+        renderPage(initial);
+        fireEvent.change(screen.getByRole('spinbutton', { name: /project budget|项目预算/i }), { target: { value: '' } });
+        fireEvent.click(screen.getByRole('button', { name: /^(save budget|保存预算)$/i }));
+        await waitFor(() => expect(toast.success).toHaveBeenCalled());
+        expect(axios.put).toHaveBeenCalledExactlyOnceWith(`${API_URL}/projects/${initial.id}/compute_budget`, {
+            budget_cny: null, expected_revision: initial.revision,
+        });
+        expect(useProjectStore.getState().currentProject?.compute_budget_cny ?? null).toBeNull();
+        expect(toast.error).not.toHaveBeenCalled();
     });
 
     it('routes failed-state retry through batch submit and accepts only after committed task readback', async () => {

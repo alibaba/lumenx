@@ -711,6 +711,7 @@ function StoryboardR2VSession() {
             toast.error(t("computeBudgetInvalid"));
             return;
         }
+        if (budget === (currentProject.compute_budget_cny ?? null)) return;
         const projectId = currentProject.id;
         const environment = requireActiveRuntimeEnvironment();
         const isCurrent = currentProjectReadGuard(projectId, environment);
@@ -720,7 +721,7 @@ function StoryboardR2VSession() {
             const saved = await api.updateComputeBudget(projectId, budget, currentProject.revision);
             if (!isCurrent() || saved?.id !== projectId) throw new ProjectReadbackError("Compute budget save acknowledgement is invalid");
             await readProjectOnce(projectId, undefined, { isCurrent: snapshot =>
-                isCurrent() && snapshot.compute_budget_cny === budget
+                isCurrent() && (snapshot.compute_budget_cny ?? null) === budget
                     && snapshot.revision === saved.revision });
             toast.success(t("computeBudgetSaved"));
         } catch (error) {
