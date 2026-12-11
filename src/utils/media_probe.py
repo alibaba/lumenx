@@ -92,6 +92,8 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
         if len(result.stdout) > 64 * 1024:
             raise MediaProbeError("Media metadata response exceeds limit")
         info = json.loads(result.stdout)
+    except FileNotFoundError as exc:
+        raise MediaProbeError(_missing_tool_message(exc)) from exc
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
         raise MediaProbeError("Invalid media metadata") from exc
     if not isinstance(info, dict) or not isinstance(info.get("streams"), list):
@@ -160,6 +162,8 @@ def probe_image_file(
         if len(result.stdout) > 64 * 1024:
             raise MediaProbeError("Image metadata response exceeds limit")
         info = json.loads(result.stdout)
+    except FileNotFoundError as exc:
+        raise MediaProbeError(_missing_tool_message(exc)) from exc
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
         raise MediaProbeError("Invalid image metadata") from exc
     if not isinstance(info, dict) or not isinstance(info.get("streams"), list):
@@ -250,6 +254,16 @@ def probe_frozen_image(
     if metadata.codec_name not in codecs:
         raise MediaProbeError("Frozen image codec does not match declared type")
     return metadata
+
+
+def _missing_tool_message(exc: FileNotFoundError) -> str:
+    """Name the binary that is missing instead of reporting vague invalid metadata."""
+    name = Path(exc.filename or "").name or "the media tool"
+    if name == "ffprobe":
+        return ("ffprobe is required to read media metadata but was not found. "
+                "Install the full FFmpeg build (it ships ffprobe) and restart the application.")
+    return (f"{name} is required to read media metadata but was not found. "
+            "Install FFmpeg and restart the application.")
 
 
 def _image_input_args(input_format: str | None = None) -> list[str]:

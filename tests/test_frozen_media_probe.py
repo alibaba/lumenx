@@ -103,6 +103,16 @@ def test_probe_failure_removes_private_file(monkeypatch):
     assert paths and all(not p.parent.exists() for p in paths)
 
 
+def test_missing_probe_binary_names_the_dependency(monkeypatch, tmp_path):
+    def missing(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", args[0])
+
+    monkeypatch.setattr(media_probe.subprocess, "run", missing)
+    with pytest.raises(media_probe.MediaProbeError) as excinfo:
+        media_probe.probe_media_file(tmp_path / "input.mp4", "video")
+    assert "ffprobe" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("kind,extension,mime,source", [
     ("video", "mp4", "video/mp4", "color=c=blue:s=320x240:r=24:d=1"),
     ("audio", "wav", "audio/wav", "sine=frequency=440:duration=1"),
