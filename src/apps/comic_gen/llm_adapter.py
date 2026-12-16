@@ -15,6 +15,7 @@ Configuration via environment variables:
 import os
 import logging
 import math
+import re
 import uuid
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -326,13 +327,43 @@ class LLMAdapter:
             self._finish_billing(reservation, model, messages, {}, failed=True)
             provider_label = "DashScope" if self.provider != "openai" else "OpenAI"
             status = getattr(e, "status_code", None)
-            if provider_label == "DashScope" and (
-                status in (401, 403) or (status == 400 and "access denied" in str(e).lower())
-            ):
-                raise RuntimeError(
-                    f"DashScope Access denied ({status})：请检查当前 API Key、服务地域及所选模型的调用权限。"
-                ) from None
+            code = self._provider_error_code(e)
+            normalized_code = code.lower()
+            error_text = str(e).lower()
+
+            if provider_label == "DashScope":
+                if normalized_code == "arrearage" or "arrearage" in error_text:
+                    raise RuntimeError(
+                        "DashScope 账户欠费或计费异常 (Arrearage)："
+                        "请联系平台管理员检查 DashScope 账户余额及结算状态。"
+                    ) from None
+                if (
+                    status in (401, 403)
+                    or normalized_code in {"invalidapikey", "accessdenied"}
+                    or (status == 400 and "access denied" in error_text)
+                ):
+                    detail = f"{status}, {code}" if status is not None and code else (
+                        str(status) if status is not None else (code or "unknown")
+                    )
+                    raise RuntimeError(
+                        f"DashScope Access denied ({detail})：请检查当前 API Key、服务地域及所选模型的调用权限。"
+                    ) from None
+
             raise RuntimeError(f"{provider_label} API error: {e}") from e
+
+    @staticmethod
+    def _provider_error_code(exc: Exception) -> str:
+        """Extract a bounded provider error code without exposing credentials."""
+        body = getattr(exc, "body", None)
+        code = ""
+        if isinstance(body, dict):
+            error = body.get("error")
+            target = error if isinstance(error, dict) else body
+            code = str(target.get("code") or target.get("type") or "")
+        if not code:
+            code = str(getattr(exc, "code", "") or "")
+        code = code.strip()
+        return code if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else ""
 
     def _record_usage(self, response, requested_model: str, metadata: dict[str, Any] | None = None) -> None:
         usage = self._extract_result_usage(response)

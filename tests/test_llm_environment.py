@@ -115,6 +115,24 @@ def test_dashscope_access_denied_is_sanitized_and_not_retried(monkeypatch):
     create.assert_called_once()
 
 
+def test_dashscope_arrearage_is_reported_without_fallback(monkeypatch):
+    from unittest.mock import Mock
+
+    class Arrears(Exception):
+        status_code = 400
+        body = {"error": {"code": "Arrearage", "message": "Access denied"}}
+
+    create = Mock(side_effect=Arrears("Access denied for test-secret: Arrearage"))
+    adapter = LLMAdapter(env={"DASHSCOPE_API_KEY": "test-secret"})
+    monkeypatch.setattr(adapter, "_get_client", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    with pytest.raises(RuntimeError, match="欠费") as exc:
+        adapter.chat([{"role": "user", "content": "test"}])
+    assert "Arrearage" in str(exc.value)
+    assert "服务地域" not in str(exc.value)
+    assert "test-secret" not in str(exc.value)
+    create.assert_called_once()
+
+
 def test_byok_without_matching_provider_cannot_use_cached_platform_client(clients):
     from src.core.compute_billing import bind_compute_billing, reset_compute_billing
     from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
