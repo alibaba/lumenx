@@ -183,32 +183,32 @@ def test_has_available_gpu_for_instance_matches_provider_name_and_data_center(mo
     }) is False
 
 
-def test_ensure_h3_instance_auto_deploys_when_empty(monkeypatch):
+def test_ensure_h3_instance_refuses_auto_deploy_when_empty(monkeypatch):
     from src.models.xiangongyun_manager import ensure_h3_instance
 
     client = XiangongyunClient("tok_test")
     monkeypatch.setattr(client, "list_instances", lambda: [])
-    monkeypatch.setattr(
-        client,
-        "list_gpus",
-        lambda: [
-            {"gpu_model": "NVIDIA GeForce RTX 4090", "gpu_memory": 24, "price_per_hour": 1.89, "data_centers": [{"data_center_id": 1, "available": 2}]},
-            {"gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_memory": 48, "price_per_hour": 2.59, "data_centers": [{"data_center_id": 1, "available": 1}]},
-        ],
-    )
-    deployed = {}
+    deploy_calls = []
+    monkeypatch.setattr(client, "deploy_instance", lambda **kwargs: deploy_calls.append(kwargs) or "inst_new")
 
-    def fake_deploy(*, gpu_model, data_center_id=1, image_id=None, name=None):
-        deployed["gpu_model"] = gpu_model
-        deployed["data_center_id"] = data_center_id
-        return "inst_new_48g"
+    with pytest.raises(XiangongyunManagerError, match="自动部署已关闭"):
+        ensure_h3_instance(client)
+    assert deploy_calls == []
 
-    monkeypatch.setattr(client, "deploy_instance", fake_deploy)
-    inst_id, gpu_model, newly_deployed = ensure_h3_instance(client)
-    assert inst_id == "inst_new_48g"
-    assert gpu_model == "NVIDIA GeForce RTX 4090 D 48G"
-    assert newly_deployed is True
-    assert deployed["data_center_id"] == 1
+
+def test_deploy_instance_is_disabled_and_sends_no_request(monkeypatch):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("disabled auto-deploy must not call the provider")
+
+    monkeypatch.setattr(requests, "post", post)
+
+    with pytest.raises(XiangongyunManagerError, match="自动部署已关闭"):
+        client.deploy_instance(gpu_model="NVIDIA GeForce RTX 4090 D 48G")
+    assert calls == []
 
 
 @pytest.mark.parametrize("http", [302, 404, 405, 502])

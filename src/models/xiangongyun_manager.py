@@ -420,42 +420,10 @@ class XiangongyunClient:
         image_id: str = DEFAULT_H3_IMAGE_ID,
         name: Optional[str] = None,
     ) -> str:
-        """Automatically deploy a new H3 GPU instance and return its instance ID."""
-        payload: Dict[str, Any] = {
-            "image_id": image_id,
-            "image_type": "community",
-            "gpu_model": gpu_model,
-            "gpu_used": 1,
-            "data_center_id": data_center_id,
-            "name": name or f"LumenX-H3-{int(time.time())}",
-        }
-        try:
-            resp = self._post(
-                f"{self.open_api_base}/open/instance/deploy",
-                json=payload,
-                headers=self._headers(),
-                timeout=20,
-            )
-            if resp.status_code != 200:
-                raise XiangongyunManagerError(
-                    f"仙宫云自动部署 H3 实例失败 (HTTP {resp.status_code}): {resp.text[:200]}"
-                )
-            result = resp.json()
-            if isinstance(result, dict) and result.get("success") is False:
-                msg = result.get("message") or result.get("msg") or "未知错误"
-                raise XiangongyunManagerError(f"仙宫云自动部署拒绝: {msg}")
-            data = result.get("data") if isinstance(result, dict) else None
-            inst_id = (
-                data.get("id") if isinstance(data, dict)
-                else (result.get("id") if isinstance(result, dict) else None)
-            )
-            if not inst_id:
-                raise XiangongyunManagerError(f"仙宫云部署返回格式异常（未包含实例 ID）: {result}")
-            return str(inst_id)
-        except Exception as exc:
-            if isinstance(exc, XiangongyunManagerError):
-                raise
-            raise XiangongyunManagerError(f"自动部署实例网络异常: {exc}") from exc
+        """Automatic deployment is disabled; users must bind an existing instance."""
+        raise XiangongyunManagerError(
+            "仙宫云自动部署已关闭，请在仙宫云控制台创建并启动 H3 实例后再使用。"
+        )
 
     def probe_native(self, endpoint: str, contract: H3NativeContract) -> tuple[bool, str]:
         try:
@@ -554,7 +522,7 @@ def select_best_h3_instance(instances: List[Dict[str, Any]]) -> Optional[Dict[st
 
 
 def ensure_h3_instance(client: XiangongyunClient) -> Tuple[str, Optional[str], bool]:
-    """Return (instance_id, matched_gpu_model, newly_deployed) by auto-matching or auto-deploying."""
+    """Return an existing H3 instance; automatic instance creation is disabled."""
     instances = client.list_instances()
     if instances:
         best = select_best_h3_instance(instances)
@@ -565,14 +533,10 @@ def ensure_h3_instance(client: XiangongyunClient) -> Tuple[str, Optional[str], b
                 client.boot_instance(inst_id)
             return inst_id, gpu_model, False
 
-    available = client.select_available_gpu_for_deploy()
-    if not available:
-        raise XiangongyunManagerError(
-            "仙宫云当前机房 GPU 算力库存已满（可用数为 0），暂时无法自动部署 H3 实例，请稍后再试或切换 Wan / Kling 等云端模型。"
-        )
-    gpu_model, dc_id = available
-    inst_id = client.deploy_instance(gpu_model=gpu_model, data_center_id=dc_id)
-    return inst_id, gpu_model, True
+    raise XiangongyunManagerError(
+        "当前仙宫云账号没有可用的 H3 实例，自动部署已关闭；"
+        "请先在仙宫云控制台创建并启动符合 H3 合同的实例后再重试。"
+    )
 
 
 class XiangongyunBatchRegistry:

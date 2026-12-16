@@ -3,19 +3,26 @@
 import { useEffect, useState } from "react";
 import { platformApi, type XiangongyunStatus } from "@/lib/platformApi";
 
-type Slot = { id: number; label: string; status: string; generation: string; queue: string };
+function textValue(value: unknown, fallback = "待读取") {
+  if (typeof value === "string" && value.trim()) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return fallback;
+}
 
-const initialSlots: Slot[] = [1, 2, 3, 4, 5].map((id) => ({
-  id,
-  label: id === 1 ? "槽位 1 · H3 真人电" : `槽位 ${id}`,
-  status: id === 1 ? "未绑定" : "按需待命",
-  generation: "无运行任务",
-  queue: "无排队任务",
-}));
+function statusValue(value: unknown) {
+  const status = typeof value === "string" ? value.trim() : "";
+  const labels: Record<string, string> = {
+    running: "运行中",
+    shutdown: "已关机",
+    booting: "开机中",
+    shutdown_backing_up: "关机备份中",
+  };
+  return labels[status] ?? (status || "待读取");
+}
 
 export default function XiangongyunSettings() {
   const [token, setToken] = useState("");
-  const [slots, setSlots] = useState(initialSlots);
+  const [instances, setInstances] = useState<XiangongyunStatus["instances"]>([]);
   const [releaseMinutes, setReleaseMinutes] = useState("5 分钟");
   const [concurrency, setConcurrency] = useState("5 个实例");
   const [message, setMessage] = useState("尚未绑定仙宫云账户");
@@ -26,10 +33,10 @@ export default function XiangongyunSettings() {
 
   const applyBinding = (result: XiangongyunStatus | null) => {
     if (!result) {
-      setAccount(null); setBalance(null); setVerifiedAt(null); setSlots(initialSlots); return;
+      setAccount(null); setBalance(null); setVerifiedAt(null); setInstances([]); return;
     }
     setAccount(result.account); setBalance(result.balance); setVerifiedAt(result.checked_at);
-    setSlots((items) => items.map((item, index) => index === 0 ? { ...item, label: `槽位 1 · ${result.account.nickname || "H3 实例"}`, status: "已验证" } : item));
+    setInstances(result.instances ?? []);
   };
 
   useEffect(() => {
@@ -80,6 +87,17 @@ export default function XiangongyunSettings() {
     } finally { setChecking(false); }
   };
 
+  const runningCount = instances.filter((item) => item.status === "running").length;
+  const summary = [
+    ['绑定账号', account?.nickname || (token ? '待验证' : '未绑定')],
+    ['仙宫云余额', balance == null ? '待验证' : `¥${balance.toFixed(2)}`],
+    ['账号实例', account ? `${instances.length} 台` : '待验证'],
+    ['运行中实例', account ? `${runningCount} 台` : '待验证'],
+    ['GPU 状态', account ? (instances.length ? '见下方实例列表' : '未读取到实例') : '待验证'],
+    ['已就绪生成槽位', account ? '以项目内实时校验为准' : '待验证'],
+    ['最后验证', verifiedAt ? new Date(verifiedAt).toLocaleString() : '未验证'],
+  ];
+
   return (
     <div className="space-y-6">
       <div className="glass-panel overflow-hidden">
@@ -88,7 +106,7 @@ export default function XiangongyunSettings() {
           <span className="rounded border border-primary/30 px-3 py-2 text-xs text-primary">用户自有账号计费</span>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 border-b border-glass-border">
-          {[['绑定账号', account?.nickname || (token ? '待验证' : '未绑定')], ['仙宫云余额', balance == null ? '待验证' : `¥${balance.toFixed(2)}`], ['H3 队列', account ? '已验证，待同步' : '待验证'], ['GPU 已启用 / 弹性需要', account ? '接口已验证 / 待同步' : '待验证'], ['磁盘实例 / 开发上限', account ? `${slots.length}/5 台` : '待验证'], ['已就绪生成槽位', account ? '已验证' : '0 桶'], ['缺口重试', account ? '待同步' : '无'], ['最后验证', verifiedAt ? new Date(verifiedAt).toLocaleString() : '未验证']].map(([label, value]) => <div key={label} className="p-4 border-r border-b border-glass-border last:border-r-0"><p className="text-xs text-text-muted">{label}</p><p className="text-sm font-semibold text-foreground mt-2">{value}</p></div>)}
+          {summary.map(([label, value]) => <div key={label} className="p-4 border-r border-b border-glass-border last:border-r-0"><p className="text-xs text-text-muted">{label}</p><p className="text-sm font-semibold text-foreground mt-2">{value}</p></div>)}
         </div>
         <div className="p-6 border-b border-glass-border">
           <p className="font-mono text-[11px] tracking-[0.18em] text-primary uppercase">Account</p><h3 className="text-lg font-display text-foreground mt-2">账号绑定</h3>
@@ -105,9 +123,20 @@ export default function XiangongyunSettings() {
           <button type="button" className="bg-primary text-background rounded-lg px-4 py-2 mt-5 font-semibold" onClick={() => setMessage(`运行设置已保存：${releaseMinutes}，${concurrency}`)}>保存运行设置</button>
         </div>
         <div className="p-6">
-          <div className="flex items-center justify-between"><div><p className="font-mono text-[11px] tracking-[0.18em] text-primary uppercase">Instance pool</p><h3 className="text-lg font-display text-foreground mt-2">实例池</h3></div><span className="text-xs text-text-muted">{slots.length} 个槽位</span></div>
-          <div className="overflow-x-auto mt-5"><table className="w-full text-sm"><thead><tr className="text-left text-text-muted border-b border-glass-border"><th className="p-3">实例</th><th className="p-3">GPU</th><th className="p-3">状态</th><th className="p-3">数据中心</th><th className="p-3">操作</th></tr></thead><tbody>{account && slots[0].status === "已验证" ? <tr className="border-b border-glass-border"><td className="p-3 text-foreground font-medium">{slots[0].label}</td><td className="p-3 text-text-secondary">待读取</td><td className="p-3 text-status-success-fg">账户已验证</td><td className="p-3 text-text-secondary">待读取</td><td className="p-3"><button type="button" className="glass-button text-xs" onClick={clearBinding}>清除</button></td></tr> : slots.map((slot) => <tr key={slot.id} className="border-b border-glass-border"><td className="p-3 text-foreground font-medium">{slot.label}</td><td className="p-3 text-text-secondary">待验证</td><td className="p-3 text-text-secondary">{slot.status}</td><td className="p-3 text-text-secondary">待同步</td><td className="p-3"><button type="button" className="glass-button text-xs" disabled={slot.id !== 1} onClick={() => setSlots((items) => items.map((item) => item.id === slot.id ? { ...item, status: "已释放" } : item))}>释放</button></td></tr>)}</tbody></table></div>
-          <button type="button" className="border border-status-failed-fg/60 text-status-failed-fg rounded-lg px-4 py-2 mt-5" onClick={() => setMessage("批量释放将在真实实例 API 接入后执行")}>释放全部本地实例</button>
+          <div className="flex items-center justify-between"><div><p className="font-mono text-[11px] tracking-[0.18em] text-primary uppercase">Instance pool</p><h3 className="text-lg font-display text-foreground mt-2">实例池</h3></div><span className="text-xs text-text-muted">{account ? `${instances.length} 个实例` : '待验证'}</span></div>
+          <div className="overflow-x-auto mt-5"><table className="w-full text-sm"><thead><tr className="text-left text-text-muted border-b border-glass-border"><th className="p-3">实例</th><th className="p-3">GPU</th><th className="p-3">状态</th><th className="p-3">数据中心</th><th className="p-3">费率</th></tr></thead><tbody>
+            {account && instances.length > 0 ? instances.map((instance, index) => (
+              <tr key={textValue(instance.id, String(index))} className="border-b border-glass-border">
+                <td className="p-3 text-foreground font-medium"><p>{textValue(instance.name, textValue(instance.id, `实例 ${index + 1}`))}</p><p className="text-xs text-text-muted mt-1">ID: {textValue(instance.id, "未知")}</p></td>
+                <td className="p-3 text-text-secondary">{textValue(instance.gpu_model, "未知 GPU")}{instance.gpu_used == null ? "" : ` · ${textValue(instance.gpu_used)} 卡`}</td>
+                <td className="p-3 text-text-secondary">{statusValue(instance.status)}</td>
+                <td className="p-3 text-text-secondary">{textValue(instance.data_center_name, "待读取")}</td>
+                <td className="p-3 text-text-secondary">{typeof instance.price_per_hour === "number" ? `¥${instance.price_per_hour.toFixed(2)}/小时` : "待读取"}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan={5} className="p-4 text-text-secondary">{account ? "账号下未读取到实例；请先在仙宫云控制台创建或启动可用实例，再回到 Studio 项目内核对实时状态。" : "尚未绑定账号，绑定后将在这里显示真实实例列表。"}</td></tr>
+            )}
+          </tbody></table></div>
         </div>
       </div>
     </div>
