@@ -3830,9 +3830,11 @@ class AddCharacterRequest(BaseModel):
 
 @router.post("/projects/{script_id}/characters", response_model=Script)
 def add_character(script_id: str, request: AddCharacterRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Adds a new character."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         updated_script = pipeline.add_character(script_id, request.name, request.description)
         return signed_response(updated_script, runtime=pipeline)
@@ -3875,9 +3877,11 @@ class AddSceneRequest(BaseModel):
 
 @router.post("/projects/{script_id}/scenes", response_model=Script)
 def add_scene(script_id: str, request: AddSceneRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Adds a new scene."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         updated_script = pipeline.add_scene(script_id, request.name, request.description)
         return signed_response(updated_script, runtime=pipeline)
@@ -7660,9 +7664,11 @@ class CreatePropRequest(BaseModel):
 
 @router.post("/projects/{script_id}/props")
 def create_prop(script_id: str, request: CreatePropRequest,
+    http_request: Request,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Creates a new prop in the project."""
+    check_project_access(script_id, http_request, pipeline)
     try:
         return signed_response(pipeline.add_prop(script_id, request.name, request.description), runtime=pipeline)
     except ValueError as e:

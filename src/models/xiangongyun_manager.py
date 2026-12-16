@@ -151,6 +151,10 @@ class XiangongyunClient:
                 return inst
         return None
 
+    def boot_managed_instance(self, instance_id: str) -> Dict[str, Any]:
+        """Boot an existing managed instance without re-requesting its GPU binding."""
+        return self.boot_instance(instance_id)
+
     def boot_instance(self, instance_id: str, *, formal_48g: bool = False) -> Dict[str, Any]:
         """Boot an existing instance, explicitly requesting one 48 GB card in formal mode."""
         payload: Dict[str, Any] = {"id": instance_id}
@@ -425,6 +429,17 @@ class XiangongyunClient:
             "仙宫云自动部署已关闭，请在仙宫云控制台创建并启动 H3 实例后再使用。"
         )
 
+    def list_running_endpoints(self) -> List[str]:
+        """Return all currently running instance endpoint URLs."""
+        endpoints: List[str] = []
+        for inst in self.list_instances():
+            if str(inst.get("status") or "").lower() == "running":
+                ip = inst.get("public_ip") or inst.get("ip")
+                port = inst.get("port") or 8000
+                if ip:
+                    endpoints.append(f"http://{ip}:{port}")
+        return endpoints
+
     def probe_native(self, endpoint: str, contract: H3NativeContract) -> tuple[bool, str]:
         try:
             headers = {"Authorization": f"Bearer {contract.inference_token}"} if contract.inference_token else {}
@@ -433,6 +448,18 @@ class XiangongyunClient:
             return response.status_code == 200, f"HTTP {response.status_code}"
         except requests.RequestException as exc:
             return False, type(exc).__name__
+
+    def wait_until_managed_ready(
+        self, instance_id: str, timeout_sec: int = 300,
+        poll_interval: Optional[float] = None,
+        probe_fn: Optional[Callable[[str], bool]] = None,
+        *, contract: H3NativeContract, newly_deployed: bool = False,
+    ) -> str:
+        """Wait for a managed instance using the validated native H3 contract."""
+        return self.wait_until_ready(
+            instance_id, timeout_sec=timeout_sec, poll_interval=poll_interval,
+            probe_fn=probe_fn, contract=contract, newly_deployed=newly_deployed,
+        )
 
     def wait_until_ready(
         self, instance_id: str, timeout_sec: int = 300,

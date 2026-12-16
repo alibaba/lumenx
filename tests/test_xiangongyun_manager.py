@@ -111,6 +111,48 @@ def test_client_mock_methods(monkeypatch):
     assert shutdown_res.get("success") is True
 
 
+def test_managed_instance_compat_helpers(monkeypatch):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+    boot_calls = []
+    monkeypatch.setattr(
+        client, "boot_instance",
+        lambda instance_id: boot_calls.append(instance_id) or {"success": True},
+    )
+    assert client.boot_managed_instance("inst-1") == {"success": True}
+    assert boot_calls == ["inst-1"]
+
+    monkeypatch.setattr(client, "list_instances", lambda: [
+        {"id": "a", "status": "running", "public_ip": "1.2.3.4", "port": 9000},
+        {"id": "b", "status": "running", "ip": "5.6.7.8"},
+        {"id": "c", "status": "shutdown", "public_ip": "9.9.9.9"},
+        {"id": "d", "status": "running"},
+    ])
+    assert client.list_running_endpoints() == [
+        "http://1.2.3.4:9000",
+        "http://5.6.7.8:8000",
+    ]
+
+    wait_calls = []
+    contract = object()
+
+    def probe(url):
+        return True
+
+    def fake_wait(instance_id, **kwargs):
+        wait_calls.append((instance_id, kwargs))
+        return "https://ready.invalid"
+
+    monkeypatch.setattr(client, "wait_until_ready", fake_wait)
+    assert client.wait_until_managed_ready(
+        "inst-1", timeout_sec=42, poll_interval=0.5, probe_fn=probe,
+        contract=contract, newly_deployed=True,
+    ) == "https://ready.invalid"
+    assert wait_calls == [("inst-1", {
+        "timeout_sec": 42, "poll_interval": 0.5, "probe_fn": probe,
+        "contract": contract, "newly_deployed": True,
+    })]
+
+
 @pytest.mark.parametrize(("http", "body", "expected_error"), [
     (200, {"success": True}, None),
     (200, {"success": False, "message": "GPU型号暂时不可用"}, H3BootStockRejected),

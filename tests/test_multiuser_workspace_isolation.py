@@ -77,6 +77,15 @@ def test_studio_multiuser_workspace_isolation(tmp_path, monkeypatch):
         del_b = client.delete(f"/projects/{proj_a_id}", headers={"Authorization": f"Bearer {token_b}"})
         assert del_b.status_code == 404
 
+        # User B cannot add characters, scenes, or props to Project A (404)
+        for path, payload in (
+            (f"/projects/{proj_a_id}/characters", {"name": "Intruder", "description": "x"}),
+            (f"/projects/{proj_a_id}/scenes", {"name": "Intruder", "description": "x"}),
+            (f"/projects/{proj_a_id}/props", {"name": "Intruder", "description": "x"}),
+        ):
+            denied = client.post(path, headers={"Authorization": f"Bearer {token_b}"}, json=payload)
+            assert denied.status_code == 404, (path, denied.text)
+
         # 6. User B creates Project B
         res_b = client.post(
             "/projects?skip_analysis=true",
