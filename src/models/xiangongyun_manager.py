@@ -282,6 +282,10 @@ class XiangongyunClient:
                 and cls._is_formal_single_card(instance, datacenter_id))
 
     def formal_48g_preflight(self, instance: Dict[str, Any], *, datacenter_id: int = 1) -> str | None:
+        # A warm instance kept by the formal scheduler is already allocated and can be reused
+        # without another stock check. Any other running state still requires a fresh boot.
+        if self.is_formal_48g_instance(instance, datacenter_id=datacenter_id):
+            return None
         if not self.is_formal_48g_stopped_instance(instance, datacenter_id=datacenter_id):
             location = "浙江一区原" if datacenter_id == 1 else "原机房的"
             return f"H3 48 GB 要求{location}单卡实例已关机"

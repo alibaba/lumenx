@@ -159,3 +159,15 @@ def test_release_pending_never_replays_an_unknown_outcome(fixture):
     assert queue.get('p')['release_status'] == 'release_unconfirmed'
     queue.tick(pipeline, resolve)
     provider.shutdown_release_gpu.assert_called_once_with('gpu-1')
+
+
+@pytest.mark.parametrize(('env', 'expected'), [
+    ({}, 600),
+    ({'XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC': '0'}, 0),
+    ({'XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC': '180'}, 180),
+    ({'XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC': '-5'}, 0),
+    ({'XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC': '99999'}, 3600),
+    ({'XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC': 'invalid'}, 0),
+])
+def test_warm_idle_configuration(env, expected):
+    assert scheduler.warm_idle_sec(env) == expected

@@ -71,7 +71,8 @@ function formalRequestKey(scope: string, payload?: IdentifiedBatchRequest | null
 }
 
 function releaseNeedsConfirmation(batch: XiangongyunBatchStatus) {
-    return batch.release_status !== "released" && batch.release_status !== "not_started";
+    return batch.release_status !== "released" && batch.release_status !== "not_started"
+        && batch.release_status !== "warm" && batch.release_status !== "warm_reused";
 }
 
 function batchInProgress(batch: XiangongyunBatchStatus, staging: boolean, formal: boolean) {
@@ -101,6 +102,7 @@ export default function XiangongyunBatchBar({
     const [loadingStatus, setLoadingStatus] = useState(false);
     const [chosenInstanceId, setChosenInstanceId] = useState("");
     const [autoShutdown, setAutoShutdown] = useState(true);
+    const [formalDuration, setFormalDuration] = useState<5 | 15>(15);
     const [submitting, setSubmitting] = useState(false);
     const [uncertainProject, setUncertainProject] = useState<string | null>(null);
     const [formalPending, setFormalPending] = useState(false);
@@ -124,7 +126,7 @@ export default function XiangongyunBatchBar({
     const formalInstanceId = instances?.length === 1 ? instances[0].id
         : instances?.find(instance => instance.id === chosenInstanceId)?.id ?? "";
     const restricted = staging || formal;
-    const limit = restricted ? 1 : 10;
+    const limit = staging ? 1 : 10;
     const trackFormalBatch = formal || Boolean(activeBatch && activeBatch.batch_id === formalBatchId.current);
     const isBatchActive = Boolean(activeBatch && batchInProgress(activeBatch, staging, trackFormalBatch));
     const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
@@ -134,15 +136,21 @@ export default function XiangongyunBatchBar({
         const fallback = shot.t2iImageUrl || shot.t2i_image_url || shot.imageUrl || shot.image_url;
         return resolved.length ? Array.from(new Set<string>(resolved)) : r2v && fallback ? [fallback] : [];
     };
-    const formalRefs = formal && selectedShots.length === 1 ? referenceUrls(selectedShots[0], true) : [];
-    const formalReferenceReady = formalRefs.length === 1 && Boolean(formalRefs[0].trim());
+    const selectedFormalRefs = new Map(formal
+        ? selectedShots.map(shot => [shot.id, referenceUrls(shot, true)])
+        : []);
+    const formalReferencesReady = formal && selectedShots.length > 0
+        && selectedShots.every(shot => {
+            const refs = selectedFormalRefs.get(shot.id) ?? [];
+            return refs.length === 1 && Boolean(refs[0]?.trim());
+        });
     const admissionReady = capability?.admission_open === true && capability.reservation_blocked === false;
     const canSubmit = Boolean(serverStatus?.verified && capability?.contract_configured && !blockedReason
         && !submitting && !isBatchActive && !formalPending && uncertainProject !== projectId
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
         && (!personalFormal || Boolean(accountId && formalInstanceId))
         && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
-        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL && formalReferenceReady)));
+        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL && formalReferencesReady)));
 
     const refreshServerStatus = useCallback(async () => {
         if (!projectId || !mounted.current) return;
@@ -247,13 +255,13 @@ export default function XiangongyunBatchBar({
 
         const items = selectedShots.map(s => {
             const genMode = currentModel.endsWith("-r2v") ? "r2v" as const : "i2v" as const;
-            const refs = formal ? formalRefs : referenceUrls(s, genMode === "r2v");
+            const refs = formal ? (selectedFormalRefs.get(s.id) ?? []) : referenceUrls(s, genMode === "r2v");
             const settings = resolveShotSettings(s.id);
             return {
                 frame_id: s.id,
                 prompt: s.prompt + (settings?.singleShot ? SINGLE_SHOT_PROMPT : ""),
                 image_url: formal ? "" : s.imageUrl || s.image_url || "",
-                duration: formal ? 15 : settings?.duration ?? 5,
+                duration: formal ? formalDuration : settings?.duration ?? 5,
                 resolution: formal ? "768p" : settings?.resolution ?? "768p",
                 generation_mode: genMode,
                 // Staging resolves the saved media from the committed frame and prompt tags.
@@ -381,7 +389,7 @@ export default function XiangongyunBatchBar({
                     <span className="font-semibold text-slate-100">仙宫云算力调度台</span>
                     {restricted ? (
                         <span role="status" className="text-xs text-slate-300">
-                            {formal ? "H3 48G · 单镜 R2V · 15 秒 · 768p" : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
+                            {formal ? `H3 48G · ${selectedShots.length > 1 ? "多镜" : "单镜"} R2V · ${formalDuration} 秒 · 768p` : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
                         </span>
                     ) : serverStatus?.verified ? (
                         <>
@@ -456,7 +464,18 @@ export default function XiangongyunBatchBar({
                 </label>
             )}
             {formal && currentModel !== H3_R2V_MODEL && <p role="status">请选择 H3 R2V 模型。</p>}
-            {formal && selectedShotIds.length === 1 && !formalReferenceReady && <p role="status">H3 48G 需要一张已保存参考图。</p>}
+            {formal && selectedShotIds.length > 0 && !formalReferencesReady && <p role="status">H3 48G 需要为每个镜头保存一张参考图。</p>}
+            {formal && (
+                <label className="my-2 flex flex-wrap items-center gap-2 text-xs text-slate-200">
+                    单镜时长
+                    <select aria-label="H3 48G 时长" className="rounded bg-slate-800 px-2 py-1" value={formalDuration}
+                        onChange={event => setFormalDuration(Number(event.target.value) === 5 ? 5 : 15)}
+                        disabled={submitting || formalPending || isBatchActive}>
+                        <option value={15}>15 秒</option>
+                        <option value={5}>5 秒</option>
+                    </select>
+                </label>
+            )}
 
             {/* Active Batch Progress Card (if running) */}
             {isBatchActive && (
@@ -472,6 +491,11 @@ export default function XiangongyunBatchBar({
             )}
 
             {["releasing", "release_requested", "release_pending"].includes(activeBatch?.release_status ?? "") && <p role="status">正在核实仙宫云 GPU 释放状态…</p>}
+            {activeBatch?.release_status === "warm" && (
+                <p role="status">
+                    实例保温复用中{activeBatch.warm_until ? `（约 ${Math.max(1, Math.ceil((activeBatch.warm_until - Date.now() / 1000) / 60))} 分钟内继续提交可直接复用）` : ""}，超时自动释放 GPU。
+                </p>
+            )}
             {activeBatch?.release_status === "released" && <p role="status">已确认仙宫云 GPU 释放。</p>}
             {(activeBatch?.release_status === "release_failed" || activeBatch?.release_status === "release_unconfirmed") && (
                 <p role="status">未能确认仙宫云 GPU 释放，请到仙宫云控制台检查。</p>
@@ -517,7 +541,9 @@ export default function XiangongyunBatchBar({
                             onChange={(e) => setAutoShutdown(e.target.checked)}
                             className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-400/50 bg-slate-800"
                         />
-                        <span>生成后自动关机释放算力 (防扣费)</span>
+                        <span>{formal && (capability?.warm_idle_sec ?? 0) > 0
+                            ? `生成后实例保温复用，超时自动关机释放（${Math.max(1, Math.round((capability?.warm_idle_sec ?? 0) / 60))} 分钟）`
+                            : "生成后自动关机释放算力 (防扣费)"}</span>
                     </label>
 
                     <button

@@ -281,3 +281,43 @@ it('sends the saved active storyboard image as an R2V reference when no asset ta
         submit.mockRestore();
     }
 });
+
+it('submits multiple formal shots with one saved reference each and allows a 5 second shot', async () => {
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue(formalStatus);
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue({
+        ...formalResponse, total_count: 2, task_ids: ['t1', 't2'],
+    });
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} selectedShotIds={['a', 'b']} shots={[
+        { id: 'a', prompt: 'Toy train', t2iImageUrl: 'uploads/selected.png' },
+        { id: 'b', prompt: 'Snow day', t2iImageUrl: 'uploads/second.png' },
+    ]} />);
+    const duration = await screen.findByRole('combobox', { name: 'H3 48G 时长' });
+    fireEvent.change(duration, { target: { value: '5' } });
+    expect(screen.getByText(/多镜 R2V · 5 秒 · 768p/)).toBeVisible();
+    await waitFor(() => expect(formalButton()).toBeEnabled());
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        auto_shutdown: true,
+        items: [
+            expect.objectContaining({ frame_id: 'a', duration: 5, resolution: '768p',
+                reference_image_urls: ['uploads/selected.png'] }),
+            expect.objectContaining({ frame_id: 'b', duration: 5, resolution: '768p',
+                reference_image_urls: ['uploads/second.png'] }),
+        ],
+    })));
+});
+
+it('shows warm instance reuse and allows another formal batch without waiting for release', async () => {
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
+        ...formalStatus,
+        active_batch: formalBatch({ release_status: 'warm', warm_until: Date.now() / 1000 + 300 }),
+        capability: { ...formalStatus.capability, warm_idle_sec: 600 },
+    });
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue(formalResponse);
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} />);
+    await screen.findByText(/实例保温复用中/);
+    expect(screen.getByRole('checkbox', { name: /保温复用/ })).toBeDisabled();
+    expect(formalButton()).toBeEnabled();
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+});

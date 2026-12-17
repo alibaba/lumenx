@@ -114,3 +114,4 @@ python3 docs/agents/tools/check_lumenx_refactor_docs.py
 - F11／F15 H3 预发布真机适配器：[离线运输层回归](../../../../tests/test_xiangongyun_staging_hardware.py) 覆盖默认禁止执行、只读与执行接口分离、实例及合同端点限制，以及使用假 HTTP 回执验证提交、查询原任务和释放读回；未连接真实供应商。
 
 - F11／F15 H3 独立入口：[隔离启动及访问回归](../../../../tests/test_xiangongyun_staging_entry.py) 验证默认不启动、路径与旧库拒绝、未收尾队列不改写、HTTP 路由限制和默认关闭接纳。
+- F11／F15 H3 48 GB 保温复用与多镜：[离线 HTTP、队列与客户端回归](../../../../tests/test_xiangongyun_staging_admission.py) 增加正式 1-10 镜、每镜 5/15 秒、单次冷启动多镜顺序生成、保温期内同实例复用不重开机、旧回执不误释放、保温到期单次释放与释放确认，以及阶段时间戳；[调度配置回归](../../../../tests/test_xiangongyun_scheduler.py) 验证保温时长默认值和上下界；[前端回归](../../../../frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx) 验证多镜逐镜参考图、5 秒选择、保温提示和复用期间可继续提交。供应商仍为替身，不证明真实开机时长或成片质量。

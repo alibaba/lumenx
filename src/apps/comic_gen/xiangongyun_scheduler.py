@@ -19,11 +19,28 @@ from ...models.xiangongyun_comfyui import (
 
 logger = logging.getLogger(__name__)
 PUBLIC = ('batch_id', 'project_id', 'instance_id', 'frame_ids', 'task_ids', 'auto_shutdown',
-          'status', 'current_step', 'release_status', 'completed_count', 'total_count', 'error')
+          'status', 'current_step', 'release_status', 'completed_count', 'total_count', 'error',
+          'warm_until', 'timings')
 # Preinstalled H3 images can take far longer than the 300 s default to finish booting:
 # the same-image instance measured about 1008 s from boot request to running on 2026-12-08.
 COMFY_READY_TIMEOUT_SEC = 1800
 RELEASEABLE_STATES = {'running', 'stopped', 'error', 'failed', 'aborted'}
+DEFAULT_WARM_IDLE_SEC = 600
+MAX_WARM_IDLE_SEC = 3600
+WARM_STATUSES = {'warm', 'warm_reused'}
+SETTLED_RELEASE_STATUSES = {'released', 'not_started'}
+
+
+def warm_idle_sec(env):
+    """Formal ComfyUI warm-hold duration in seconds; 0 disables warm reuse."""
+    raw = env.get(PREFIX + 'WARM_IDLE_SEC') if env is not None else None
+    if raw is None or str(raw).strip() == '':
+        return DEFAULT_WARM_IDLE_SEC
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(value, MAX_WARM_IDLE_SEC))
 
 
 def digest(value):
@@ -109,7 +126,10 @@ class H3Queue:
 
     @staticmethod
     def staging_blocks_admission(row):
-        return row['phase'] != 'done' or row.get('release_status') not in {'released', 'not_started'}
+        settled = SETTLED_RELEASE_STATUSES
+        if row.get('formal_48g') and not row.get('admission_only'):
+            settled = settled | WARM_STATUSES
+        return row['phase'] != 'done' or row.get('release_status') not in settled
 
     def staging_status(self, project, actor):
         with self.db() as db:
@@ -119,7 +139,16 @@ class H3Queue:
         latest = {**self.public(owned[-1]), 'client_request_id': owned[-1]['key']} if owned else None
         return latest, any(self.staging_blocks_admission(row) for row in rows)
 
+    @staticmethod
+    def _timings(row, phase):
+        timings = dict(row.get('timings') or {})
+        timings.setdefault(phase, time.time())
+        return timings
+
     def update(self, row, **fields):
+        new_phase = fields.get('phase')
+        if new_phase is not None and new_phase != row.get('phase') and 'timings' not in fields:
+            fields['timings'] = self._timings(row, new_phase)
         with self.db() as db:
             self.put(db, {**row, **fields})
         row.update(fields)
@@ -136,6 +165,8 @@ class H3Queue:
         staging = bool(row.get('admission_only'))
         if staging != self.admission_only:
             raise H3QueueConflict('批次与队列的执行模式不匹配')
+        row.setdefault('created_at', time.time())
+        row.setdefault('timings', {'admitting': row['created_at']})
         # The Studio directory writer lock excludes other app processes. This
         # lock serializes app requests with admission repair in the worker.
         with self.lock:
@@ -145,6 +176,12 @@ class H3Queue:
                 project_occupied = False
                 for old in self.rows(db):
                     if (row.get('formal_48g') or old.get('formal_48g')) and self.paid_batch_blocks(old):
+                        formal_occupied = True
+                    elif (old.get('formal_48g') and old.get('release_status') == 'warm'
+                          and (not row.get('formal_48g')
+                               or old.get('instance_id') != row.get('requested_instance')
+                               or old.get('actor') != row.get('actor')
+                               or old.get('credential') != row.get('credential'))):
                         formal_occupied = True
                     if staging and self.staging_blocks_admission(old):
                         # Check this after replay so polling or duplicate submission can recover the original receipt.
@@ -177,10 +214,22 @@ class H3Queue:
     def manual_release(self, instance, action):
         with self.lock:
             with self.db() as db:
+                rows = self.rows(db)
                 if any(self.paid_batch_blocks(r) and (r.get('instance_id') == instance or
-                       (r.get('formal_48g') and r.get('requested_instance') == instance)) for r in self.rows(db)):
+                       (r.get('formal_48g') and r.get('requested_instance') == instance)) for r in rows):
                     raise H3QueueConflict('该实例已分配给调度任务或释放状态待核验')
-            return action()
+                warm = [r['batch_id'] for r in rows if r.get('formal_48g')
+                        and r.get('release_status') == 'warm' and r.get('instance_id') == instance]
+        result = action()
+        if warm and isinstance(result, dict) and result.get('success') is True:
+            with self.lock, self.db() as db:
+                for row in self.rows(db):
+                    if row['batch_id'] in warm and row.get('release_status') == 'warm':
+                        row.update(phase='observing_release', release_status='release_requested', warm_until=None,
+                                   current_step='等待仙宫云确认释放',
+                                   timings=self._timings(row, 'observing_release'))
+                        self.put(db, row)
+        return result
 
     def task_ids(self):
         with self.db() as db:
@@ -226,6 +275,8 @@ class H3Queue:
                 break
             phase = row['phase']
             if phase == 'done':
+                if row.get('formal_48g') and row.get('release_status') == 'warm':
+                    self.tick_warm(row, resolve)
                 continue
             if phase == 'admitting':
                 with self.lock:
@@ -352,7 +403,8 @@ class H3Queue:
                                    for r in self.rows(db))
                     if not occupied:
                         row.update(instance_id=row['requested_instance'], phase='booting', status='booting',
-                                   current_step='正在启动指定的 H3 48G 实例', release_status='pending')
+                                   current_step='正在检查 H3 48G 实例状态（冷启动可能需要数分钟）',
+                                   release_status='pending', timings=self._timings(row, 'booting'))
                         self.put(db, row)
                 if occupied:
                     self.fail(pipeline, row, '已有在途 H3 批次')
@@ -377,7 +429,8 @@ class H3Queue:
                                    and r['phase'] != 'done' for r in self.rows(db))
                     if not occupied:
                         row.update(instance_id=row['requested_instance'], phase='booting', status='booting',
-                                   current_step='正在启动指定的 H3 灰度实例', release_status='pending')
+                                   current_step='正在启动指定的 H3 灰度实例', release_status='pending',
+                                   timings=self._timings(row, 'booting'))
                         self.put(db, row)
                 if occupied:
                     self.fail(pipeline, row, '灰度实例已有在途任务')
@@ -398,7 +451,9 @@ class H3Queue:
                         if any(r.get('instance_id') == instance['id'] and r['phase'] != 'done' for r in self.rows(db)):
                             continue
                         row = {**row, 'instance_id': instance['id'], 'phase': 'booting', 'status': 'booting',
-                               'current_step': '正在启动已分配的 H3 实例', 'release_status': 'pending' if row['auto_shutdown'] else None}
+                               'current_step': '正在启动已分配的 H3 实例',
+                               'release_status': 'pending' if row['auto_shutdown'] else None,
+                               'timings': self._timings(row, 'booting')}
                         self.put(db, row)
                     self.run(pipeline, row, token, contract, client)
                     break
@@ -484,27 +539,33 @@ class H3Queue:
             if reason:
                 self.fail(pipeline, row, reason)
                 return
-        if not contract.accepts(instance) or instance.get('status') not in STOPPED_STATES:
+        warm_reuse = bool(formal and contract.accepts(instance)
+                          and client.is_formal_48g_instance(instance, datacenter_id=row.get('datacenter_id', 1)))
+        if not contract.accepts(instance) or (instance.get('status') not in STOPPED_STATES and not warm_reuse):
             self.update(row, phase='queued', status='queued', instance_id=None, release_status=None,
                         current_step='候选实例状态变化，等待重新分配')
             return
-        try:
-            if formal:
-                client.boot_instance(iid, formal_48g=True)
-            else:
-                client.boot_instance(iid)
-        except Exception as exc:
-            from ...models.xiangongyun_manager import H3BootStockRejected
-            if isinstance(exc, H3BootStockRejected) and (formal or row.get('pilot') or row.get('admission_only')):
-                self.fail(pipeline, row, '原机房 GPU 库存已变化；不再尝试开机')
-            elif isinstance(exc, H3BootStockRejected):
-                self.update(row, phase='queued', status='queued', instance_id=None, release_status=None,
-                            current_step='等待匹配 GPU 库存')
-            else:
-                self.update(row, status='failed', release_status='release_unconfirmed',
-                            error='开机结果待核验；未提交生成')
-            return
-        self.update(row, phase='checking')
+        if warm_reuse:
+            self.update(row, phase='checking', status='running', formal_boot_observed=True,
+                        reuse_warm=True, current_step='复用保温中的 H3 48G 实例，正在检查推理服务')
+        else:
+            try:
+                if formal:
+                    client.boot_instance(iid, formal_48g=True)
+                else:
+                    client.boot_instance(iid)
+            except Exception as exc:
+                from ...models.xiangongyun_manager import H3BootStockRejected
+                if isinstance(exc, H3BootStockRejected) and (formal or row.get('pilot') or row.get('admission_only')):
+                    self.fail(pipeline, row, '原机房 GPU 库存已变化；不再尝试开机')
+                elif isinstance(exc, H3BootStockRejected):
+                    self.update(row, phase='queued', status='queued', instance_id=None, release_status=None,
+                                current_step='等待匹配 GPU 库存')
+                else:
+                    self.update(row, status='failed', release_status='release_unconfirmed',
+                                error='开机结果待核验；未提交生成')
+                return
+            self.update(row, phase='checking', current_step='等待 H3 实例就绪与 ComfyUI 加载')
         try:
             if row.get('protocol') == 'comfyui':
                 endpoint = client.wait_until_ready(iid, timeout_sec=COMFY_READY_TIMEOUT_SEC, contract=contract,
@@ -586,12 +647,13 @@ class H3Queue:
                         if not self.formal_running(client, contract, iid, instance,
                                                    datacenter_id=row.get('datacenter_id', 1)):
                             raise ValueError('H3 48G 原机房或实例规格已变化；未提交生成')
-                self.update(row, phase='comfy_submitting', current_task=tid, current_step='正在提交 H3 工作流')
+                self.update(row, phase='comfy_submitting', current_task=tid, current_step='正在提交 H3 视频任务')
                 prompt_id = provider.submit(graph)
                 if not prompt_id:
                     raise ValueError('ComfyUI 明确拒绝工作流')
                 try:
-                    self.update(row, phase='comfy_reading', prompt_id=prompt_id, current_step='正在查询 H3 原任务')
+                    self.update(row, phase='comfy_reading', prompt_id=prompt_id,
+                                current_step='H3 视频生成中（GPU 推理约需数分钟，可继续等待）')
                 except Exception as exc:
                     raise H3GenerationUncertain('ComfyUI 回执未能持久化') from exc
             try:
@@ -641,8 +703,16 @@ class H3Queue:
             self.update(row, phase='done', status=status, error=error, current_step='批次结束')
             return
         if row.get('formal_48g'):
+            idle = row.get('warm_idle_sec')
+            if status == 'completed' and type(idle) is int and idle > 0 and row.get('instance_id'):
+                minutes = max(1, (idle + 59) // 60)
+                until = time.time() + idle
+                self.update(row, phase='done', status=status, error=error, release_status='warm',
+                            warm_until=until, formal_boot_observed=True,
+                            current_step=f'已完成，实例保温复用中（最多 {minutes} 分钟），超时自动释放')
+                return
             self.update(row, phase='observing_release', status=status, error=error,
-                        current_step='等待仙宫云确认释放', release_status='release_pending')
+                        current_step='等待仙宫云确认释放', release_status='release_pending', warm_until=None)
             self.observe_release(row, client)
             return
         self.update(row, phase='releasing', status=status, error=error, current_step='批次结束', release_status='releasing')
@@ -671,7 +741,7 @@ class H3Queue:
         if formal and not row.get('formal_boot_observed') and status in RELEASEABLE_STATES | {'shutdown_backing_up'}:
             self.update(row, formal_boot_observed=True)
         if status == 'shutdown' and (not row.get('admission_only') or instance.get('id') == row['instance_id']):
-            self.update(row, phase='done', release_status='released')
+            self.update(row, phase='done', release_status='released', warm_until=None)
         elif row['phase'] == 'releasing':
             self.update(row, phase='observing_release', release_status='release_unconfirmed')
         elif row.get('release_status') == 'release_pending' and status in RELEASEABLE_STATES:
@@ -691,3 +761,43 @@ class H3Queue:
                 self.update(row, release_status='release_failed')
             else:
                 self.update(row, release_status='release_requested')
+
+    def tick_warm(self, row, resolve):
+        """Release a formal warm instance once its idle lease expires or is superseded."""
+        instance_id = row.get('instance_id')
+        if not instance_id:
+            self.update(row, phase='done', release_status='released', warm_until=None)
+            return
+        with self.db() as db:
+            rows = self.rows(db)
+        for other in rows:
+            if other['batch_id'] == row['batch_id']:
+                continue
+            other_instance = other.get('instance_id') or other.get('requested_instance')
+            if (other_instance != instance_id or other.get('actor') != row.get('actor')
+                    or other.get('credential') != row.get('credential')):
+                continue
+            if other['phase'] != 'done':
+                return
+            if (other.get('release_status') == 'warm'
+                    and (other.get('warm_until') or 0) >= (row.get('warm_until') or 0)):
+                # A newer warm lease owns the instance; this receipt is superseded.
+                self.update(row, release_status='warm_reused', warm_until=None)
+                return
+        until = row.get('warm_until')
+        if until is not None and time.time() < float(until):
+            return
+        try:
+            token, env = resolve(row)
+            base = env.get('XIANGONGYUN_OPEN_API_BASE')
+            authorized = bool(token and digest(token) == row['credential']
+                              and base == row.get('management_base'))
+        except Exception:
+            authorized = False
+        if not authorized:
+            self.update(row, current_step='实例保温到期，等待原账号管理凭证释放')
+            return
+        client = XiangongyunClient(token, **({'open_api_base': base} if base else {}))
+        self.update(row, phase='observing_release', release_status='release_pending', warm_until=None,
+                    current_step='实例保温到期，正在释放 GPU', timings=self._timings(row, 'observing_release'))
+        self.observe_release(row, client)

@@ -381,7 +381,6 @@ def test_formal_48g_preflight_only_queries_stock(monkeypatch, formal_48g_instanc
 
 
 @pytest.mark.parametrize("overrides", [
-    {"status": "running"},
     {"status": "stopped"},
     {"gpu_model": "RTX 4090 48G"},
     {"gpu_used": 2},
@@ -394,6 +393,12 @@ def test_formal_48g_preflight_rejects_ineligible_instance(monkeypatch, formal_48
     client = XiangongyunClient("fixture")
     monkeypatch.setattr(client, "list_gpus", lambda: pytest.fail("unexpected stock lookup"))
     assert isinstance(client.formal_48g_preflight({**formal_48g_instance, **overrides}), str)
+
+
+def test_formal_48g_preflight_accepts_running_warm_without_stock_lookup(monkeypatch, formal_48g_instance):
+    client = XiangongyunClient("fixture")
+    monkeypatch.setattr(client, "list_gpus", lambda: pytest.fail("unexpected stock lookup"))
+    assert client.formal_48g_preflight({**formal_48g_instance, "status": "running"}) is None
 
 
 @pytest.mark.parametrize("overrides", [

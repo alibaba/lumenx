@@ -27,6 +27,7 @@ def setup(monkeypatch, tmp_path):
            dict(ENABLED='1', ACTOR='actor', PROJECT='p', INSTANCE='gpu-1',
                 ESTIMATE_CNY='0.15', BATCH_BUDGET_CNY='0.50', DAILY_BUDGET_CNY='1.00').items()}
     env[PREFIX + 'PROFILE'] = str(Path(__file__).resolve().parents[1] / 'config/xiangongyun/h3_comfyui_pinngoo.json')
+    env[PREFIX + 'WARM_IDLE_SEC'] = '0'
     _, contract = batch_contract(env, selected='comfyui')
     (tmp_path / 'ref.png').write_bytes(b'fixture')
     project = Script.model_construct(id='p', owner_user_id='actor', frames=[StoryboardFrame(
@@ -333,7 +334,7 @@ def test_formal_48g_http_and_lifecycle(setup, monkeypatch, tmp_path, outcome):
     s.env[prefix + 'ENABLED'] = '1'
     status = client.get(base + '/status', headers=headers).json()
     assert status['verified'] and status['capability']['admission_open'] and status['balance'] is None, status
-    assert post(items=[item | {'duration': 5}]).status_code == 422
+    assert post(items=[item | {'duration': 10}]).status_code == 422
     assert post(auto_shutdown=False).status_code == 422
     assert post(items=[item | {'reference_image_urls': ['https://invalid.test/ref.png']}]).status_code == 422
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -543,7 +544,7 @@ def test_personal_formal_48g_isolates_accounts_and_recovers_release(setup, monke
     assert post('p', 'actor', 'gpu-two').status_code == 422
     assert post('p', 'actor', 'invalid').status_code == 422
     assert post('p', 'actor', 'reserved').status_code == 422
-    assert post('p', 'actor', 'gpu-one', items=[dict(frame_id='f', duration=5)]).status_code == 422
+    assert post('p', 'actor', 'gpu-one', items=[dict(frame_id='f', duration=10)]).status_code == 422
     assert post('p', 'actor', 'gpu-one', items=[dict(frame_id='f', duration=15,
                                                     reference_image_urls=['https://fake.invalid/ref.png'])]).status_code == 422
     assert post('other', 'actor', 'gpu-one').status_code == 404
@@ -798,3 +799,151 @@ def test_app_owned_staging_lifecycle_routes_two_batches(setup, monkeypatch, tmp_
     assert queue.stop.is_set()
     assert not queue.thread.is_alive()
     s.pipeline.close.assert_called_once()
+
+
+def test_formal_48g_warm_reuse_multishot_and_idle_release(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + key: value for key, value in dict(ENABLED='1', ACTOR='actor', PROJECT='p', INSTANCE='gpu-1').items()})
+    s.env[PREFIX + 'WARM_IDLE_SEC'] = '600'
+    s.provider.get_balance = s.forbidden
+    s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center])]
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.formal_48g_stocked_datacenters = lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    s.provider.formal_48g_stock_blocker = lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    project = s.pipeline.get_script.return_value
+    project.frames.append(StoryboardFrame(id='g', scene_id='', video_prompt='Second', rendered_image_url='ref2.png'))
+    (tmp_path / 'ref2.png').write_bytes(b'fixture-two')
+    calls = []
+
+    def boot(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        calls.append('boot')
+        s.instance.update(status='running', gpu_model='RTX 4090 D 48G')
+
+    def wait_ready(instance, **kwargs):
+        assert kwargs['timeout_sec'] == scheduler.COMFY_READY_TIMEOUT_SEC
+        return 'https://comfy.invalid'
+
+    def release(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        calls.append('release')
+        s.instance['status'] = 'shutdown_backing_up'
+        return {'success': True}
+
+    prepared, prompts = [], []
+
+    class ComfyFixture:
+        def prepare(self, task, images):
+            prepared.append((task.duration, task.resolution, len(images)))
+            return f'graph-{task.id}'
+
+        def submit(self, graph):
+            assert graph.startswith('graph-')
+            calls.append('prompt')
+            prompts.append(graph)
+            return f'prompt-{len(prompts)}'
+
+        def result(self, receipt):
+            return receipt
+
+        def download(self, descriptor, output):
+            output.write_bytes(descriptor.encode())
+
+    def writeback(project_id, task_id, *, h3_execute, h3_dimensions, **kwargs):
+        assert project_id == 'p' and h3_dimensions == [1344, 768]
+        task = next(task for task in project.video_tasks if task.id == task_id)
+        output = tmp_path / f'{task_id}.mp4'
+        h3_execute(task, output)
+        assert output.read_bytes().startswith(b'prompt-')
+        task.status = 'completed'
+        task.video_url = output.name
+
+    s.provider.boot_instance = boot
+    s.provider.wait_until_ready = wait_ready
+    s.provider.shutdown_release_gpu = release
+    s.pipeline.process_video_task.side_effect = writeback
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', lambda *_: ComfyFixture())
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'warm.sqlite3')
+    client = TestClient(s.app)
+    base = '/projects/p/xiangongyun'
+    headers = {'Authorization': 'Bearer actor'}
+    resolve = lambda _: ('fixture', s.env.copy())
+
+    first = client.post(base + '/batch_generate', headers=headers, json={
+        'client_request_id': 'warm-first', 'auto_shutdown': True,
+        'items': [dict(frame_id='f', duration=5, resolution='768p'),
+                  dict(frame_id='g', duration=15, resolution='768p')],
+    })
+    assert first.status_code == 200, first.text
+    batch = first.json()['batch_id']
+    assert queue.get(batch)['warm_idle_sec'] == 600
+    assert queue.get(batch)['total_count'] == 2
+    queue.tick(s.pipeline, resolve)
+    queue.tick(s.pipeline, resolve)
+    row = queue.get(batch)
+    assert (row['phase'], row['status'], row['release_status']) == ('done', 'completed', 'warm')
+    assert row['warm_until'] > time.time()
+    assert calls == ['boot', 'prompt', 'prompt']
+    assert prepared == [(5, '768p', 1), (15, '768p', 1)]
+    assert {'queued', 'booting', 'checking', 'comfy_submitting', 'comfy_reading', 'comfy_next', 'done'} <= set(row['timings'])
+    status = client.get(base + '/status', headers=headers).json()
+    assert status['capability']['admission_open'] and status['capability']['warm_idle_sec'] == 600
+    assert status['active_batch']['batch_id'] == batch and status['active_batch']['release_status'] == 'warm'
+
+    second = client.post(base + '/batch_generate', headers=headers, json={
+        'client_request_id': 'warm-second', 'auto_shutdown': True,
+        'items': [dict(frame_id='f', duration=5, resolution='768p')],
+    })
+    assert second.status_code == 200, second.text
+    second_id = second.json()['batch_id']
+    assert queue.get(batch)['release_status'] == 'warm'
+    queue.tick(s.pipeline, resolve)
+    queue.tick(s.pipeline, resolve)
+    assert calls == ['boot', 'prompt', 'prompt', 'prompt']
+    assert queue.get(second_id)['release_status'] == 'warm'
+    assert queue.get(second_id)['reuse_warm'] is True
+    queue.tick(s.pipeline, resolve)
+    assert queue.get(batch)['release_status'] == 'warm_reused'
+
+    queue.update(queue.get(second_id), warm_until=time.time() - 1)
+    queue.tick(s.pipeline, resolve)
+    assert calls == ['boot', 'prompt', 'prompt', 'prompt', 'release']
+    assert queue.get(second_id)['phase'] == 'observing_release'
+    assert queue.get(second_id)['release_status'] == 'release_requested'
+    s.instance['status'] = 'shutdown'
+    queue.tick(s.pipeline, resolve)
+    released = queue.get(second_id)
+    assert (released['phase'], released['release_status'], released['warm_until']) == ('done', 'released', None)
+
+
+def test_personal_formal_status_allows_running_warm_instance_without_stock(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    s.instance.update(status='running', gpu_model='RTX 4090 D 48G', gpu_used=1, data_center_id=1)
+    s.provider.list_instances = lambda: [s.instance]
+    s.provider.formal_datacenter_id = XiangongyunClient.formal_datacenter_id
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.list_gpus = s.forbidden
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal.sqlite3')
+    response = TestClient(s.app).get('/projects/p/xiangongyun/status',
+                                     headers={'Authorization': 'Bearer actor'})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['capability']['personal_formal_48g'] is True
+    assert data['capability']['admission_open'] is True, data
+    assert data['capability']['reservation_blocked'] is False, data
+    assert [(item['id'], item['status']) for item in data['instances']] == [('gpu-1', 'running')]

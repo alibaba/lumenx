@@ -453,15 +453,17 @@ export interface XiangongyunBatchStatus {
     client_request_id?: string;
     status: "admission_held" | "queued" | "booting" | "running" | "completed" | "failed" | "cancelled";
     current_step: string;
-    release_status?: "pending" | "release_pending" | "releasing" | "release_requested" | "not_started" | "released" | "release_failed" | "release_unconfirmed" | "not_owned";
+    release_status?: "pending" | "release_pending" | "releasing" | "release_requested" | "not_started" | "released" | "release_failed" | "release_unconfirmed" | "not_owned" | "warm" | "warm_reused";
     completed_count: number;
     total_count: number;
     error?: string | null;
+    warm_until?: number | null;
+    timings?: Record<string, number>;
 }
 
 export interface XiangongyunServerStatusResponse {
     capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
-        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null };
+        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null; warm_idle_sec?: number };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];

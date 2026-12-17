@@ -4871,7 +4871,10 @@ def _configure_h3_queue(app, pipeline):
                 return None, env
             return (env.get("XIANGONGYUN_ACCESS_TOKEN") or env.get("XIANGONG_ACCESS_TOKEN"), env)
         actor = row["actor"]
-        cleanup = row.get("formal_48g") and row["phase"] in {"checking", "releasing", "observing_release"}
+        cleanup = row.get("formal_48g") and (
+            row["phase"] in {"checking", "releasing", "observing_release"}
+            or row.get("release_status") in {"warm", "release_pending", "release_requested", "release_unconfirmed"}
+        )
         if not cleanup:
             project = pipeline.read_committed_script(row["project_id"])
             if not _h3_actor_can_execute(platform, project, row["project_id"], actor):
@@ -5064,12 +5067,14 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
         personal_formal_48g_enabled, personal_formal_48g_instance_allowed,
     )
     from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
+    from .xiangongyun_scheduler import warm_idle_sec
 
     queue = request.app.state.h3_queue
     active, blocked = status if status is not None else queue.formal_status(script_id, actor)
     capability = dict(formal_48g=True, protocol="comfyui", admission_open=False,
                       reservation_blocked=blocked, account_bound=False, contract_configured=False,
-                      matching_instance=False, inference_ready=None, standalone=False)
+                      matching_instance=False, inference_ready=None, standalone=False,
+                      warm_idle_sec=warm_idle_sec(env))
     verified = False
     instances = []
     if personal:
@@ -5101,18 +5106,33 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
                 candidates = []
                 for item in client.list_instances():
                     dc = client.formal_datacenter_id(item)
-                    if (dc in datacenters and personal_formal_48g_instance_allowed(env, item.get("id"))
-                            and contract.accepts(item) and client.is_formal_48g_stopped_instance(item, datacenter_id=dc)):
-                        candidates.append((item, dc))
-                stocked = client.formal_48g_stocked_datacenters() if candidates else {}
-                instances = [
-                    {"id": item["id"], "name": str(item.get("name") or item["id"]),
-                     "gpu_model": str(item["gpu_model"]), "status": "shutdown",
-                     "data_center_id": dc, "data_center_name": stocked[dc]}
-                    for item, dc in candidates if dc in stocked
-                ]
+                    if not (dc in datacenters and personal_formal_48g_instance_allowed(env, item.get("id"))
+                            and contract.accepts(item)):
+                        continue
+                    if client.is_formal_48g_instance(item, datacenter_id=dc):
+                        candidates.append((item, dc, True))
+                    elif client.is_formal_48g_stopped_instance(item, datacenter_id=dc):
+                        candidates.append((item, dc, False))
+                stocked = (client.formal_48g_stocked_datacenters()
+                           if any(not running for _, _, running in candidates) else {})
+                instances = []
+                for item, dc, running in sorted(candidates, key=lambda value: not value[2]):
+                    if running:
+                        name = str(item.get("data_center_name") or stocked.get(dc) or f"机房 {dc}")
+                        instances.append({
+                            "id": item["id"], "name": str(item.get("name") or item["id"]),
+                            "gpu_model": str(item["gpu_model"]), "status": "running",
+                            "data_center_id": dc, "data_center_name": name,
+                        })
+                    elif dc in stocked:
+                        instances.append({
+                            "id": item["id"], "name": str(item.get("name") or item["id"]),
+                            "gpu_model": str(item["gpu_model"]), "status": "shutdown",
+                            "data_center_id": dc, "data_center_name": stocked[dc],
+                        })
+                stopped_candidates = any(not running for _, _, running in candidates)
                 blocker = None if instances else (
-                    "兼容实例所在机房的 RTX 4090 D 48G 无可核实库存" if candidates else
+                    "兼容实例所在机房的 RTX 4090 D 48G 无可核实库存" if stopped_candidates else
                     "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
                 )
             else:
@@ -5413,13 +5433,20 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                   not env.get(PREFIX + "PILOT_15S_FRAME") or
                   batch_req.items[0].frame_id != env.get(PREFIX + "PILOT_15S_FRAME")):
         raise HTTPException(status_code=422, detail="H3 15 秒测试仅允许已绑定的 R2V 分镜及幂等键")
-    allowed_durations = (15,) if trial or formal_48g else (5, 15) if staging_queue is not None else (5,)
-    if pilot and (len(batch_req.items) != 1 or not batch_req.auto_shutdown
-                  or not batch_req.client_request_id or batch_req.instance_id not in (None, pilot)
-                  or batch_req.items[0].duration not in allowed_durations or batch_req.items[0].resolution.lower() != "768p"
-                  or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
-        if formal_48g:
-            raise HTTPException(status_code=422, detail="H3 48G 正式入口仅允许单镜 15 秒 1344×768、指定实例及自动释放")
+    allowed_durations = (15,) if trial else (5, 15) if staging_queue is not None else (5,)
+    if formal_48g:
+        if (not batch_req.auto_shutdown or not batch_req.client_request_id
+                or batch_req.instance_id not in (None, pilot)
+                or not 1 <= len(batch_req.items) <= 10
+                or any(item.duration not in (5, 15) or item.resolution.lower() != "768p"
+                       for item in batch_req.items)
+                or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
+            raise HTTPException(status_code=422, detail="H3 48G 正式入口仅允许 1-10 镜、5 或 15 秒 1344×768、指定实例及自动释放")
+    elif pilot and (len(batch_req.items) != 1 or not batch_req.auto_shutdown
+                    or not batch_req.client_request_id or batch_req.instance_id not in (None, pilot)
+                    or batch_req.items[0].duration not in allowed_durations
+                    or batch_req.items[0].resolution.lower() != "768p"
+                    or contract.profile.get("dimensions", {}).get("768p") != [1344, 768]):
         if trial:
             raise HTTPException(status_code=422, detail="H3 15 秒测试仅允许单镜 15 秒 1344×768、指定实例及自动释放")
         if staging_queue is not None:
@@ -5602,7 +5629,9 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
     if getattr(request.app.state, "platform_service", None) is not None:
         row["platform_scoped"] = True
     if formal_48g:
-        row.update(formal_48g=True, fingerprint=fingerprint, management_base=env.get("XIANGONGYUN_OPEN_API_BASE"))
+        from .xiangongyun_scheduler import warm_idle_sec
+        row.update(formal_48g=True, fingerprint=fingerprint, management_base=env.get("XIANGONGYUN_OPEN_API_BASE"),
+                   warm_idle_sec=warm_idle_sec(env))
         if batch_req.formal_mode == "personal":
             row["personal_formal_48g"] = True
     elif pilot:
