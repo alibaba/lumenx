@@ -57,6 +57,9 @@ jobs:
       - name: Build static application
         run: npm run build 2>&1 | tee "$RUNNER_TEMP/lumenx-frontend-reports/build.log"
 
+      - name: Check static export assets
+        run: python3 -I ../scripts/check_web_static_export.py ../static > "$RUNNER_TEMP/lumenx-frontend-reports/static-assets.sha256"
+
       - name: Reject new lint diagnostics
         if: always()
         run: node scripts/check-lint-baseline.mjs --output-directory "$RUNNER_TEMP/lumenx-frontend-reports"

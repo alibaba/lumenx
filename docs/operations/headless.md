@@ -80,6 +80,8 @@ server {
 
 页面、API、SSE、媒体与工程包全部通过同源入口。不要直接公开后端端口、设通配代理信任或关闭 Secure cookie。加入负载均衡器/CDN/另一台代理时需重新验证来源 IP 和 scheme，不原样套用。Nginx 应用配置前先做语法检查；配置语义参考 [官方 proxy 文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)，现场仍需实际验收。
 
+发布独立 `/static/` 站点时，先在暂存目录解包，运行 `python3 -I scripts/check_web_static_export.py <解包后的静态目录>` 并保存输出的 SHA-256 清单。Webpack 会给纯 CSS chunk 分配 ID，但 JS 加载器会跳过这些 ID。检查应覆盖实际加载的脚本以及相应 CSS。先保留当前入口和静态制品的备份，再发布带哈希的资源，最后原子替换入口文件。上线后用公网 GET 核对入口和清单中的资源状态、类型与字节。
+
 没有域名和 HTTPS 时可以先运行服务器回环检查；这不等于公网会话验收。服务器管理接入方式与产品访问方式是两个独立问题，不能把管理通道成功当作浏览器或桌面已经连接。
 
 ## Docker 配方
