@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 from .models import Script, GenerationStatus, VideoTask, Character, Scene, Prop, StoryboardFrame, Series, PromptConfig, ArtDirection, GlobalAssetLibrary, ModelSettings, AssetUnit, ImageAsset, ImageVariant
 from .models import DialogueAudioOptions, DialogueAudioSnapshot, DubSource, ProviderRequestReceipt, ProviderBatchRequestReceipt, ProviderRequestReceiptMember, MotionReferenceReceipt
+from .models import StoryboardReferenceLimitError, validate_storyboard_reference_count
 from .llm import ScriptProcessor, PolishError
 from .assets import AssetGenerator, AssetGenerationOutputError
 from .storyboard import StoryboardGenerator
@@ -3174,9 +3175,12 @@ class ComicGenPipeline:
                 raise ValueError("reference_image_urls must be a list of text values")
             if single is not None and not isinstance(single, str):
                 raise ValueError("reference_image_url must be text")
-            # Author-attached product/reference images are always explicit inputs.
+            validate_storyboard_reference_count(references)
+            # A render may repeat frame references in its composition. Count
+            # each resolved image once when checking their combined inputs.
             paths = self._storyboard_reference_paths(
                 value for value in [*frame.reference_image_urls, *references, single] if value)
+            validate_storyboard_reference_count(paths)
             options = {
                 "ref_image_paths": paths, "prompt": prompt, "batch_size": batch_size,
                 "size": ASPECT_RATIO_TO_SIZE.get(script.model_settings.storyboard_aspect_ratio, "1024*576"),
@@ -3189,6 +3193,8 @@ class ComicGenPipeline:
             sources = [*dependency["characters"], dependency["scene"], *dependency.get("props", [])]
             implicit_references = list(dict.fromkeys(source[3] for source in sources if source and source[3]))
             serialize_json({"frame": frame.model_dump(), "options": options, "dependency": dependency})
+        except StoryboardReferenceLimitError as exc:
+            raise CommandValidationError(str(exc)) from exc
         except (StorageError, ValueError, TypeError) as exc:
             raise CommandValidationError("Invalid storyboard image inputs") from exc
         live_script = self.scripts.get(script.id)
@@ -3360,6 +3366,8 @@ class ComicGenPipeline:
                 )
                 patch["camera_movement_structured"] = movement
             candidate = StoryboardFrame.model_validate({**frame.model_dump(), **patch})
+            if "reference_image_urls" in patch:
+                validate_storyboard_reference_count(candidate.reference_image_urls)
             if "visual_description" in patch:
                 from .prompt_assembly import assemble_prompt
 
@@ -3407,6 +3415,7 @@ class ComicGenPipeline:
             if not original_frame:
                 raise ValueError(f"Frame {frame_id} not found")
 
+            validate_storyboard_reference_count(original_frame.reference_image_urls)
             # Keep content/media references, with independent nested metadata.
             new_frame = original_frame.model_copy(deep=True)
             new_frame.id = f"frame_{uuid.uuid4().hex[:8]}"

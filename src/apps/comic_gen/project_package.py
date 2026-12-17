@@ -28,6 +28,7 @@ from ...core import project_package_media as package_media
 from .audio import BGM_PRESETS
 from .asset_image_models import AssetImageRequestRecord, studio_image_material_complete
 from .models import AssetUnit, Character, DubSource, GenerationStatus, GlobalAssetLibrary, ImageAsset, ImageVariant, MotionReferenceReceipt, Prop, Scene, Script, Series, VideoTask, VideoVariant
+from .models import StoryboardReferenceLimitError, validate_storyboard_reference_count
 
 PACKAGE_KIND = "lumenx.studio.project"
 PACKAGE_SCHEMA_VERSION = 1
@@ -267,6 +268,10 @@ def prepare_import(
         source_script.asset_image_request_scope_id = None
         source_script.asset_image_requests = []
         for frame in source_script.frames:
+            try:
+                validate_storyboard_reference_count(frame.reference_image_urls)
+            except StoryboardReferenceLimitError as exc:
+                raise ProjectPackageError(str(exc)) from exc
             frame.clear_image_request_for_copy()
         source_assets.asset_image_requests = []
         project_payload["script"] = _dump_model(source_script)

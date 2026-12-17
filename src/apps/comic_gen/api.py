@@ -57,7 +57,10 @@ from .models import (
     ProviderRoutingConfig,
     Script,
     Series,
+    STORYBOARD_FRAME_MAX_REFERENCE_IMAGES,
+    STORYBOARD_REFERENCE_LIMIT_MESSAGE,
     StoryboardFrame,
+    StoryboardReferenceLimitError,
     VideoTask,
 )
 from ...core.compute_routing import (
@@ -2064,6 +2067,7 @@ _PACKAGE_VALIDATION_DETAILS = (
     "Prepared image is stored at another owner", "Prepared frame image belongs to another owner",
     "Prepared frame image has no unique packaged frame", "Variant identity refers to different media",
     "Selected take belongs to a different frame", "Video task points at a different project",
+    STORYBOARD_REFERENCE_LIMIT_MESSAGE,
 ) + tuple(
     f"Prepared {label} {problem}"
     for label in ("three-view image", "reference sheet", "headshot image", "full-body image", "scene image", "prop image")
@@ -6863,7 +6867,7 @@ class UpdateFrameRequest(BaseModel):
     camera_angle: Optional[str] = None
     scene_id: Optional[str] = None
     character_ids: Optional[List[str]] = None
-    reference_image_urls: Optional[List[str]] = None
+    reference_image_urls: Optional[List[str]] = Field(None, max_length=STORYBOARD_FRAME_MAX_REFERENCE_IMAGES)
     duration: Optional[int] = None
     shot_size: Optional[str] = None
     camera_movement_description: Optional[str] = None
@@ -6962,6 +6966,8 @@ def copy_frame(script_id: str, request: CopyFrameRequest,
     try:
         updated_script = pipeline.copy_frame(script_id, request.frame_id, request.insert_at)
         return signed_response(updated_script, runtime=pipeline)
+    except StoryboardReferenceLimitError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except StorageError:

@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.apps.comic_gen import api, pipeline as module
-from src.apps.comic_gen.models import Character, Script, Series, StoryboardFrame
+from src.apps.comic_gen.models import Character, Script, Series, StoryboardFrame, StoryboardReferenceLimitError
 from src.apps.comic_gen.prompt_assembly import assemble_prompt
 from src.utils.json_storage import StorageError
 
@@ -82,6 +82,70 @@ def test_invalid_visual_is_rejected_before_other_fields_change(runtime):
         assert response.status_code == 422
         assert (runtime.data_dir / "projects.json").read_bytes() == before
         runtime.assert_storage_available()
+
+
+def test_reference_image_save_preserves_order_and_rejects_over_limit_atomically(runtime):
+    references = [f"uploads/ref-{index}.png" for index in range(4)]
+    projects_file = runtime.data_dir / "projects.json"
+    app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
+    with TestClient(app) as client:
+        path = "/projects/p/frames/update"
+        command = {"frame_id": "f", "expected_revision": runtime.read_committed_script("p").revision}
+        saved = client.post(path, json={**command, "reference_image_urls": references[:3]})
+        assert saved.status_code == 200, saved.text
+        assert client.get("/projects/p").json()["frames"][0]["reference_image_urls"] == references[:3]
+        command["expected_revision"] = saved.json()["revision"]
+        before = projects_file.read_bytes()
+        rejected = client.post(path, json={**command, "reference_image_urls": references, "dialogue": "do not save"})
+        assert rejected.status_code == 422, rejected.text
+        error = rejected.json()["detail"][0]
+        assert error["loc"] == ["body", "reference_image_urls"]
+        assert error["ctx"]["max_length"] == 3
+        assert projects_file.read_bytes() == before
+        assert runtime.read_committed_script("p").revision == command["expected_revision"]
+        assert runtime.scripts["p"].frames[0].reference_image_urls == references[:3]
+
+        cleared = client.post(path, json={**command, "reference_image_urls": []})
+        assert cleared.status_code == 200, cleared.text
+        assert client.get("/projects/p").json()["frames"][0]["reference_image_urls"] == []
+
+
+@pytest.mark.parametrize("payload", [{}, {"reference_image_urls": None}])
+def test_legacy_reference_list_can_be_read_edited_and_repaired(runtime, payload):
+    references = [f"uploads/ref-{index}.png" for index in range(4)]
+    runtime.scripts["p"].frames[0].reference_image_urls = references
+    runtime._commit_storage("projects.json")
+    app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
+    with TestClient(app) as client:
+        project = client.get("/projects/p").json()
+        assert project["frames"][0]["reference_image_urls"] == references
+        command = {"frame_id": "f", "expected_revision": project["revision"]}
+        edited = client.post("/projects/p/frames/update", json={**command, **payload, "dialogue": "saved"})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["frames"][0]["reference_image_urls"] == references
+        before = (runtime.data_dir / "projects.json").read_bytes()
+        copied = client.post("/projects/p/frames/copy", json={"frame_id": "f"})
+        assert copied.status_code == 422, copied.text
+        assert "at most 3" in copied.json()["detail"]
+        assert (runtime.data_dir / "projects.json").read_bytes() == before
+        repaired = client.post("/projects/p/frames/update", json={
+            **command, "expected_revision": edited.json()["revision"], "reference_image_urls": references[:3],
+        })
+        assert repaired.status_code == 200, repaired.text
+        copied = client.post("/projects/p/frames/copy", json={"frame_id": "f"})
+        assert copied.status_code == 200, copied.text
+        assert [frame["reference_image_urls"] for frame in copied.json()["frames"]] == [references[:3]] * 2
+
+
+def test_pipeline_rejects_oversized_edit_before_mutating_any_fields(runtime):
+    before = (runtime.data_dir / "projects.json").read_bytes()
+    with pytest.raises(StoryboardReferenceLimitError, match="at most 3"):
+        runtime.update_frame(
+            "p", "f", expected_revision=runtime.read_committed_script("p").revision,
+            dialogue="do not save", reference_image_urls=["same.png"] * 4,
+        )
+    assert runtime.scripts["p"].model_dump(mode="json") == json.loads(before)["p"]
+    assert (runtime.data_dir / "projects.json").read_bytes() == before
 
 
 def test_compute_route_tags_are_editable_and_persisted(runtime):

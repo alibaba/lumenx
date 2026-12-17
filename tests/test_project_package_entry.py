@@ -86,6 +86,43 @@ def test_http_package_keeps_unassigned_scene_and_rejects_dangling_scene(tmp_path
         assert client.get(f"/projects/{source.id}/package/export").status_code == 422
 
 
+@pytest.mark.parametrize("count", [0, 3, 4])
+def test_package_import_checks_each_frames_reference_limit_before_writing(tmp_path, count):
+    runtime = _runtime(tmp_path)
+    source = _seed_project(runtime)
+    with TestClient(_app(runtime)) as client:
+        added = client.post(f"/projects/{source.id}/frames", json={"action_description": "Later shot"})
+        assert added.status_code == 200, added.text
+        references = [f"uploads/ref-{index}.png" for index in range(4)]
+        for index, reference in enumerate(references):
+            media = runtime.data_dir / reference
+            media.parent.mkdir(exist_ok=True)
+            media.write_bytes(bytes([index]))
+        frames = runtime.scripts[source.id].frames
+        frames[0].reference_image_urls = references[:3]
+        frames[-1].reference_image_urls = references[:count]
+        runtime._commit_storage("projects.json")
+        package = _export(client, source.id)
+        projects_file = runtime.data_dir / "projects.json"
+        before = projects_file.read_bytes()
+        files_before = sorted(path for path in runtime.data_dir.rglob("*") if path.is_file())
+
+        imported = client.post("/projects/package/import", content=package, headers={"content-type": "application/zip"})
+        if count > 3:
+            assert imported.status_code == 422, imported.text
+            assert "at most 3" in imported.json()["detail"]
+            assert set(runtime.scripts) == {source.id}
+            assert projects_file.read_bytes() == before
+            assert sorted(path for path in runtime.data_dir.rglob("*") if path.is_file()) == files_before
+        else:
+            assert imported.status_code == 200, imported.text
+            saved = runtime.read_committed_script(imported.json()["id"])
+            assert [(runtime.data_dir / ref).read_bytes() for ref in saved.frames[0].reference_image_urls] == [
+                bytes([index]) for index in range(3)
+            ]
+            assert saved.frames[-1].reference_image_urls == saved.frames[0].reference_image_urls[:count]
+
+
 def test_pipeline_export_uses_committed_view_not_live_dirty_state(tmp_path):
     runtime = _runtime(tmp_path)
     source = _seed_project(runtime)
