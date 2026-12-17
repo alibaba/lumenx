@@ -16,7 +16,11 @@ from .provider_tasks import (
     ResolvedCredential,
     validate_result_url,
 )
-from .qwen20_image_contract import QWEN20_IMAGE_CONTRACT_VERSION, qwen20_image_payload
+from .qwen20_image_contract import (
+    QWEN20_IMAGE_CONTRACT_VERSION,
+    QWEN20_IMAGE_MAX_REFERENCES,
+    qwen20_image_payload,
+)
 from .wanx import _dashscope_scope_headers
 
 
@@ -96,15 +100,35 @@ def generate_bound_qwen20_image(
         "Authorization": f"Bearer {credential.secret}",
         "Content-Type": "application/json",
     }
+    elapsed = _generate(credential.scope.base_url, headers, payload, output, max_bytes)
+    return output_path, elapsed
+
+
+def generate_storyboard_qwen20_image(
+    prompt: str, output_path: str, *, base_url: str, api_key: str, model_name: str,
+    size: str, references: list[str], seed: int | None, watermark: bool,
+    prompt_extend: bool, negative_prompt: str | None,
+) -> tuple[str, float]:
+    """Use the synchronous provider route for inputs outside the frozen Core contract."""
+    if len(references) > QWEN20_IMAGE_MAX_REFERENCES or not all(references):
+        raise ProviderBindingError("Qwen Image 2.0 requires at most three valid references")
+    payload = qwen20_image_payload(prompt, model_name, size, seed, watermark, prompt_extend, negative_prompt)
+    content = payload["input"]["messages"][0]["content"]
+    content[:0] = [{"image": reference} for reference in references]
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    elapsed = _generate(base_url, headers, payload, Path(output_path), 100 * 1024 * 1024)
+    return output_path, elapsed
+
+
+def _generate(base_url: str, headers: dict, payload: dict, output: Path, max_bytes: int) -> float:
     started = time.monotonic()
     result = request_json(
         "POST",
-        credential.scope.base_url.rstrip("/")
-        + "/api/v1/services/aigc/multimodal-generation/generation",
+        base_url.rstrip("/") + "/api/v1/services/aigc/multimodal-generation/generation",
         headers,
         payload,
     )
     url = _single_image(result)
     elapsed = time.monotonic() - started
     download_private(url, output, max_bytes)
-    return output_path, elapsed
+    return elapsed

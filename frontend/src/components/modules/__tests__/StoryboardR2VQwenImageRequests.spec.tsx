@@ -103,6 +103,41 @@ describe('real R2V single-frame Qwen image request route', () => {
         expect(String(vi.mocked(axios.post).mock.calls[0][0])).toContain('/storyboard/render');
         expect(posts()).toHaveLength(0); expect(listStudioAssetImageRequests(owner())).toHaveLength(0);
     });
+    it.each([true, false])('uses the close-up selection and bound prop to decide Core eligibility (shared=%s)', async shared => {
+        Object.assign(server.frames[0], { character_ids: ['c'], prop_ids: ['key'], shot_size: '特写' });
+        Object.assign(server, {
+            characters: [{ id: 'c', name: 'Actor', head_shot: {
+                selected_image_id: 'head', image_variants: [{ id: 'head', url: 'uploads/head.png' }],
+            }, reference_sheet: {
+                selected_image_id: 'sheet', image_variants: [{ id: 'sheet', url: 'https://remote.invalid/sheet.png' }],
+            } }],
+            props: [{ id: 'key', name: 'Key', image_url: shared ? 'uploads/head.png' : 'uploads/key.png' }],
+        });
+        selectCurrent(); page(); fireEvent.click(generate());
+        if (shared) {
+            await waitFor(() => expect(posts()).toHaveLength(1));
+            expect(axios.post).not.toHaveBeenCalled();
+        } else {
+            await waitFor(() => expect(axios.post).toHaveBeenCalled());
+            expect(posts()).toHaveLength(0);
+            expect(listStudioAssetImageRequests(owner())).toHaveLength(0);
+        }
+    });
+    it('renders an author-attached product reference through the explicit-reference route', async () => {
+        server = snapshot(models[0]);
+        server.frames[0].reference_image_urls = ['uploads/product.png'];
+        selectCurrent(); page();
+        fireEvent.click(generate());
+        await waitFor(() => expect(axios.post).toHaveBeenCalled());
+        const renderCall = vi.mocked(axios.post).mock.calls.find(([url]) => String(url).includes('/storyboard/render'));
+        expect(renderCall).toBeTruthy();
+        expect(renderCall![1]).toMatchObject({
+            frame_id: 'f1',
+            composition_data: { reference_image_urls: ['uploads/product.png'] },
+        });
+        expect(posts()).toHaveLength(0);
+        expect(listStudioAssetImageRequests(owner())).toHaveLength(0);
+    });
     it('keeps admission pending until GET and matching committed frame projection', async () => {
         page(); await waitFor(() => expect(generate()).not.toBeDisabled()); fireEvent.click(generate());
         await waitFor(() => expect(posts()).toHaveLength(1));

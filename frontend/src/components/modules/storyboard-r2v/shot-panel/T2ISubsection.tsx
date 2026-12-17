@@ -78,6 +78,10 @@ interface T2ISubsectionProps {
     lastFrameUrl?: string;
     onLastFrameUpload?: (file: File) => Promise<T2IUploadError | void>;
     onLastFrameClear?: () => void;
+    referenceUrls?: string[];
+    maxReferences?: number;
+    onAddReference?: (file: File) => Promise<T2IUploadError | void>;
+    onRemoveReference?: (url: string) => Promise<T2IUploadError | void> | void;
     resolveUrl?: (url: string) => string;
 }
 
@@ -98,6 +102,10 @@ export default function T2ISubsection({
     lastFrameUrl,
     onLastFrameUpload,
     onLastFrameClear,
+    referenceUrls = [],
+    maxReferences = 3,
+    onAddReference,
+    onRemoveReference,
     resolveUrl,
 }: T2ISubsectionProps) {
     const t = useTranslations("storyboardR2V");
@@ -121,6 +129,17 @@ export default function T2ISubsection({
         />
     ) : null;
 
+    const renderReferenceControl = (disabled: boolean) => onAddReference ? (
+        <ReferenceImagesControl
+            t={t}
+            urls={referenceUrls}
+            max={maxReferences}
+            uploadingDisabled={disabled}
+            onAdd={onAddReference}
+            onRemove={onRemoveReference}
+        />
+    ) : null;
+
     if (!stepOneDone) {
         const uploadDisabled = generating;
         return (
@@ -135,31 +154,136 @@ export default function T2ISubsection({
                     onGenerate={onGenerate}
                     onUpload={onUpload}
                 />
+                {renderReferenceControl(uploadDisabled)}
                 {renderLastFrameControl(uploadDisabled)}
             </>
         );
     }
 
     return (
-        <Compact
-            t={t}
-            imageUrls={imageUrls}
-            selectedIndex={selectedIndex}
-            storyboardFrameUrl={storyboardFrameUrl}
-            generating={generating}
-            inFlightTaskId={inFlightTaskId}
-            inFlightStatus={inFlightStatus}
-            promptIsEmpty={promptIsEmpty}
-            generationDisabled={generationDisabled}
-            onSelect={onSelect}
-            onRemove={onRemove}
-            onGenerate={onGenerate}
-            onUpload={onUpload}
-            lastFrameEnabled={lastFrameEnabled}
-            lastFrameUrl={lastFrameUrl}
-            onLastFrameUpload={onLastFrameUpload}
-            onLastFrameClear={onLastFrameClear}
-        />
+        <>
+            <Compact
+                t={t}
+                imageUrls={imageUrls}
+                selectedIndex={selectedIndex}
+                storyboardFrameUrl={storyboardFrameUrl}
+                generating={generating}
+                inFlightTaskId={inFlightTaskId}
+                inFlightStatus={inFlightStatus}
+                promptIsEmpty={promptIsEmpty}
+                generationDisabled={generationDisabled}
+                onSelect={onSelect}
+                onRemove={onRemove}
+                onGenerate={onGenerate}
+                onUpload={onUpload}
+                lastFrameEnabled={lastFrameEnabled}
+                lastFrameUrl={lastFrameUrl}
+                onLastFrameUpload={onLastFrameUpload}
+                onLastFrameClear={onLastFrameClear}
+            />
+            {renderReferenceControl(generating)}
+        </>
+    );
+}
+
+function ReferenceImagesControl({
+    t, urls, max, uploadingDisabled, onAdd, onRemove,
+}: {
+    t: ReturnType<typeof useTranslations>;
+    urls: string[];
+    max: number;
+    uploadingDisabled: boolean;
+    onAdd: (file: File) => Promise<T2IUploadError | void>;
+    onRemove?: (url: string) => Promise<T2IUploadError | void> | void;
+}) {
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const [uploading, setUploading] = useState(false);
+    const [uploadError, setUploadError] = useState<T2IUploadError | null>(null);
+    const atLimit = urls.length >= max;
+
+    const handleFile = async (file: File) => {
+        setUploadError(null);
+        if (atLimit) {
+            setUploadError({ code: "type", detail: t("referenceImagesLimit", { count: max }) });
+            return;
+        }
+        if (!ALLOWED_UPLOAD_TYPES.includes(file.type)) {
+            setUploadError("type");
+            return;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+            setUploadError("size");
+            return;
+        }
+        setUploading(true);
+        try {
+            const result = await onAdd(file);
+            if (result) setUploadError(result);
+        } catch (error) {
+            debugLog.error("Studio", "Reference image upload failed", error);
+            setUploadError("network");
+        } finally {
+            setUploading(false);
+        }
+    };
+
+    return (
+        <div className="px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-glass-border bg-black/20 px-3 py-2">
+                <span className="font-mono text-chrome-sm uppercase tracking-tight text-text-muted">
+                    {t("referenceImagesLabel")}
+                </span>
+                {urls.length === 0 ? (
+                    <span className="font-sans text-body-sm text-text-muted">{t("referenceImagesHint")}</span>
+                ) : (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {urls.map((url, index) => (
+                            <div key={`${url}-${index}`} className="relative h-12 w-12 overflow-hidden rounded border border-glass-border bg-black/30">
+                                <PreviewImage src={url} alt={`reference ${index + 1}`} className="h-full w-full object-cover" noLightbox />
+                                {onRemove ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setUploadError(null); void onRemove(url); }}
+                                        disabled={uploadingDisabled || uploading}
+                                        aria-label={`${t("referenceImagesRemove")} ${index + 1}`}
+                                        title={t("referenceImagesRemove")}
+                                        className="absolute right-0 top-0 grid h-4 w-4 place-items-center bg-black/70 text-text-secondary hover:text-white disabled:opacity-50"
+                                    >
+                                        <X size={10} aria-hidden="true" />
+                                    </button>
+                                ) : null}
+                            </div>
+                        ))}
+                    </div>
+                )}
+                <button
+                    type="button"
+                    onClick={() => inputRef.current?.click()}
+                    disabled={uploadingDisabled || uploading || atLimit}
+                    aria-label={t("referenceImagesAdd")}
+                    className="ml-auto inline-flex min-h-[28px] items-center gap-1.5 rounded-md border border-glass-border bg-black/20 px-2.5 py-1 font-mono text-chrome-sm text-text-secondary transition-colors hover:border-primary/45 hover:text-primary disabled:opacity-50"
+                >
+                    {uploading ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Upload size={12} aria-hidden="true" />}
+                    {t("referenceImagesAdd")}
+                </button>
+                <input
+                    ref={inputRef}
+                    type="file"
+                    accept={ALLOWED_UPLOAD_TYPES.join(",")}
+                    className="sr-only"
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) void handleFile(file);
+                        event.target.value = "";
+                    }}
+                />
+                {uploadError ? (
+                    <p role="alert" className="basis-full font-sans text-body-sm text-status-failed-fg">
+                        {formatUploadError(uploadError, t)}
+                    </p>
+                ) : null}
+            </div>
+        </div>
     );
 }
 

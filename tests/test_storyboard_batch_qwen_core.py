@@ -4,11 +4,13 @@ The real app, Studio service, Core and adapter run; only external HTTP is
 substituted. Synthetic image transport is not live-provider quality evidence.
 """
 
+import base64
 import json
 
 from fastapi.testclient import TestClient
+import pytest
 
-from src.apps.comic_gen.models import StoryboardFrame
+from src.apps.comic_gen.models import Prop, StoryboardFrame
 from tests import test_storyboard_qwen20_core as frames
 from tests import test_studio_core_image_api as http
 from tests import test_studio_core_image_worker as worker
@@ -23,9 +25,9 @@ def test_public_qwen_batch_saves_first_result_then_stops_before_edited_later_inp
         'id': 'f2', 'scene_id': '', 'character_ids': [], 'action_description': 'original second frame',
     }))
     runtime._commit_storage('projects.json')
-    # Batch has always used this component config, not the project picker.
+    # Batch follows the same saved project route as the single-frame picker.
     runtime.config['storyboard'] = {'model': {'params': {
-        'model_name': frames.MODELS[0], 'i2i_model_name': frames.MODELS[0], 'n': 1,
+        'model_name': 'wan2.7-image', 'i2i_model_name': 'wan2.7-image', 'n': 1,
     }}}
     frames.queue_image(transport)
 
@@ -78,9 +80,8 @@ def test_public_qwen_batch_completes_two_frames_after_its_own_revision_changes(r
     runtime._commit_storage('projects.json')
     before_revision = runtime.read_committed_script('p').revision
     assert script.asset_image_request_scope_id is None
-    runtime.config['storyboard'] = {'model': {'params': {
-        'model_name': frames.MODELS[0], 'i2i_model_name': frames.MODELS[0], 'n': 1,
-    }}}
+    script.model_settings.storyboard_aspect_ratio = '9:16'
+    runtime._commit_storage('projects.json')
     responses = []
     for _ in range(2):
         frames.queue_image(transport)
@@ -113,3 +114,70 @@ def test_public_qwen_batch_completes_two_frames_after_its_own_revision_changes(r
         posts = [request for request, _ in transport['calls'] if request.method == 'POST']
         assert len(posts) == 2 and len(transport['calls']) == 4 and not transport['queue']
         assert 'original second frame' in posts[1].body.decode()
+        assert [json.loads(request.body)['parameters']['size'] for request in posts] == ['576*1024'] * 2
+
+
+@pytest.mark.parametrize('entry', ['storyboard/render', 'generate_storyboard'])
+def test_qwen_multi_reference_frames_send_one_synchronous_post(runtime, transport, entry):
+    script = runtime.scripts['p']
+    script.model_settings.i2i_model = 'qwen/qwen-image-2.0-pro#image'
+    script.model_settings.storyboard_aspect_ratio = '9:16'
+    script.characters[0].headshot_image_url = 'uploads/actor.png'
+    script.scenes[0].image_url = 'https://reference.example.test/garden.png'
+    script.props.append(Prop(id='key', name='Key', description='Silver', image_url='https://reference.example.test/key.png'))
+    script.frames[0].prop_ids = ['key']
+    script.frames[0].shot_size = '特写'
+    (runtime.data_dir / 'uploads/actor.png').write_bytes(frames.PNG)
+    runtime._commit_storage('projects.json')
+    frames.queue_image(transport)
+
+    body = {'frame_id': 'f', 'prompt': 'Author prompt'} if entry == 'storyboard/render' else None
+    with TestClient(http.real_app(runtime)) as client:
+        http.enable_fake_key(client.app)
+        result = client.post(f'/projects/p/{entry}', json=body)
+        assert result.status_code == 200, result.text
+        saved = runtime.read_committed_script('p')
+    assert not saved.asset_image_requests
+    assert saved.frames[0].status == 'completed'
+    assert (runtime.data_dir / saved.frames[0].image_url).read_bytes() == frames.PNG
+    submit, download = [call[0] for call in transport['calls']]
+    assert submit.method == 'POST' and submit.url.endswith('/aigc/multimodal-generation/generation')
+    assert 'X-DashScope-Async' not in submit.headers
+    payload = json.loads(submit.body)
+    assert payload['model'] == 'qwen-image-2.0-pro'
+    assert payload['parameters']['size'] == '576*1024'
+    content = payload['input']['messages'][0]['content']
+    assert content[:-1] == [
+        {'image': 'data:image/png;base64,' + base64.b64encode(frames.PNG).decode('ascii')},
+        {'image': script.scenes[0].image_url},
+        {'image': script.props[0].image_url},
+    ]
+    assert 'Alice (red coat)' in content[-1]['text']
+    assert download.method == 'GET' and 'Authorization' not in download.headers
+
+
+def test_qwen_excess_references_are_rejected_before_submission(runtime, transport):
+    before = frames.persisted(runtime)
+    with TestClient(http.real_app(runtime)) as client:
+        result = client.post('/projects/p/storyboard/render', json={
+            'frame_id': 'f', 'prompt': 'Author prompt', 'composition_data': {
+                'reference_image_urls': [f'https://reference.example.test/{i}.png' for i in range(4)],
+            },
+        })
+    assert result.status_code == 422, result.text
+    assert 'at most three' in result.json()['detail']
+    assert not transport['calls']
+    assert frames.persisted(runtime) == before
+
+
+def test_selected_wan_model_does_not_fall_back_on_unpurchased_response(runtime, transport):
+    frames.setup(runtime, 'wan/wan2.7-image#image')
+    transport['queue'] = [frames.response({'code': 'AccessDenied.Unpurchased', 'message': 'Not purchased'}, status=403)]
+    with TestClient(http.real_app(runtime)) as client:
+        http.enable_fake_key(client.app)
+        result = client.post('/projects/p/storyboard/render', json={'frame_id': 'f', 'prompt': 'Author prompt'})
+        assert result.status_code == 200, result.text
+        assert runtime.read_committed_script('p').frames[0].status == 'failed'
+    submit, = [call[0] for call in transport['calls']]
+    assert submit.method == 'POST' and submit.url.endswith('/aigc/image-generation/generation')
+    assert json.loads(submit.body)['model'] == 'wan2.7-image'

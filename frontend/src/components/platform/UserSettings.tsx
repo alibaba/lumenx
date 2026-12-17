@@ -141,7 +141,14 @@ export default function UserSettings() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="#/platform?section=compute"
+              className="glass-button text-xs font-medium text-foreground hover:border-primary/50 flex items-center gap-1.5"
+            >
+              <KeyRound size={14} className="text-primary" />
+              我的供应商凭证
+            </a>
             <button
               type="button"
               onClick={() => {

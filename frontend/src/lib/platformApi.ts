@@ -5,6 +5,12 @@ const TOKEN_KEY = "lumenx_platform_token";
 export type PlatformUser = { id: string; username: string; email?: string | null; role: string };
 export type PlatformSession = { access_token: string; expires_at: string; user: PlatformUser };
 export type ComputeCenterSettings = { endpoint: string; credits_per_yuan: number; key_configured: boolean };
+export type MediaPricing = { provider: string; model: string; media_kind: "image" | "video" | "audio"; pricing_version: string; credits_per_unit: number };
+export type CreditRechargeOrder = {
+  id: string; out_trade_no: string; amount_cents: number; credits: number; credits_per_yuan: number;
+  status: "pending" | "paid" | "closed"; provider: "alipay"; payment_url: string | null;
+  provider_trade_no?: string | null; created_at: string; updated_at: string; paid_at: string | null;
+};
 export type PlatformSkillManifest = { name: string; version: string; title: string; description: string; category: "story" | "shot" | "review" | "sequence"; prompt_template: string; expected_tools: string[]; content_hash: string };
 export type PlatformSkillVersion = { id: string; name: string; version: string; scope: string; owner_id?: string | null; project_id?: string | null; parent_version?: string | null; content_hash: string; status: string; created_at: string };
 export type AdminUser = {
@@ -342,6 +348,9 @@ export const platformApi = {
   estimateCredits: (payload: { provider: string; model: string; prompt_tokens: number; completion_tokens: number }) => request<{ estimated_credits: number; pricing_version: string }>("/credits/estimate", { method: "POST", body: JSON.stringify(payload) }),
   mediaPricing: () => request<Array<{ provider: string; model: string; media_kind: string; pricing_version: string; credits_per_unit: number }>>("/credits/media-pricing"),
   estimateMediaCredits: (payload: { provider: string; model: string; media_kind: string; units: number }) => request<{ estimated_credits: number; pricing_version: string; credits_per_unit: number }>("/credits/media-estimate", { method: "POST", body: JSON.stringify(payload) }),
+  createRechargeOrder: (amount_cents: number) => request<CreditRechargeOrder>("/credits/recharge/orders", { method: "POST", body: JSON.stringify({ amount_cents }) }),
+  rechargeOrder: (orderId: string) => request<CreditRechargeOrder>(`/credits/recharge/orders/${encodeURIComponent(orderId)}`),
+  rechargeOrders: (limit = 20) => request<CreditRechargeOrder[]>(`/credits/recharge/orders?limit=${limit}`),
   reserveCredits: (payload: { estimated_credits: number; generation_id: string; pricing_version: string; idempotency_key: string }) => request<{ reservation_id: string; estimated_credits: number; status: string }>("/credits/reservations", { method: "POST", body: JSON.stringify(payload) }),
   settleCredits: (reservationId: string, actual_credits: number) => request(`/credits/reservations/${reservationId}/settle`, { method: "POST", body: JSON.stringify({ actual_credits }) }),
   releaseCredits: (reservationId: string) => request(`/credits/reservations/${reservationId}/release`, { method: "POST" }),
@@ -361,6 +370,9 @@ export const platformApi = {
   adminComputeCenter: () => request<ComputeCenterSettings>("/admin/compute-center"),
   saveAdminComputeCenter: (payload: { endpoint: string; credits_per_yuan: number; api_key?: string }) =>
     request<ComputeCenterSettings>("/admin/compute-center", { method: "PUT", body: JSON.stringify(payload) }),
+  adminMediaPricing: () => request<MediaPricing[]>("/admin/media-pricing"),
+  saveAdminMediaPricing: (payload: { provider: string; model: string; media_kind: "image" | "video" | "audio"; credits_per_unit: number; pricing_version?: string }) =>
+    request<MediaPricing & { id: string; active: number }>("/admin/media-pricing", { method: "PUT", body: JSON.stringify(payload) }),
   adminGrantCredits: (payload: { user_id: string; amount_credits: number; reason: string; idempotency_key: string }) =>
     request<{ amount_credits: number }>("/admin/credits/grants", { method: "POST", body: JSON.stringify(payload) }),
   adminUpdateRegistrationInvite: (required: boolean) => request<{ registration_invite_required: boolean }>("/admin/settings/registration-invite", { method: "POST", body: JSON.stringify({ required }) }),

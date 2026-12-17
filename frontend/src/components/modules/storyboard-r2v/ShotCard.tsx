@@ -82,6 +82,8 @@ export interface ShotNode {
         direct_r2v?: string[];
     };
     imageUrl?: string;
+    /** Author-attached product/reference images sent when generating this frame's still. */
+    referenceUrls?: string[];
     /** Optional persisted closing frame for Wan3 first/last-frame I2V. */
     lastFrameUrl?: string;
 

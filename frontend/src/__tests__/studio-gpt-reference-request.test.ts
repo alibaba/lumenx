@@ -87,3 +87,23 @@ describe('GPT reference-free remaining asset request admission', () => {
         expect(appAccessFetch).not.toHaveBeenCalled();
     });
 });
+
+describe('platform credit image admission errors', () => {
+    it('surfaces insufficient credits and missing GPT media pricing without resubmitting', async () => {
+        vi.mocked(appAccessFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+            code: 'insufficient_credits', detail: { code: 'insufficient_credits', message: 'insufficient platform credits' },
+        }), { status: 402 }));
+        const unpaid = await submitStudioAssetImageRequest({ ...owner(), input: input(), idFactory: () => 'credit-empty' });
+        expect(unpaid.status).toBe('unknown');
+        expect(unpaid.reason).toBe('平台算力积分不足，请先补充积分或切换为个人凭证');
+        expect(appAccessFetch).toHaveBeenCalledTimes(1);
+        localStorage.clear();
+        vi.mocked(appAccessFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+            code: 'pricing_unavailable', detail: { code: 'pricing_unavailable', message: 'no active media pricing' },
+        }), { status: 422 }));
+        const unpriced = await submitStudioAssetImageRequest({ ...owner(), input: input(), idFactory: () => 'credit-unpriced' });
+        expect(unpriced.status).toBe('unknown');
+        expect(unpriced.reason).toBe('平台图像模型尚未配置积分单价，请联系管理员');
+        expect(appAccessFetch).toHaveBeenCalledTimes(2);
+    });
+});

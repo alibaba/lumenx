@@ -290,6 +290,37 @@ class CharacterAllRequestState(BaseModel):
         return self
 
 
+class PlatformMediaBillingState(BaseModel):
+    """Frozen platform-credit reservation attached to one admitted image request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    schema_version: Literal[1]
+    actor_user_id: AssetImageServerId
+    reservation_id: AssetImageServerId
+    provider: str
+    model: str
+    media_kind: Literal["image"]
+    reserved_units: int = Field(ge=1)
+    settled_units: int | None = Field(default=None, ge=0)
+    status: Literal["reserved", "settled", "released"] = "reserved"
+
+    @field_validator("provider", "model")
+    @classmethod
+    def _price_identity(cls, value: str) -> str:
+        if not value or value.strip() != value or len(value) > 100:
+            raise ValueError("Invalid platform media billing identity")
+        return value
+
+    @model_validator(mode="after")
+    def _settled_units(self):
+        if self.status == "settled" and self.settled_units is None:
+            raise ValueError("Settled image billing requires settled units")
+        if self.settled_units is not None and self.settled_units > self.reserved_units:
+            raise ValueError("Settled image units exceed reservation")
+        return self
+
+
 class AssetImageRequestRecord(BaseModel):
     """Frozen request identity and ordered members stored only at the actual owner."""
 
@@ -314,6 +345,7 @@ class AssetImageRequestRecord(BaseModel):
     base_prompt: str | None = None
     character_all: CharacterAllRequestState | None = None
     byok_identity: list[AssetImageServerId] | None = Field(default=None, min_length=2, max_length=2)  # user ID, credential ID
+    platform_billing: PlatformMediaBillingState | None = None
     input_guard: str
     projection_guard: str
     members: list[AssetImageRequestMember] = Field(min_length=1)
@@ -327,6 +359,8 @@ class AssetImageRequestRecord(BaseModel):
             data.pop("character_all", None)
         if self.byok_identity is None:
             data.pop("byok_identity", None)
+        if self.platform_billing is None:
+            data.pop("platform_billing", None)
         return data
 
     @field_validator("schema_version", mode="before")

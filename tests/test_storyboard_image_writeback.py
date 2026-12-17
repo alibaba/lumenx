@@ -80,6 +80,22 @@ def render_outcome(item):
         return None, error
 
 
+def test_persisted_frame_reference_images_are_sent_to_the_storyboard_renderer(runtime):
+    item, state = runtime
+    revision = item.read_committed_script("p").revision
+    item.update_frame("p", "f", expected_revision=revision,
+                      reference_image_urls=["https://example.test/product.png"])
+    frame = item.read_committed_script("p").frames[0]
+    assert frame.reference_image_urls == ["https://example.test/product.png"]
+
+    item.generate_storyboard_render("p", "f", None, "show the product on the table")
+    assert state.calls[0]["kwargs"]["ref_image_paths"] == ["https://example.test/product.png"]
+
+    revision = item.read_committed_script("p").revision
+    item.update_frame("p", "f", expected_revision=revision, reference_image_urls=[])
+    assert item.read_committed_script("p").frames[0].reference_image_urls == []
+
+
 def test_unrelated_save_during_upload_cannot_publish_private_generated_candidate(runtime):
     item, state = runtime
     entered, release = Event(), Event()
@@ -276,7 +292,10 @@ def test_unrelated_title_and_voice_edits_survive_successful_writeback(runtime):
 
 def test_batch_freezes_membership_but_own_first_commit_does_not_conflict(runtime):
     item, state = runtime
-    item.scripts['p'].frames.append(StoryboardFrame(id='f2', scene_id='', action_description='second'))
+    project = item.scripts['p']
+    project.frames.append(StoryboardFrame(id='f2', scene_id='', action_description='second'))
+    project.model_settings.i2i_model = 'wan/wan2.7-image#image'
+    project.model_settings.storyboard_aspect_ratio = '9:16'
     item._save_data()
 
     def add():
@@ -289,8 +308,67 @@ def test_batch_freezes_membership_but_own_first_commit_does_not_conflict(runtime
     result = item.generate_storyboard('p')
     assert len(state.calls) == 2
     assert [frame.status for frame in result.frames] == [GenerationStatus.COMPLETED, GenerationStatus.COMPLETED, GenerationStatus.PENDING]
-    assert all(call['kwargs']['model_name'] is None for call in state.calls)
+    assert [(call['kwargs']['model_name'], call['kwargs']['size']) for call in state.calls] == [
+        ('wan2.7-image', '576*1024'), ('wan2.7-image', '576*1024'),
+    ]
     assert_paid_files_remain(state)
+
+
+@pytest.mark.parametrize('shot_size,first_image', [('特写', 'face.png'), ('全景', 'body.png'), ('中景', 'sheet.png')])
+def test_single_and_batch_use_saved_ordered_references_and_model(runtime, shot_size, first_image):
+    from src.apps.comic_gen.models import AssetUnit, Prop, Scene
+    item, state = runtime
+    project = item.scripts['p']
+    paths = {}
+    for name in ('face.png', 'body.png', 'sheet.png', 'second.png', 'scene.png', 'prop.png', 'unused.png'):
+        path = item.data_dir / 'uploads' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'synthetic reference')
+        paths[name] = str(path)
+    def unit(name):
+        return AssetUnit(selected_image_id='selected', image_variants=[
+            ImageVariant(id='other', url='uploads/unused.png'),
+            ImageVariant(id='selected', url=f'uploads/{name}'),
+        ])
+    alice = project.characters[0]
+    alice.head_shot = unit('face.png')
+    alice.full_body = unit('body.png')
+    alice.reference_sheet = unit('sheet.png')
+    project.characters.insert(0, Character(id='c2', name='Bob', description='blue coat', reference_sheet=unit('second.png')))
+    project.scenes.append(Scene(id='s', name='room', description='room', image_url='uploads/scene.png'))
+    project.props.extend([
+        Prop(id='key', name='key', description='silver', image_url='uploads/prop.png'),
+        Prop(id='duplicate', name='copy', description='silver', image_url='uploads/prop.png'),
+        Prop(id='unreferenced', name='unused', description='unused', image_url='uploads/unused.png'),
+    ])
+    frame = project.frames[0]
+    frame.character_ids = ['c', 'c2']
+    frame.scene_id = 's'
+    frame.prop_ids = ['key', 'duplicate']
+    frame.shot_size = shot_size
+    project.frames.append(frame.model_copy(update={'id': 'batch'}))
+    project.model_settings.i2i_model = 'wan/wan2.7-image#image'
+    project.model_settings.storyboard_aspect_ratio = '9:16'
+    item._save_data()
+
+    assert render(item).frames[0].status == GenerationStatus.COMPLETED
+    assert item.generate_storyboard('p').frames[1].status == GenerationStatus.COMPLETED
+    expected = [paths[name] for name in (first_image, 'second.png', 'scene.png', 'prop.png')]
+    assert len(state.calls) == 2
+    for call in state.calls:
+        assert call['kwargs']['ref_image_paths'] == expected
+        assert call['kwargs']['model_name'] == 'wan2.7-image'
+        assert call['kwargs']['size'] == '576*1024'
+
+
+def test_explicit_references_keep_authored_order(runtime):
+    item, state = runtime
+    urls = ['https://example.test/z.png', 'https://example.test/a.png']
+    result = item.generate_storyboard_render('p', 'f', {
+        'reference_image_urls': [*urls, urls[0]], 'reference_image_url': 'https://example.test/m.png',
+    }, 'request')
+    assert result.frames[0].status == GenerationStatus.COMPLETED
+    assert state.calls[0]['kwargs']['ref_image_paths'] == [*urls, 'https://example.test/m.png']
 
 
 def test_batch_does_not_refreeze_edited_later_frame(runtime):
@@ -444,10 +522,10 @@ def test_runtime_failed_by_another_save_stops_after_paid_result(runtime, monkeyp
     assert_paid_files_remain(state)
 
 
-@pytest.mark.parametrize('kind', ['character', 'scene'])
+@pytest.mark.parametrize('kind', ['character', 'scene', 'prop'])
 @pytest.mark.parametrize('explicit', [False, True])
 def test_reference_dependency_tracks_only_consumed_channel(runtime, kind, explicit):
-    from src.apps.comic_gen.models import Scene
+    from src.apps.comic_gen.models import Prop, Scene
     item, state = runtime
     source = Path(item.storyboard_generator.output_root) / 'uploads/reference.png'
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -458,9 +536,12 @@ def test_reference_dependency_tracks_only_consumed_channel(runtime, kind, explic
     ])
     if kind == 'character':
         item.scripts['p'].characters[0].three_view_asset = asset
-    else:
+    elif kind == 'scene':
         item.scripts['p'].scenes.append(Scene(id='scene', name='room', description='quiet', image_asset=asset))
         item.scripts['p'].frames[0].scene_id = 'scene'
+    else:
+        item.scripts['p'].props.append(Prop(id='key', name='key', description='silver', image_asset=asset))
+        item.scripts['p'].frames[0].prop_ids = ['key']
     item._save_data()
 
     def change():

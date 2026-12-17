@@ -704,6 +704,8 @@ class StoryboardFrame(BaseModel):
     
     # Composition Data (JSON structure for canvas)
     composition_data: Optional[Dict[str, Any]] = Field(None, description="JSON data representing the canvas composition")
+    # Author-attached product/reference images used when generating this frame's still.
+    reference_image_urls: List[str] = Field(default_factory=list, description="Author-provided local/remote reference image URLs")
 
     # === Storyboard Schema v2: Rich frame fields ===
     duration: Optional[int] = Field(None, description="建议时长（秒）")

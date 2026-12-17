@@ -84,6 +84,7 @@ export interface Character {
     // Reference sheets and full-body artwork retain independent selections.
     // The full-body channel keeps its persisted legacy container name.
     reference_sheet?: AssetUnit;
+    three_views?: AssetUnit;
     full_body?: AssetUnit;
     full_body_request_id?: string | null;
     full_body_motion_request_id?: string | null;
@@ -163,6 +164,7 @@ export interface StoryboardFrame {
     image_asset?: ImageAsset;
     rendered_image_url?: string;
     rendered_image_asset?: ImageAsset;
+    reference_image_urls?: string[];
     last_frame_url?: string | null;
     status?: string;
     locked?: boolean;

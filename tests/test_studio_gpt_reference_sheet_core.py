@@ -1006,3 +1006,61 @@ def test_existing_other_products_keep_bound_gpt_submit_once_and_read_only_replay
         assert len(transport["calls"]) == calls == (1 if unknown else 3)
     assert sum(request.method == "POST" for request, _ in transport["calls"]) == 1
     assert not transport["cli"] and not transport["queue"]
+
+
+def test_platform_gpt_image_requires_pricing_reserves_and_settles_platform_credits(runtime, transport, monkeypatch, tmp_path):
+    import base64
+
+    monkeypatch.setenv("LUMENX_PLATFORM_ENABLED", "true")
+    monkeypatch.setenv("LUMENX_PLATFORM_DB_URL", f"sqlite:///{tmp_path / 'billing-test.db'}")
+    monkeypatch.setenv("LUMENX_PLATFORM_CREDENTIALS_KEY", base64.urlsafe_b64encode(b"y" * 32).decode())
+    monkeypatch.setenv("LUMENX_PLATFORM_REGISTRATION_INVITE_REQUIRED", "false")
+    setup(runtime)
+    app = http.real_app(runtime)
+    platform = app.state.platform_service
+    alice = platform.register("alice", "a" * 12)
+    admin = platform.register("admin", "b" * 12, role="admin")
+    runtime.scripts["p"].owner_user_id = alice["id"]
+    runtime._commit_storage("projects.json")
+    with TestClient(app) as client:
+        configure(app, "http")
+        headers = {"Authorization": "Bearer " + platform.login("alice", "a" * 12)["access_token"]}
+        path = "/projects/p/asset_image_requests"
+        unpriced = client.post(path, headers=headers, json=raw(client_request_id="gpt-credit-unpriced", batch_size=1))
+        assert unpriced.status_code == 422
+        assert unpriced.json()["code"] == "pricing_unavailable"
+        assert not transport["calls"]
+        assert not runtime.read_committed_script("p").asset_image_requests
+
+        platform.set_media_pricing(admin, "mulerouter", "gpt-image-2", "image", 30, "2026-12.1")
+        no_credits = client.post(path, headers=headers, json=raw(client_request_id="gpt-credit-empty", batch_size=1))
+        assert no_credits.status_code == 402
+        assert no_credits.json()["detail"]["code"] == "insufficient_credits"
+        assert not transport["calls"]
+        assert not runtime.read_committed_script("p").asset_image_requests
+
+        platform.grant_credits(admin, alice["id"], 100, "trial", "gpt-image-billing-grant")
+        queue_images(transport, "http", count=2)
+        accepted = client.post(path, headers=headers, json=raw(client_request_id="gpt-credit-ok", batch_size=2))
+        assert accepted.status_code == 200, accepted.text
+        saved = runtime.read_committed_script("p").asset_image_requests[0]
+        billing = saved.platform_billing
+        assert billing is not None
+        assert (billing.actor_user_id, billing.provider, billing.model, billing.media_kind) == (
+            alice["id"], "mulerouter", "gpt-image-2", "image")
+        assert (billing.reserved_units, billing.settled_units, billing.status) == (2, 2, "settled")
+        assert platform.credit_balance(alice)["available_credits"] == 40
+        calls_after_generation = len(transport["calls"])
+        replayed = client.post(path, headers=headers, json=raw(client_request_id="gpt-credit-ok", batch_size=2))
+        assert replayed.status_code == 200
+        assert len(transport["calls"]) == calls_after_generation
+        assert platform.credit_balance(alice)["available_credits"] == 40
+        retained = runtime.read_committed_script("p").asset_image_requests[0]
+        retained.platform_billing = retained.platform_billing.model_copy(update={"status": "reserved", "settled_units": None})
+        runtime._commit_storage("projects.json")
+        reconciled = client.post(path, headers=headers, json=raw(client_request_id="gpt-credit-ok", batch_size=2))
+        assert reconciled.status_code == 200
+        assert platform.credit_balance(alice)["available_credits"] == 40
+        recovered = runtime.read_committed_script("p").asset_image_requests[0].platform_billing
+        assert (recovered.status, recovered.settled_units) == ("settled", 2)
+        assert len(transport["calls"]) == calls_after_generation

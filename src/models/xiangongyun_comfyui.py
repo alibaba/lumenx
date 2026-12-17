@@ -141,24 +141,82 @@ def pilot_instance(env, actor, project):
     return instance
 
 
-def formal_48g_instance(env, actor, project):
+MAX_FORMAL_48G_CONCURRENCY = 5
+
+
+def _valid_instance_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', value))
+
+
+def _formal_48g_pool(env):
     prefix = PREFIX + 'FORMAL_48G_'
-    if not project or project != env.get(prefix + 'PROJECT'):
+    raw = env.get(prefix + 'INSTANCES')
+    if raw is not None and str(raw).strip() != '':
+        if not isinstance(raw, str):
+            raise XiangongyunManagerError('H3 48G 正式实例池配置无效')
+        instances = tuple(part.strip() for part in raw.split(','))
+        if (any(not _valid_instance_id(instance) for instance in instances)
+                or len(set(instances)) != len(instances)
+                or len(instances) > MAX_FORMAL_48G_CONCURRENCY):
+            raise XiangongyunManagerError('H3 48G 正式实例池配置无效')
+        return instances
+    instance = env.get(prefix + 'INSTANCE', '')
+    if not _valid_instance_id(instance):
+        raise XiangongyunManagerError('H3 48G 正式入口未绑定有效实例')
+    return (instance,)
+
+
+def formal_48g_projects(env):
+    prefix = PREFIX + 'FORMAL_48G_'
+    raw = env.get(prefix + 'PROJECTS')
+    if raw is not None and str(raw).strip() != '':
+        if not isinstance(raw, str):
+            return frozenset()
+        return frozenset(project.strip() for project in raw.split(',') if project.strip())
+    project = env.get(prefix + 'PROJECT')
+    return frozenset({project}) if project else frozenset()
+
+
+def formal_48g_scope(env, project):
+    return bool(project and project in formal_48g_projects(env))
+
+
+def formal_48g_instances(env, actor, project):
+    prefix = PREFIX + 'FORMAL_48G_'
+    if not formal_48g_scope(env, project):
         return None
     if not actor or actor != env.get(prefix + 'ACTOR') or env.get(prefix + 'ENABLED') != '1':
         raise XiangongyunManagerError('H3 48G 正式入口已停接或当前账号未获授权')
-    instance = env.get(prefix + 'INSTANCE', '')
-    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', instance):
-        raise XiangongyunManagerError('H3 48G 正式入口未绑定有效实例')
+    instances = _formal_48g_pool(env)
     if pilot_instance(env, actor, project):
         raise XiangongyunManagerError('H3 48G 正式入口与灰度绑定冲突')
-    return instance
+    return instances
+
+
+def formal_48g_instance(env, actor, project):
+    instances = formal_48g_instances(env, actor, project)
+    return instances[0] if instances else None
+
+
+def formal_48g_concurrency_limit(env, *, instances=None, personal=False):
+    prefix = PREFIX + 'FORMAL_48G_'
+    raw = env.get(prefix + 'MAX_CONCURRENCY')
+    if raw is not None and str(raw).strip() != '':
+        try:
+            limit = int(str(raw).strip())
+        except (TypeError, ValueError) as exc:
+            raise XiangongyunManagerError('H3 48G 并发数配置无效') from exc
+        if not 1 <= limit <= MAX_FORMAL_48G_CONCURRENCY:
+            raise XiangongyunManagerError('H3 48G 并发数配置无效')
+    else:
+        limit = min(len(instances), MAX_FORMAL_48G_CONCURRENCY) if instances else 1
+    if instances:
+        limit = min(limit, len(instances))
+    return max(1, limit)
 
 
 def personal_formal_48g_scope(env, project):
-    return bool(project and project not in {
-        env.get(PREFIX + 'FORMAL_48G_PROJECT'), env.get(PREFIX + 'PILOT_PROJECT'),
-    })
+    return bool(project and project not in formal_48g_projects(env) | {env.get(PREFIX + 'PILOT_PROJECT')})
 
 
 def personal_formal_48g_enabled(env, project):
@@ -174,10 +232,13 @@ def personal_formal_48g_datacenters(env):
 
 
 def personal_formal_48g_instance_allowed(env, instance_id):
-    return bool(isinstance(instance_id, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', instance_id)
-                and instance_id not in {
-                    env.get(PREFIX + 'FORMAL_48G_INSTANCE'), env.get(PREFIX + 'PILOT_INSTANCE'),
-                })
+    prefix = PREFIX + 'FORMAL_48G_'
+    reserved = {env.get(PREFIX + 'PILOT_INSTANCE')}
+    for key in ('INSTANCE', 'INSTANCES'):
+        raw = env.get(prefix + key)
+        if isinstance(raw, str):
+            reserved.update(part.strip() for part in raw.split(',') if part.strip())
+    return bool(_valid_instance_id(instance_id) and instance_id not in reserved)
 
 
 def batch_contract(env, protocol=None, *, selected=None):

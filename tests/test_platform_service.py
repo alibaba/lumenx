@@ -124,6 +124,18 @@ def test_media_credit_reservation_uses_pricing_version_and_is_idempotent(tmp_pat
     assert settled["actual_credits"] == 8
 
 
+def test_media_settlement_uses_the_reserved_pricing_version(tmp_path):
+    svc = service(tmp_path)
+    admin = svc.register("admin", "a" * 12, role="admin")
+    creator = svc.register("media-user", "b" * 12)
+    svc.grant_credits(admin, creator["id"], 100, "trial", "media-grant-2")
+    reservation = svc.reserve_media_credits(creator, "dashscope", "wan2.7-image-pro", "image", 3, "img-2", "img-key-2")
+    svc.set_media_pricing(admin, "dashscope", "*", "image", 10, "2026-12.2")
+    assert svc.estimate_media_credits("dashscope", "wan2.7-image-pro", "image", 3)["credits_per_unit"] == 10
+    settled = svc.settle_media_credits(creator, reservation["reservation_id"], 2, provider="dashscope", model="wan2.7-image-pro", media_kind="image")
+    assert settled["actual_credits"] == 8
+
+
 def test_project_scoped_reservation_requires_active_binding_and_preserves_scope(tmp_path):
     svc = service(tmp_path)
     admin = svc.register("admin", "a" * 12, role="admin")

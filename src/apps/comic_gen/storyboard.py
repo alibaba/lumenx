@@ -2,7 +2,7 @@ import os
 import time
 from types import MappingProxyType
 from typing import Callable, Dict, Any, List, Optional
-from .models import StoryboardFrame, Character, Scene, Prop, GenerationStatus, ImageAsset, ImageVariant
+from .models import AssetUnit, StoryboardFrame, Character, Scene, Prop, GenerationStatus, ImageAsset, ImageVariant
 from ...models.image import WanxImageModel
 from ...utils import get_logger
 from ...utils.oss_utils import is_object_key
@@ -11,21 +11,49 @@ from ...utils.json_storage import StorageError
 logger = get_logger(__name__)
 
 
-def storyboard_reference_url(asset):
-    """Keep the legacy image-channel priority shared with input checks."""
-    if isinstance(asset, Character):
-        channels = (asset.three_view_asset, asset.full_body_asset, asset.headshot_asset)
-        fallback = (asset.three_view_image_url or asset.full_body_image_url
-                    or asset.headshot_image_url or asset.avatar_url or asset.image_url)
+def _selected_image_url(channel: AssetUnit | ImageAsset | None) -> str | None:
+    if channel is None:
+        return None
+    if isinstance(channel, ImageAsset):
+        selected_id, variants = channel.selected_id, channel.variants
     else:
-        channels = (asset.image_asset,)
-        fallback = asset.image_url
-    for channel in channels:
-        if channel and channel.selected_id:
-            selected = next((v for v in channel.variants if v.id == channel.selected_id), None)
-            if selected and selected.url:
-                return selected.url
-    return fallback
+        selected_id, variants = channel.selected_image_id, channel.image_variants
+    if selected_id:
+        return next((variant.url for variant in variants if variant.id == selected_id and variant.url), None)
+    return None
+
+
+def storyboard_reference_url(asset: Character | Scene | Prop, shot_size: str | None = None) -> str | None:
+    """Return the saved/selected reference, never an unselected candidate."""
+    if not isinstance(asset, Character):
+        return _selected_image_url(asset.image_asset) or asset.image_url
+
+    head = (asset.head_shot, asset.headshot_asset)
+    body = (asset.full_body, asset.full_body_asset)
+    sheet = (asset.reference_sheet, asset.three_views, asset.three_view_asset)
+    if shot_size in {"大特写", "特写", "近景"}:
+        channels, fallback = (*head, *sheet, *body), (
+            asset.headshot_image_url, asset.avatar_url, asset.three_view_image_url, asset.full_body_image_url,
+        )
+    elif shot_size in {"全景", "远景", "大远景"}:
+        channels, fallback = (*body, *sheet, *head), (
+            asset.full_body_image_url, asset.three_view_image_url, asset.headshot_image_url, asset.avatar_url,
+        )
+    else:
+        channels, fallback = (*sheet, *body, *head), (
+            asset.three_view_image_url, asset.full_body_image_url, asset.headshot_image_url, asset.avatar_url,
+        )
+    return next((url for channel in channels if (url := _selected_image_url(channel))), None) or next(
+        (url for url in (*fallback, asset.image_url) if url), None,
+    )
+
+
+def _direct_storyboard_reference_urls(frame, characters, scene):
+    by_character = {asset.id: asset for asset in characters}
+    assets = [by_character[key] for key in frame.character_ids if key in by_character]
+    if scene is not None:
+        assets.append(scene)
+    return [url for asset in assets if (url := storyboard_reference_url(asset, frame.shot_size))]
 
 
 def prepare_storyboard_prompt(frame: StoryboardFrame, characters: List[Character], scene: Optional[Scene], prompt: Optional[str]) -> str:
@@ -155,51 +183,19 @@ class StoryboardGenerator:
         # Default size for storyboard (landscape)
         effective_size = size or "1024*576"
         
-        # Collect reference image paths from assets
-        asset_ref_paths = []
-        
-        # If frontend provides explicit reference paths, use them directly
-        # Otherwise, auto-collect from characters and scene
-        use_frontend_refs = (ref_image_paths and len(ref_image_paths) > 0) or ref_image_path
-        
-        if use_frontend_refs:
-            # Use only what frontend provided (already selected by user)
-            if ref_image_paths:
-                asset_ref_paths.extend(ref_image_paths)
-            if ref_image_path:
-                asset_ref_paths.append(ref_image_path)
-            logger.info(f"[Storyboard] Using {len(asset_ref_paths)} frontend-provided reference images")
-        else:
-            # Auto-collect from characters and scene (fallback for batch generation)
-            for char_id in frame.character_ids:
-                char = next((c for c in characters if c.id == char_id), None)
-                if char:
-                    # Add character reference image - prioritize selected variant from ImageAsset
-                    target_url = storyboard_reference_url(char)
-                    
-                    if target_url:
-                        if is_object_key(target_url, env=self._env):
-                            asset_ref_paths.append(target_url)
-                        else:
-                            potential_path = self._resolve_output_ref(target_url)
-                            if potential_path and os.path.exists(potential_path):
-                                asset_ref_paths.append(os.path.abspath(potential_path))
-            
-            # Add scene reference image
-            scene_url = None
-            if scene:
-                scene_url = storyboard_reference_url(scene)
-                
-                if scene_url:
-                    if is_object_key(scene_url, env=self._env):
-                        asset_ref_paths.append(scene_url)
-                    else:
-                        potential_path = self._resolve_output_ref(scene_url)
-                        if potential_path and os.path.exists(potential_path):
-                            asset_ref_paths.append(os.path.abspath(potential_path))
-        
-        # Remove duplicates
-        asset_ref_paths = list(set(asset_ref_paths))
+        asset_ref_paths = list(ref_image_paths or ())
+        if ref_image_path:
+            asset_ref_paths.append(ref_image_path)
+        if not asset_ref_paths:
+            # Direct renderer callers can still omit the pre-resolved paths.
+            for url in _direct_storyboard_reference_urls(frame, characters, scene):
+                if is_object_key(url, env=self._env) or url.startswith(("http://", "https://")):
+                    asset_ref_paths.append(url)
+                else:
+                    path = self._resolve_output_ref(url)
+                    if path and os.path.isfile(path):
+                        asset_ref_paths.append(path)
+        asset_ref_paths = list(dict.fromkeys(asset_ref_paths))
         prompt = prepare_storyboard_prompt(frame, characters, scene, prompt)
         
         # Store the optimized prompt
@@ -225,7 +221,11 @@ class StoryboardGenerator:
                 # Pass collected asset paths to model
                 logger.info(f"[Storyboard] Calling model.generate with {len(asset_ref_paths)} reference images using model {model_name or 'default'}")
                 self._check_storage(check_current)
-                self._get_model_for(model_name).generate(prompt, output_path, ref_image_paths=asset_ref_paths, size=effective_size, model_name=model_name)
+                model = self._get_model_for(model_name)
+                model.generate(
+                    prompt, output_path, ref_image_paths=asset_ref_paths, size=effective_size, model_name=model_name,
+                    **({"strict_references": True} if model_name and model is self.model else {}),
+                )
                 self._check_storage(check_current)
                 
                 # Store relative path for frontend serving

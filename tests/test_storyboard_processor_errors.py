@@ -95,6 +95,14 @@ def test_storyboard_prompt_echo_preserves_bilingual_warning(processor):
     assert caught.value.prompt_cn == "原稿" and caught.value.prompt_en == "draft"
 
 
+def test_default_storyboard_prompt_bounds_total_duration_to_script_target(processor):
+    processor.llm.chat.return_value = json.dumps(good_result("analyze"))
+    processor.analyze_to_storyboard("15 秒脚本：主角奔跑", {"characters": [], "scenes": [], "props": []})
+    prompt = processor.llm.chat.call_args.kwargs["messages"][0]["content"]
+    assert "总时长约束" in prompt and "15 秒脚本" in prompt
+    assert "45 秒" in prompt and "总和" in prompt
+
+
 def test_analyze_custom_template_and_action_description_compatibility(processor):
     frames = [{"action_description": "legacy compatible action"}]
     processor.llm.chat.return_value = json.dumps({"frames": frames})

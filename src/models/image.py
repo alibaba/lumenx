@@ -135,6 +135,23 @@ class WanxImageModel(ImageGenModel):
         # model_name is already handled above, remove from kwargs if present
         kwargs.pop('model_name', None)
         
+        strict_references = kwargs.pop('strict_references', False)
+        if strict_references:
+            from .qwen20_image_contract import QWEN20_IMAGE_MAX_REFERENCES, QWEN20_IMAGE_PROVIDER_MODELS
+
+            if final_model_name in QWEN20_IMAGE_PROVIDER_MODELS:
+                from .qwen20_image_http import generate_storyboard_qwen20_image
+
+                if len(all_ref_paths) > QWEN20_IMAGE_MAX_REFERENCES:
+                    raise ValueError("Qwen Image 2.0 accepts at most three reference images")
+                references = [self._resolve_wan26_reference_image(path, final_model_name) for path in all_ref_paths]
+                return generate_storyboard_qwen20_image(
+                    prompt, output_path, base_url=self._dashscope_base_url(), api_key=self._require_api_key(),
+                    model_name=final_model_name, size=size, references=references,
+                    seed=kwargs.pop('seed', None), prompt_extend=kwargs.pop('prompt_extend', True),
+                    watermark=kwargs.pop('watermark', False), negative_prompt=negative_prompt,
+                )
+
         # Determine reference image limit based on model
         if final_model_name.startswith('wan2.7-image') or final_model_name.startswith('qwen-image'):
             ref_limit = 9
@@ -143,6 +160,8 @@ class WanxImageModel(ImageGenModel):
         else:
             ref_limit = 3
         if len(all_ref_paths) > ref_limit:
+            if strict_references:
+                raise ValueError(f"{final_model_name} accepts at most {ref_limit} reference images")
             logger.warning(f"Limiting reference images from {len(all_ref_paths)} to {ref_limit} for model {final_model_name}")
             all_ref_paths = all_ref_paths[:ref_limit]
         
@@ -170,6 +189,7 @@ class WanxImageModel(ImageGenModel):
                     seed=kwargs.pop('seed', None),
                     prompt_extend=kwargs.pop('prompt_extend', True),
                     watermark=kwargs.pop('watermark', False),
+                    strict_references=strict_references,
                 )
             else:
                 # Use SDK for other models
@@ -203,6 +223,7 @@ class WanxImageModel(ImageGenModel):
         seed: int = None,
         prompt_extend: bool = True,
         watermark: bool = False,
+        strict_references: bool = False,
     ) -> str:
         """Generate image using Wan2.7-image / Qwen-image via DashScope async HTTP API."""
         base = self._dashscope_base_url()
@@ -219,6 +240,8 @@ class WanxImageModel(ImageGenModel):
         if ref_image_paths:
             for path in ref_image_paths[:9]:
                 image_input = self._resolve_wan26_reference_image(path, model_name=model_name)
+                if not image_input and strict_references:
+                    raise ValueError("Storyboard reference image could not be resolved")
                 if image_input:
                     content.append({"image": image_input})
         content.append({"text": prompt})
@@ -247,7 +270,6 @@ class WanxImageModel(ImageGenModel):
             payload["parameters"]["seed"] = seed
 
         logger.info(f"Calling {model_name} HTTP API (async)...")
-        logger.info(f"Payload: {payload}")
 
         # Step 1: Create task
         response = requests.post(create_url, headers=headers, json=payload, timeout=120)
@@ -255,7 +277,7 @@ class WanxImageModel(ImageGenModel):
         logger.info(f"Create task response status: {response.status_code}")
         logger.info(f"Create task response body: {response.text[:500]}")
 
-        if response.status_code == 403 and model_name.startswith('wan2.7-image'):
+        if not strict_references and response.status_code == 403 and model_name.startswith('wan2.7-image'):
             try:
                 err_code = response.json().get('code')
             except Exception:

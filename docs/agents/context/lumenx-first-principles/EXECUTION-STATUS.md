@@ -661,8 +661,76 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 改动：`ComputeHub` 按角色分层——所有登录用户可见「供应商凭证（我的）」（个人 BYOK），管理员额外可见「供应商凭证（平台）」（全站兜底密钥）与「系统全局密钥（管理员）」（算力中心端点、积分换算与发放）；非管理员经深链也只会落到个人标签页。`PlatformPortal` 传入 `isAdmin` 并按角色解析 `#/providers` 深链；管理后台同名标签改为「供应商凭证（平台）」；个人页文案说明两层归属。
 - 验证：`AdminComputeTabs.spec.tsx` 覆盖普通用户不见平台级标签、管理员四项标签可见，`vitest` 4 项通过，TypeScript 类型检查通过。真实页面复测：隔离后端（临时 SQLite）+ 前端 3008，真实管理员账号登录后可见四个标签并能加载脱敏的全局密钥表单；真实普通账号登录只见「供应商凭证（我的）」与「仙宫云 H3 GPU 算力」，平台级标签不出现。验证用账号与临时库均在隔离目录，未改动生产数据。
 
+个人中心账户卡片新增「我的供应商凭证」入口。普通用户入口、个人凭证设置和后台标签权限共 6 项前端测试通过，前端类型检查通过。
+
+## 2026-12-13 影伴分镜静帧模型与参考图
+
+- 分支和基线为 `feature/skill-runtime-production` / `23a117c` 工作树。责任文件为 `src/apps/comic_gen/{pipeline,storyboard}.py`、`src/models/{image,qwen20_image_contract,qwen20_image_http}.py`、`frontend/src/components/modules/{StoryboardR2V,StoryboardComposer}.tsx`、`frontend/src/store/projectStore.ts` 及 F10 对应回归和文档。
+- 单帧与批量共用已保存的分镜图模型和画幅，catalog ID 解析为渲染器模型 ID。自动参考按绑定角色、场景、道具排序并去重，角色参考考虑景别，显式参考按提交顺序优先。写回保护覆盖实际使用的角色、场景和道具参考。零张或一张符合条件的本地参考继续走 Qwen Core 原请求读回，其他 Qwen 分镜输入走同步请求，最多三张参考。Wan 2.7 分镜请求拒绝截断或丢弃已传入的参考，未开通时不会自动换型号提交。
+- 验证：隔离后端 265 项通过，含实际公开 API 与假 HTTP 的单帧、批量、有序发送、超限零提交、Wan 未开通单次提交和写回保护。前端 143 项组件回归、34 项请求日志回归及 TypeScript 检查通过。测试使用合成媒体与假供应商回执，待真机小样验证画质和成本。此轮未部署，也未发起付费生成。
+
 ## 2026-12-17 H3 48G 保温复用与多镜提效
 
 - 分支和基线为 `feature/skill-runtime-production` / `e76a89b` 工作树。定位到线上 15 秒 H3 任务每次单镜提交后强制关机释放，重复支付约 2.5–3 分钟冷启动并叠加全局串行占用；线上既有 15 秒任务中位数约 11.9 分钟、5 秒约 5.9 分钟。
 - 正式 H3 48G 入口改为支持 1–10 镜、每镜 5 或 15 秒、1344×768、每镜一张已保存参考图，仍保持单付费批次占用和自动释放。完成批次按 `XIANGONGYUN_H3_COMFYUI_WARM_IDLE_SEC` 保留原实例保温复用（默认 600 秒，0 秒关闭，最多 3600 秒），只允许相同账号、凭证和绑定实例的下一正式批次复用；旧回执不重复释放，保温到期或停接后按原回执单次关机并读回。队列记录阶段时间戳，前端展示保温状态、允许复用提交和 5/15 秒选择。
 - 验证：隔离后端 H3 管理、调度、ComfyUI 与接纳回归 134 项通过；前端 H3 组件与分镜提交回归 71 项通过（其中 H3 组件 15 项）；前端 TypeScript 检查通过。测试使用假供应商、假 ComfyUI 与合成媒体，未连接真实仙宫云或发起付费生成；本轮未部署，真实开机耗时、保温策略成本和线上效果需部署后验证。
+
+## 2026-12-17 H3 时长与平台 GPT 生图提示
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx`、`src/apps/comic_gen/llm.py`、`tests/test_storyboard_processor_errors.py`、`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/lib/studioAssetImageRequest.ts`、`src/apps/comic_gen/api.py`。
+- H3 48G 正式批次不再默认把所有选中镜头统一设为 15 秒：默认跟随各分镜 5/15 秒设置，可显式切换全部 5 秒或全部 15 秒；界面显示成片合计秒数和逐镜分解，提交逐镜时长。分镜提取提示增加目标总时长约束，明确 15 秒脚本不得拆成 45 秒。
+- 平台积分池说明改为默认由平台统一调用、无需绑定第三方账号；GPT Image 2 平台通道或平台凭证未配置时，前端将 422 的 `studio_gpt_image_runtime_not_supported` / `Invalid MuleRun profile` 转为明确提示。上线 GPT Image 2 平台积分生成仍需平台配置 `MULEROUTER_API_KEY` 并接入媒体积分扣费；本次未改生产配置。
+- 验证：前端 H3 定向 Vitest 16 项通过，TypeScript 检查通过；隔离后端 H3 与分镜提取 178 项通过。未部署生产，未发起付费生成。
+
+## 2026-12-17 分镜单帧产品参考图
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/comic_gen/{models,api,pipeline}.py`、`frontend/src/components/modules/StoryboardR2V.tsx`、`frontend/src/components/modules/storyboard-r2v/shot-panel/T2ISubsection.tsx`、`frontend/src/components/modules/storyboard-r2v/{ShotCard,shotNodeHelpers}.ts`、`frontend/src/store/projectStore.ts`、`frontend/src/lib/api.ts` 及对应回归与文案。
+- 分镜帧新增已保存的 `reference_image_urls`，生成面板可上传、移除最多 3 张产品/参考图；上传后通过帧更新命令保存并参与重读，生成时显式传给渲染器。带作者参考图的帧不走 Qwen Core 单参考快路径，改走已有显式参考路径；未上传时保持原路径。
+- 验证：隔离后端 200 项通过；前端相关组件与请求回归 83 项通过、TypeScript 检查通过。未部署生产，未发起付费生成。
+
+## 2026-12-17 平台媒体积分定价管理
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/platform/{service,api}.py`、`tests/test_platform_admin_api.py`、`tests/test_platform_service.py`、`frontend/src/lib/platformApi.ts`、`frontend/src/components/platform/AdminComputeCenter.tsx`、`frontend/src/components/platform/AdminComputeTabs.spec.tsx`。
+- 管理员可在算力设置发布媒体积分单价（供应商、模型或 `*` 默认价、图片/视频/音频、每单位积分、价格版本），写入审计事件并停用同键旧活动版本；同版本同价幂等，同版本改价返回 409。媒体预扣结算改为读取预扣时冻结的价格版本，避免发布新价影响进行中的任务。
+- 验证：隔离后端管理 API 与平台服务 29 项通过；前端管理面板 Vitest 5 项通过、TypeScript 检查通过。此轮仅提供定价管理与估算/结算能力，生成入口的媒体积分预扣与结算接线、GPT 真实单价配置及充值支付通道仍未完成；未部署生产，未发起付费生成。
+
+## 2026-12-17 GPT Image 2 平台积分预扣与结算
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/comic_gen/{api,asset_image_execution,asset_image_models}.py`、`tests/test_studio_gpt_reference_sheet_core.py`、`frontend/src/lib/studioAssetImageRequest.ts`、`frontend/src/__tests__/studio-gpt-reference-request.test.ts`。
+- 平台积分模式下，Studio 的 GPT Image 2 持久化生图请求在接纳提交前按当前媒体定价创建积分预扣；无可用单价返回 422 `pricing_unavailable`，积分不足返回 402 `insufficient_credits`，且不写入请求、不调用供应商。预扣记录随请求持久化，执行完成后按已完成成员数结算，全部未完成且无未知状态时释放；仍有待确认或未决成员时保留预扣等待处理。同客户端请求幂等重放不重复扣费。BYOK 及其他图像模型路径未改动。
+- 前端将积分不足与未配置 GPT 单价映射为明确中文提示。
+- 验证：隔离后端核心图像模型、API、工作线程、HTTP 错误与 GPT 参考图回归 467 项通过；前端图像请求回归 86 项通过、TypeScript 检查通过。仍未接入用户在线充值、阿里云/DashScope 图像扣费、未知状态自动对账与生产部署；未发起付费生成。
+
+## 2026-12-17 平台积分对账与个人算力面板明细
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/comic_gen/asset_image_execution.py`、`tests/test_studio_gpt_reference_sheet_core.py`、`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/components/platform/ComputeHub.spec.tsx`。
+- GPT Image 2 平台积分请求在幂等重放时会核对仍为 `reserved` 的预扣记录：若请求已终态，则按当前成员状态再次执行幂等结算或释放并更新记录，避免“平台已结算但记录未落盘”时长期占用；未决或待确认成员仍保留预扣。个人算力面板新增平台媒体积分单价表和最近积分流水，展示预扣、结算、释放和发放记录。
+- 验证：隔离后端 GPT 参考图与平台扣费回归 123 项通过；前端算力面板与管理后台回归 7 项通过、TypeScript 检查通过。仍未接入用户在线充值、DashScope 图像扣费、供应商配置或生产部署。
+
+## 2026-12-17 DashScope 平台积分扣费开关
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/platform/config.py`、`src/apps/comic_gen/{api,asset_image_execution}.py`、`tests/test_platform_admin_api.py`、`tests/test_studio_core_image_admission.py`、`frontend/src/lib/studioAssetImageRequest.ts` 及对应前端回归。
+- 平台积分生图扣费新增供应商白名单 `LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS`，默认 `mulerouter`，仅对允许供应商的 Studio 持久化生图请求预扣/结算；配置 `dashscope,mulerouter` 后阿里云图像同样走平台积分预扣与冻结价结算。未列入白名单的供应商保持原行为，避免在尚未上线充值通道时阻断存量 DashScope 用户；非法值启动时报错。
+- 前端未配置单价提示改为通用图像模型文案。
+- 验证：隔离后端接纳与平台配置/服务回归 78 项通过；前端 GPT 参考图请求回归 48 项通过、TypeScript 检查通过。此轮未开启生产 DashScope 扣费、未接入在线充值、未部署或发起付费生成。
+
+## 2026-12-17 支付宝扫码充值算力积分
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/platform/{alipay,config,service,api}.py`、`src/apps/platform/migrations/030_credit_recharge_orders.sql`、`tests/test_platform_alipay_recharge.py`、`tests/test_platform_db.py`、`frontend/src/lib/platformApi.ts`、`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/components/platform/ComputeHub.spec.tsx`。
+- 新增充值订单表与用户接口：按当前平台兑换比例（`credits_per_yuan`）创建 `pending` 支付宝电脑网站支付订单并返回 RSA2 签名收银台链接；用户打开支付宝收银台扫码支付后，异步通知携带订单号、金额和交易状态。回调强制校验 RSA2 签名、应用 ID、订单存在性、金额一致性和状态，首次成功交易在单事务内写入充值积分流水并标记已支付，重复通知幂等返回成功；按既有规则为绑定学员的代理结算充值佣金。
+- 支付宝通道仅在配置 `LUMENX_ALIPAY_APP_ID`、`LUMENX_ALIPAY_PRIVATE_KEY`、`LUMENX_ALIPAY_PUBLIC_KEY`、`LUMENX_ALIPAY_NOTIFY_URL` 后启用（可选 `LUMENX_ALIPAY_RETURN_URL`、`LUMENX_ALIPAY_GATEWAY`），缺项或非 HTTPS 配置启动失败；未配置时创建订单返回 503 且前端显示明确提示。个人算力面板新增充值金额、预计积分、打开收银台和支付后刷新到账状态。
+- 验证：隔离平台充值、迁移、服务、管理 API、鉴权与任务修复回归 40 项通过；前端算力面板与管理后台回归 8 项通过、TypeScript 检查通过。未配置生产支付宝商户参数、未部署生产、未发起真实支付；真实签名联调与公网回调需商户参数就绪后进行。
+
+## 2026-12-17 H3 48G 多实例并发调度
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/models/xiangongyun_comfyui.py`、`src/apps/comic_gen/xiangongyun_scheduler.py`、`src/apps/comic_gen/api.py`、`tests/test_xiangongyun_staging_admission.py` 及 H3 API 文档。
+- 新增默认单路、可显式开启至 5 路的正式批次并发。固定入口支持 `FORMAL_48G_INSTANCES` 实例池和 `FORMAL_48G_PROJECTS` 多项目列表；个人与固定入口共享 `FORMAL_48G_MAX_CONCURRENCY`（1–5）。每个在途批次独占不同实例，接纳检查实例与并发容量；并发路径开机后立即返回，不再在等待就绪时阻塞其他队列行。原有单实例同步路径、幂等、保温复用、释放读回、规格核验和未知结果隔离保持兼容。
+- 状态接口返回 `capability.concurrency_limit`；全池占用或达到上限时 `reservation_blocked=true` 并在接纳前返回 409。仍不自动部署实例，5 路需运营预先准备 5 个符合条件的已有实例并承担供应商峰值费用。
+- 验证：隔离 H3 回归 167 项通过（含新增配置、个人 5 批并发与固定 5 实例池并发测试，使用假供应商与假 ComfyUI）；未连接真实仙宫云、未开机、未提交真实生成、未部署生产。
+
+## 2026-12-17 H3 同一项目多批次并发
+
+- 分支和基线为 `feature/skill-runtime-production` / `c08304e` 工作树。责任文件：`src/apps/comic_gen/xiangongyun_scheduler.py`、`src/apps/comic_gen/api.py`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx` 及对应后端/前端回归与 H3 API 文档。
+- 并发上限大于 1 的正式入口现在允许同一项目同时接纳多个批次，每批仍独占一个不同实例；同项目在途批次若选择相同分镜（按 `frame_ids` 交集）在接纳前返回 409，避免重复付费生成与写回冲突。并发上限为 1 的项目占用规则保持不变。批次提交提交任务时容忍同项目并发 H3 批次只追加 `video_tasks` 造成的修订号前进，其他项目改动仍按存储冲突处理。
+- `/status` 新增 `active_batches` 列表（在途、未结算、保温及最新回执），保留 `active_batch` 最新回执；个人实例返回 `available`。分镜页批次栏改为同时展示和轮询多个在途批次，并按 `capability.concurrency_limit` 在容量未满且所选分镜不重叠时继续允许提交。
+- 验证：隔离 H3 候选回归 156 项通过（新增同项目 5 批并发、重叠分镜 409、容量满 409 与 `active_batches` 状态测试，使用假供应商）；`XiangongyunBatchDuration.spec.tsx` 17 项通过，TypeScript 检查通过。未连接真实供应商、未开机、未提交真实生成、未部署生产。

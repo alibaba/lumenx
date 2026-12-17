@@ -12,6 +12,9 @@ import { toast } from "@/store/toastStore";
 import { SINGLE_SHOT_PROMPT } from "@/lib/singleShotPrompt";
 
 const H3_R2V_MODEL = "xiangongyun-h3-r2v";
+const FORMAL_DURATIONS = [5, 15] as const;
+type FormalDurationMode = "shot" | "5" | "15";
+const formalDurationForShot = (duration: unknown): 5 | 15 => Number(duration) === 15 ? 15 : 5;
 const TERMINAL_BATCH_STATES = ["completed", "failed", "cancelled"];
 
 interface XiangongyunBatchBarProps {
@@ -102,11 +105,11 @@ export default function XiangongyunBatchBar({
     const [loadingStatus, setLoadingStatus] = useState(false);
     const [chosenInstanceId, setChosenInstanceId] = useState("");
     const [autoShutdown, setAutoShutdown] = useState(true);
-    const [formalDuration, setFormalDuration] = useState<5 | 15>(15);
+    const [formalDurationMode, setFormalDurationMode] = useState<FormalDurationMode>("shot");
     const [submitting, setSubmitting] = useState(false);
     const [uncertainProject, setUncertainProject] = useState<string | null>(null);
     const [formalPending, setFormalPending] = useState(false);
-    const [activeBatch, setActiveBatch] = useState<XiangongyunBatchStatus | null>(null);
+    const [activeBatches, setActiveBatches] = useState<XiangongyunBatchStatus[]>([]);
     const [shuttingDown, setShuttingDown] = useState(false);
 
     const statusSequence = useRef(0);
@@ -114,7 +117,7 @@ export default function XiangongyunBatchBar({
     const mounted = useRef(false);
     const pendingStagingKey = useRef<string | null>(null);
     const pendingFormalRequest = useRef<IdentifiedBatchRequest | null>(null);
-    const formalBatchId = useRef<string | null>(null);
+    const formalBatchIds = useRef<Set<string>>(new Set());
     const refreshProject = useRef(onRefreshProject);
     refreshProject.current = onRefreshProject;
     const formalScope = JSON.stringify(accountId ? [readEnvironment, projectId, accountId] : [readEnvironment, projectId]);
@@ -127,8 +130,10 @@ export default function XiangongyunBatchBar({
         : instances?.find(instance => instance.id === chosenInstanceId)?.id ?? "";
     const restricted = staging || formal;
     const limit = staging ? 1 : 10;
-    const trackFormalBatch = formal || Boolean(activeBatch && activeBatch.batch_id === formalBatchId.current);
-    const isBatchActive = Boolean(activeBatch && batchInProgress(activeBatch, staging, trackFormalBatch));
+    const formalConcurrencyLimit = formal ? capability?.concurrency_limit ?? 1 : 1;
+    const formalConcurrent = formal && formalConcurrencyLimit > 1;
+    const batchTracked = (batch: XiangongyunBatchStatus) => formal || formalBatchIds.current.has(batch.batch_id);
+    const isBatchActive = activeBatches.some(batch => batchInProgress(batch, staging, batchTracked(batch)));
     const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
     const referenceUrls = (shot: typeof shots[number], r2v: boolean): string[] => {
         const resolved = r2v && resolveReferenceUrls ? resolveReferenceUrls(shot) : (shot.reference_image_urls || []);
@@ -139,18 +144,29 @@ export default function XiangongyunBatchBar({
     const selectedFormalRefs = new Map(formal
         ? selectedShots.map(shot => [shot.id, referenceUrls(shot, true)])
         : []);
+    const selectedFormalDurations = new Map<string, 5 | 15>(formal
+        ? selectedShots.map(shot => [shot.id, formalDurationMode === "shot"
+            ? formalDurationForShot(resolveShotSettings(shot.id)?.duration)
+            : formalDurationForShot(formalDurationMode)])
+        : []);
+    const selectedFormalTotalDuration = Array.from(selectedFormalDurations.values())
+        .reduce((total, duration) => total + duration, 0);
     const formalReferencesReady = formal && selectedShots.length > 0
         && selectedShots.every(shot => {
             const refs = selectedFormalRefs.get(shot.id) ?? [];
             return refs.length === 1 && Boolean(refs[0]?.trim());
         });
     const admissionReady = capability?.admission_open === true && capability.reservation_blocked === false;
+    const selectedInstance = instances?.find(instance => instance.id === formalInstanceId);
+    const selectedActiveOverlap = formalConcurrent && selectedShotIds.some(id =>
+        activeBatches.some(batch => batchInProgress(batch, false, true) && (batch.frame_ids ?? []).includes(id)));
     const canSubmit = Boolean(serverStatus?.verified && capability?.contract_configured && !blockedReason
-        && !submitting && !isBatchActive && !formalPending && uncertainProject !== projectId
+        && !submitting && !(formalConcurrent ? false : isBatchActive) && !formalPending && uncertainProject !== projectId
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
-        && (!personalFormal || Boolean(accountId && formalInstanceId))
+        && (!personalFormal || (Boolean(accountId && formalInstanceId) && selectedInstance?.available !== false))
         && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
-        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL && formalReferencesReady)));
+        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL
+            && formalReferencesReady && !selectedActiveOverlap)));
 
     const refreshServerStatus = useCallback(async () => {
         if (!projectId || !mounted.current) return;
@@ -160,13 +176,22 @@ export default function XiangongyunBatchBar({
             const data = await api.getXiangongyunServerStatus(projectId);
             if (sequence !== statusSequence.current) return;
             setServerStatus(data);
+            const incomingBatches = Array.isArray(data.active_batches)
+                ? [...data.active_batches]
+                : (data.active_batch ? [data.active_batch] : []);
+            if (data.active_batch && !incomingBatches.some(batch => batch.batch_id === data.active_batch!.batch_id)) {
+                incomingBatches.push(data.active_batch);
+            }
             const pendingFormal = pendingFormalRequest.current?.client_request_id ?? formalRequestKey(formalScope);
-            const recovered = Boolean(pendingFormal && data.active_batch?.client_request_id === pendingFormal);
+            const recoveredBatch = pendingFormal
+                ? incomingBatches.find(batch => batch.client_request_id === pendingFormal)
+                : undefined;
+            const recovered = Boolean(recoveredBatch);
             setFormalPending(Boolean(pendingFormal) && !recovered);
-            if (recovered && data.active_batch) {
+            if (recovered && recoveredBatch) {
                 pendingFormalRequest.current = null;
                 if (formalRequestKey(formalScope) === pendingFormal) formalRequestKey(formalScope, null);
-                formalBatchId.current = data.active_batch.batch_id;
+                formalBatchIds.current.add(recoveredBatch.batch_id);
                 refreshProject.current?.();
             }
             onCapability?.({ projectId, automatic: !data.capability?.staging && !data.capability?.formal_48g
@@ -175,7 +200,10 @@ export default function XiangongyunBatchBar({
                 ...(accountId ? { accountId } : {}) });
             if (data.capability?.staging) {
                 const pending = pendingStagingKey.current ?? stagingRequestKey(projectId);
-                if (pending && data.active_batch?.client_request_id === pending) {
+                const matched = pending
+                    ? incomingBatches.find(batch => batch.client_request_id === pending)
+                    : undefined;
+                if (matched) {
                     pendingStagingKey.current = null;
                     stagingRequestKey(projectId, null);
                     setUncertainProject(null);
@@ -183,10 +211,11 @@ export default function XiangongyunBatchBar({
                     setUncertainProject(projectId);
                 }
             }
-            if (data.active_batch) {
-                if (data.capability?.formal_48g) formalBatchId.current = data.active_batch.batch_id;
-                setActiveBatch(data.active_batch);
+            if (data.active_batch) formalBatchIds.current.add(data.active_batch.batch_id);
+            if (data.capability?.formal_48g) {
+                incomingBatches.forEach(batch => formalBatchIds.current.add(batch.batch_id));
             }
+            setActiveBatches(incomingBatches);
         } catch (err: any) {
             if (sequence !== statusSequence.current) return;
             setServerStatus(previous => previous?.capability?.formal_48g ? { ...previous, verified: false } : null);
@@ -209,37 +238,50 @@ export default function XiangongyunBatchBar({
         return () => { statusSequence.current++; clearInterval(interval); };
     }, [refreshServerStatus]);
 
-    // Poll active batch progress
+    // Poll progress for each tracked in-flight batch
     useEffect(() => {
-        if (!activeBatch || (staging || trackFormalBatch ? !batchInProgress(activeBatch, staging, trackFormalBatch)
-            : TERMINAL_BATCH_STATES.includes(activeBatch.status)
-                && !["releasing", "pending"].includes(activeBatch.release_status ?? ""))) {
-            return;
-        }
+        const targets = activeBatches.filter(batch => {
+            const tracked = formal || formalBatchIds.current.has(batch.batch_id);
+            if (staging || tracked) return batchInProgress(batch, staging, tracked);
+            return !TERMINAL_BATCH_STATES.includes(batch.status)
+                || ["releasing", "pending"].includes(batch.release_status ?? "");
+        }).map(batch => batch.batch_id);
+        if (!targets.length) return;
 
         let current = true;
         const pollTimer = setTimeout(async () => {
-            try {
-                const fresh = await api.getXiangongyunBatchStatus(projectId, activeBatch.batch_id);
-                if (!current) return;
-                setActiveBatch(fresh);
-                const completed = fresh.status === "completed" && activeBatch.status !== "completed";
-                const failed = fresh.status === "failed" && activeBatch.status !== "failed";
+            const results = await Promise.all(targets.map(async batchId => {
+                try {
+                    return { batchId, fresh: await api.getXiangongyunBatchStatus(projectId, batchId) };
+                } catch (err) {
+                    console.error("Error polling batch status:", err);
+                    return { batchId, fresh: null };
+                }
+            }));
+            if (!current) return;
+            const freshMap = new Map(results.filter(item => item.fresh).map(item => [item.batchId, item.fresh!]));
+            if (!freshMap.size) return;
+            const previousById = new Map(activeBatches.map(batch => [batch.batch_id, batch]));
+            setActiveBatches(previous => previous.map(batch => freshMap.get(batch.batch_id) ?? batch));
+            let needsServerRefresh = false;
+            for (const [batchId, fresh] of Array.from(freshMap.entries())) {
+                const previous = previousById.get(batchId);
+                if (!previous) continue;
+                const tracked = formal || formalBatchIds.current.has(batchId);
+                const completed = fresh.status === "completed" && previous.status !== "completed";
+                const failed = fresh.status === "failed" && previous.status !== "failed";
                 if (completed) toast.success("仙宫云批次已全部生成完成！");
                 if (failed) toast.error(`仙宫云批次执行失败: ${fresh.error || "未知异常"}`);
                 if (completed || failed) refreshProject.current?.();
-                if (completed || failed || ((staging || trackFormalBatch) && !batchInProgress(fresh, staging, trackFormalBatch))) {
-                    void refreshServerStatus();
+                if (completed || failed || ((staging || tracked) && !batchInProgress(fresh, staging, tracked))) {
+                    needsServerRefresh = true;
                 }
-            } catch (err) {
-                if (!current) return;
-                console.error("Error polling batch status:", err);
-                setActiveBatch(previous => previous ? { ...previous } : previous);
             }
+            if (needsServerRefresh) void refreshServerStatus();
         }, 1500);
 
         return () => { current = false; clearTimeout(pollTimer); };
-    }, [activeBatch, projectId, refreshServerStatus, staging, trackFormalBatch]);
+    }, [activeBatches, projectId, refreshServerStatus, staging, formal]);
 
     const handleBatchGenerate = async () => {
         if (!canSubmit || submissionLock.current) return;
@@ -261,7 +303,7 @@ export default function XiangongyunBatchBar({
                 frame_id: s.id,
                 prompt: s.prompt + (settings?.singleShot ? SINGLE_SHOT_PROMPT : ""),
                 image_url: formal ? "" : s.imageUrl || s.image_url || "",
-                duration: formal ? formalDuration : settings?.duration ?? 5,
+                duration: formal ? selectedFormalDurations.get(s.id) ?? 5 : settings?.duration ?? 5,
                 resolution: formal ? "768p" : settings?.resolution ?? "768p",
                 generation_mode: genMode,
                 // Staging resolves the saved media from the committed frame and prompt tags.
@@ -301,7 +343,7 @@ export default function XiangongyunBatchBar({
             if (formal) {
                 pendingFormalRequest.current = null;
                 if (formalRequestKey(formalScope) === requestId) formalRequestKey(formalScope, null);
-                formalBatchId.current = resp.batch_id;
+                formalBatchIds.current.add(resp.batch_id);
                 setFormalPending(false);
             }
             if (staging) {
@@ -311,7 +353,7 @@ export default function XiangongyunBatchBar({
             }
             if (!mounted.current) return;
             toast.success(`已提交仙宫云批次，包含 ${resp.total_count} 个分镜视频`);
-            setActiveBatch(previous => formal && previous?.batch_id === resp.batch_id ? previous : {
+            const submittedBatch: XiangongyunBatchStatus = {
                 batch_id: resp.batch_id,
                 project_id: projectId,
                 instance_id: resp.instance_id,
@@ -323,6 +365,11 @@ export default function XiangongyunBatchBar({
                 current_step: staging ? "已接纳，等待预发布调度" : "等待兼容的 H3 算力",
                 completed_count: 0,
                 total_count: resp.total_count,
+            };
+            setActiveBatches(previous => {
+                if (!formal) return [submittedBatch];
+                if (previous.some(batch => batch.batch_id === resp.batch_id)) return previous;
+                return [...previous, submittedBatch];
             });
             onBatchSubmitted?.(resp.task_ids);
             onClearSelection();
@@ -389,7 +436,7 @@ export default function XiangongyunBatchBar({
                     <span className="font-semibold text-slate-100">仙宫云算力调度台</span>
                     {restricted ? (
                         <span role="status" className="text-xs text-slate-300">
-                            {formal ? `H3 48G · ${selectedShots.length > 1 ? "多镜" : "单镜"} R2V · ${formalDuration} 秒 · 768p` : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
+                            {formal ? `H3 48G · ${selectedShots.length > 1 ? "多镜" : "单镜"} R2V${selectedShots.length === 0 ? "" : selectedShots.length === 1 ? ` · ${selectedFormalDurations.get(selectedShots[0].id)} 秒` : ` · 共 ${selectedFormalTotalDuration} 秒（${selectedShots.map(shot => selectedFormalDurations.get(shot.id)).join("+")}）`} · 768p` : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
                         </span>
                     ) : serverStatus?.verified ? (
                         <>
@@ -459,47 +506,78 @@ export default function XiangongyunBatchBar({
                     <select className="rounded bg-slate-800 px-2 py-1" value={formalInstanceId}
                         onChange={event => setChosenInstanceId(event.target.value)} disabled={submitting || formalPending}>
                         <option value="" disabled>选择实例</option>
-                        {instances.map(instance => <option key={instance.id} value={instance.id}>{instance.name}{instance.data_center_name ? ` · ${instance.data_center_name}` : ""} ({instance.id})</option>)}
+                        {instances.map(instance => (
+                            <option key={instance.id} value={instance.id} disabled={instance.available === false}>
+                                {instance.name}{instance.data_center_name ? ` · ${instance.data_center_name}` : ""} ({instance.id}){instance.available === false ? " · 使用中" : ""}
+                            </option>
+                        ))}
                     </select>
                 </label>
+            )}
+            {personalFormal && instances && instances.length > 0 && formalInstanceId && selectedInstance?.available === false && (
+                <p role="status">该实例已有在途 H3 任务，请选择其他实例。</p>
+            )}
+            {formalConcurrent && selectedActiveOverlap && (
+                <p role="status">所选分镜已在其他在途 H3 批次中，请等待该批次结束或改选其他分镜。</p>
             )}
             {formal && currentModel !== H3_R2V_MODEL && <p role="status">请选择 H3 R2V 模型。</p>}
             {formal && selectedShotIds.length > 0 && !formalReferencesReady && <p role="status">H3 48G 需要为每个镜头保存一张参考图。</p>}
             {formal && (
-                <label className="my-2 flex flex-wrap items-center gap-2 text-xs text-slate-200">
-                    单镜时长
-                    <select aria-label="H3 48G 时长" className="rounded bg-slate-800 px-2 py-1" value={formalDuration}
-                        onChange={event => setFormalDuration(Number(event.target.value) === 5 ? 5 : 15)}
-                        disabled={submitting || formalPending || isBatchActive}>
-                        <option value={15}>15 秒</option>
-                        <option value={5}>5 秒</option>
-                    </select>
-                </label>
-            )}
-
-            {/* Active Batch Progress Card (if running) */}
-            {isBatchActive && (
-                <div className="my-2 p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between text-xs text-emerald-200 animate-pulse">
-                    <div className="flex items-center gap-2">
-                        <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                        <span><strong>{activeBatch?.status === "queued" ? "批次排队中:" : "批次状态:"}</strong> {activeBatch?.current_step}</span>
-                    </div>
-                    <div className="font-mono font-medium">
-                        进度: {activeBatch?.completed_count ?? 0} / {activeBatch?.total_count ?? 0}
-                    </div>
+                <div className="my-2 flex flex-wrap items-center gap-2 text-xs text-slate-200">
+                    <label className="flex flex-wrap items-center gap-2">
+                        镜头时长
+                        <select aria-label="H3 48G 时长" className="rounded bg-slate-800 px-2 py-1" value={formalDurationMode}
+                            onChange={event => setFormalDurationMode(
+                                event.target.value === "5" ? "5" : event.target.value === "15" ? "15" : "shot")}
+                            disabled={submitting || formalPending || (!formalConcurrent && isBatchActive)}>
+                            <option value="shot">跟随各分镜（自动匹配 5/15 秒）</option>
+                            {FORMAL_DURATIONS.map(duration => (
+                                <option key={duration} value={String(duration)}>全部 {duration} 秒</option>
+                            ))}
+                        </select>
+                    </label>
+                    {selectedShots.length > 0 && (
+                        <span role="status" className="text-slate-400">
+                            成片合计 <strong className="text-emerald-300">{selectedFormalTotalDuration} 秒</strong>
+                            {selectedShots.length > 1 ? `（${selectedShots.map(shot => selectedFormalDurations.get(shot.id)).join(" + ")}）` : ""}
+                            ；H3 48G 仅支持单镜 5 或 15 秒，分镜设置不足 15 秒时按 5 秒生成
+                        </span>
+                    )}
                 </div>
             )}
 
-            {["releasing", "release_requested", "release_pending"].includes(activeBatch?.release_status ?? "") && <p role="status">正在核实仙宫云 GPU 释放状态…</p>}
-            {activeBatch?.release_status === "warm" && (
-                <p role="status">
-                    实例保温复用中{activeBatch.warm_until ? `（约 ${Math.max(1, Math.ceil((activeBatch.warm_until - Date.now() / 1000) / 60))} 分钟内继续提交可直接复用）` : ""}，超时自动释放 GPU。
-                </p>
-            )}
-            {activeBatch?.release_status === "released" && <p role="status">已确认仙宫云 GPU 释放。</p>}
-            {(activeBatch?.release_status === "release_failed" || activeBatch?.release_status === "release_unconfirmed") && (
-                <p role="status">未能确认仙宫云 GPU 释放，请到仙宫云控制台检查。</p>
-            )}
+            {/* Active Batch Progress Cards (one per in-flight batch) */}
+            {activeBatches.filter(batch => batchInProgress(batch, staging, batchTracked(batch))).map(batch => (
+                <div key={batch.batch_id} className="my-2 p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between text-xs text-emerald-200 animate-pulse">
+                    <div className="flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                        <span><strong>{batch.status === "queued" ? "批次排队中:" : "批次状态:"}</strong> {batch.current_step}</span>
+                    </div>
+                    <div className="font-mono font-medium">
+                        进度: {batch.completed_count ?? 0} / {batch.total_count ?? 0}
+                    </div>
+                </div>
+            ))}
+
+            {activeBatches.map(batch => {
+                if (["releasing", "release_requested", "release_pending"].includes(batch.release_status ?? "")) {
+                    return <p key={`${batch.batch_id}-release`} role="status">正在核实仙宫云 GPU 释放状态…</p>;
+                }
+                if (batch.release_status === "warm") {
+                    return (
+                        <p key={`${batch.batch_id}-warm`} role="status">
+                            实例保温复用中{batch.warm_until ? `（约 ${Math.max(1, Math.ceil((batch.warm_until - Date.now() / 1000) / 60))} 分钟内继续提交可直接复用）` : ""}，超时自动释放 GPU。
+                        </p>
+                    );
+                }
+                if (batch.release_status === "released") {
+                    return <p key={`${batch.batch_id}-released`} role="status">已确认仙宫云 GPU 释放。</p>;
+                }
+                if (batch.release_status === "release_failed" || batch.release_status === "release_unconfirmed") {
+                    return <p key={`${batch.batch_id}-unconfirmed`} role="status">未能确认仙宫云 GPU 释放，请到仙宫云控制台检查。</p>;
+                }
+                return null;
+            })}
 
             {/* Selection & Batch Action Row */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs">

@@ -45,14 +45,15 @@ it('uses the normal route, pinned settings, one saved reference and automatic re
     renderWithIntl(<XiangongyunBatchBar {...formalProps} onCapability={onCapability} />);
     const button = await screen.findByRole('button', { name: /提交 H3 48G 批次/ });
     expect(onCapability).toHaveBeenLastCalledWith({ projectId: 'formal-p', automatic: false });
-    expect(screen.getByText(/单镜 R2V · 15 秒 · 768p/)).toBeVisible();
+    expect(screen.getByText(/单镜 R2V · 5 秒 · 768p/)).toBeVisible();
+    expect(screen.getByText(/成片合计/)).toHaveTextContent('成片合计 5 秒');
     expect(screen.getByRole('checkbox', { name: /自动关机/ })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: /自动关机/ })).toBeDisabled();
     fireEvent.click(button);
     await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', {
         items: [{
             frame_id: 'a', prompt: 'Toy train', image_url: '', generation_mode: 'r2v',
-            duration: 15, resolution: '768p', reference_image_urls: ['uploads/selected.png'],
+            duration: 5, resolution: '768p', reference_image_urls: ['uploads/selected.png'],
         }],
         client_request_id: expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i),
         model: 'xiangongyun-h3-r2v', auto_shutdown: true,
@@ -77,7 +78,7 @@ it('requires a choice among personal instances and keeps ambiguous requests scop
     await screen.findByText(/正在核对原批次接纳结果/);
     expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
         formal_mode: 'personal', instance_id: 'gpu-two', auto_shutdown: true,
-        items: [expect.objectContaining({ duration: 15, resolution: '768p' })],
+        items: [expect.objectContaining({ duration: 5, resolution: '768p' })],
     }));
     first.unmount();
     status.mockResolvedValue({
@@ -282,7 +283,33 @@ it('sends the saved active storyboard image as an R2V reference when no asset ta
     }
 });
 
-it('submits multiple formal shots with one saved reference each and allows a 5 second shot', async () => {
+it('follows each shot duration by default and shows the exact total for multiple formal shots', async () => {
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue(formalStatus);
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue({
+        ...formalResponse, total_count: 2, task_ids: ['t1', 't2'],
+    });
+    const shots = [
+        { id: 'a', prompt: 'Toy train', t2iImageUrl: 'uploads/selected.png' },
+        { id: 'b', prompt: 'Snow day', t2iImageUrl: 'uploads/second.png' },
+    ];
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} selectedShotIds={['a', 'b']} shots={shots}
+        resolveShotSettings={(id) => ({ duration: id === 'a' ? 15 : 5, resolution: '1080p' })} />);
+    expect(await screen.findByText(/多镜 R2V · 共 20 秒（15\+5） · 768p/)).toBeVisible();
+    expect(screen.getByText(/成片合计/)).toHaveTextContent('成片合计 20 秒');
+    await waitFor(() => expect(formalButton()).toBeEnabled());
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        auto_shutdown: true,
+        items: [
+            expect.objectContaining({ frame_id: 'a', duration: 15, resolution: '768p',
+                reference_image_urls: ['uploads/selected.png'] }),
+            expect.objectContaining({ frame_id: 'b', duration: 5, resolution: '768p',
+                reference_image_urls: ['uploads/second.png'] }),
+        ],
+    })));
+});
+
+it('allows explicitly overriding every formal shot to a uniform 5 or 15 seconds', async () => {
     vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue(formalStatus);
     const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue({
         ...formalResponse, total_count: 2, task_ids: ['t1', 't2'],
@@ -290,20 +317,14 @@ it('submits multiple formal shots with one saved reference each and allows a 5 s
     renderWithIntl(<XiangongyunBatchBar {...formalProps} selectedShotIds={['a', 'b']} shots={[
         { id: 'a', prompt: 'Toy train', t2iImageUrl: 'uploads/selected.png' },
         { id: 'b', prompt: 'Snow day', t2iImageUrl: 'uploads/second.png' },
-    ]} />);
+    ]} resolveShotSettings={(id) => ({ duration: id === 'a' ? 15 : 3, resolution: '1080p' })} />);
     const duration = await screen.findByRole('combobox', { name: 'H3 48G 时长' });
     fireEvent.change(duration, { target: { value: '5' } });
-    expect(screen.getByText(/多镜 R2V · 5 秒 · 768p/)).toBeVisible();
+    expect(screen.getByText(/共 10 秒（5\+5）/)).toBeVisible();
     await waitFor(() => expect(formalButton()).toBeEnabled());
     fireEvent.click(formalButton());
     await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
-        auto_shutdown: true,
-        items: [
-            expect.objectContaining({ frame_id: 'a', duration: 5, resolution: '768p',
-                reference_image_urls: ['uploads/selected.png'] }),
-            expect.objectContaining({ frame_id: 'b', duration: 5, resolution: '768p',
-                reference_image_urls: ['uploads/second.png'] }),
-        ],
+        items: [expect.objectContaining({ duration: 5 }), expect.objectContaining({ duration: 5 })],
     })));
 });
 
@@ -320,4 +341,41 @@ it('shows warm instance reuse and allows another formal batch without waiting fo
     expect(formalButton()).toBeEnabled();
     fireEvent.click(formalButton());
     await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+});
+
+it('tracks multiple concurrent formal batches in one project and allows a disjoint batch while capacity remains', async () => {
+    const first = formalBatch({
+        batch_id: 'multi-1', frame_ids: ['a'], status: 'running', current_step: '镜头 1 生成中',
+        release_status: undefined, completed_count: 0, total_count: 1,
+    });
+    const second = formalBatch({
+        batch_id: 'multi-2', frame_ids: ['b'], status: 'queued', current_step: '等待兼容的 H3 算力',
+        release_status: undefined, completed_count: 0, total_count: 1,
+    });
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
+        ...formalStatus, active_batch: second, active_batches: [first, second],
+        capability: { ...formalStatus.capability, concurrency_limit: 5 },
+    });
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue({
+        ...formalResponse, batch_id: 'multi-3', task_ids: ['t3'],
+    });
+    const shots = [
+        ...formalProps.shots,
+        { id: 'c', prompt: 'Third shot', t2iImageUrl: 'uploads/third.png' },
+    ];
+    const view = renderWithIntl(<XiangongyunBatchBar {...formalProps} shots={shots} selectedShotIds={['a']} />);
+    await screen.findByText('镜头 1 生成中');
+    expect(screen.getByText('等待兼容的 H3 算力')).toBeVisible();
+    expect(screen.getByText(/所选分镜已在其他在途 H3 批次中/)).toBeVisible();
+    expect(formalButton()).toBeDisabled();
+
+    view.rerender(<XiangongyunBatchBar {...formalProps} shots={shots} selectedShotIds={['c']} />);
+    expect(screen.queryByText(/所选分镜已在其他在途 H3 批次中/)).toBeNull();
+    expect(formalButton()).toBeEnabled();
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        items: [expect.objectContaining({ frame_id: 'c' })],
+    })));
+    expect(screen.getByText('镜头 1 生成中')).toBeVisible();
+    expect(screen.getAllByText(/等待兼容的 H3 算力/)).toHaveLength(2);
 });

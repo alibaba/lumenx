@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import ComputeHub from "./ComputeHub";
 import AdminComputeCenter from "./AdminComputeCenter";
 import WalletSettings from "./WalletSettings";
@@ -9,8 +9,13 @@ vi.mock("./ComputeSettings", () => ({ default: () => <div>个人算力偏好</di
 vi.mock("./XiangongyunSettings", () => ({ default: () => <div>仙宫云独立绑定</div> }));
 vi.mock("@/lib/platformApi", () => ({ platformApi: {
   adminComputeCenter: vi.fn(), saveAdminComputeCenter: vi.fn(), adminUsers: vi.fn(), adminGrantCredits: vi.fn(),
+  adminMediaPricing: vi.fn(), saveAdminMediaPricing: vi.fn(),
   wallet: vi.fn(), transactions: vi.fn(), creditExchangeRate: vi.fn(), convertCredits: vi.fn(),
 } }));
+
+beforeEach(() => {
+  vi.mocked(platformApi.adminMediaPricing).mockResolvedValue([]);
+});
 
 it("keeps platform credentials out of the personal compute hub", () => {
   render(<ComputeHub />);
@@ -70,4 +75,30 @@ it("submits the rate shown in the wallet and asks for confirmation again after a
   expect(platformApi.convertCredits).toHaveBeenCalledWith(10000, 125);
   expect(await screen.findByText(/每 1 元商单收益可兑换 130/)).toBeInTheDocument();
   expect(platformApi.convertCredits).toHaveBeenCalledTimes(1);
+});
+
+it("lets administrators publish and review media credit pricing", async () => {
+  vi.mocked(platformApi.adminComputeCenter).mockResolvedValue({ endpoint: "", credits_per_yuan: 120, key_configured: false });
+  vi.mocked(platformApi.adminMediaPricing)
+    .mockResolvedValueOnce([{ provider: "dashscope", model: "*", media_kind: "image", pricing_version: "2026-10.31.1", credits_per_unit: 4 }])
+    .mockResolvedValueOnce([
+      { provider: "dashscope", model: "*", media_kind: "image", pricing_version: "2026-10.31.1", credits_per_unit: 4 },
+      { provider: "mulerouter", model: "gpt-image-2", media_kind: "image", pricing_version: "2026-12.1", credits_per_unit: 30 },
+    ]);
+  vi.mocked(platformApi.saveAdminMediaPricing).mockResolvedValue({
+    id: "price-1", provider: "mulerouter", model: "gpt-image-2", media_kind: "image",
+    pricing_version: "2026-12.1", credits_per_unit: 30, active: 1,
+  });
+  render(<AdminComputeCenter />);
+  expect(await screen.findByText("2026-10.31.1")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("媒体供应商"), { target: { value: "mulerouter" } });
+  fireEvent.change(screen.getByLabelText("媒体模型"), { target: { value: "gpt-image-2" } });
+  fireEvent.change(screen.getByLabelText("每单位消耗积分"), { target: { value: "30" } });
+  fireEvent.change(screen.getByLabelText("价格版本（可选）"), { target: { value: "2026-12.1" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布媒体定价" }));
+  expect(await screen.findByText(/媒体定价已发布/)).toBeInTheDocument();
+  expect(platformApi.saveAdminMediaPricing).toHaveBeenCalledWith({
+    provider: "mulerouter", model: "gpt-image-2", media_kind: "image", credits_per_unit: 30, pricing_version: "2026-12.1",
+  });
+  expect(await screen.findByText("2026-12.1")).toBeInTheDocument();
 });

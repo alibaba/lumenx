@@ -11,6 +11,7 @@ QWEN20_IMAGE_CONTRACT_VERSION = "provider-qwen20-t2i-bound-http-v1"
 QWEN20_IMAGE_EDIT_CONTRACT_VERSION = "provider-qwen20-i2i-bound-http-v1"
 QWEN20_IMAGE_CONTRACT_VERSIONS = (QWEN20_IMAGE_CONTRACT_VERSION, QWEN20_IMAGE_EDIT_CONTRACT_VERSION)
 QWEN20_IMAGE_REFERENCE_MAX_BYTES = 10 * 1024 * 1024
+QWEN20_IMAGE_MAX_REFERENCES = 3
 QWEN20_IMAGE_PROVIDER_MODELS = frozenset({"qwen-image-2.0", "qwen-image-2.0-pro"})
 _SIZE = re.compile(r"([1-9][0-9]{0,6})\*([1-9][0-9]{0,6})\Z")
 # Local input-memory ceiling, not a claim to count the provider's prompt tokens.

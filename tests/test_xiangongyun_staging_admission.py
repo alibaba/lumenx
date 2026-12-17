@@ -947,3 +947,371 @@ def test_personal_formal_status_allows_running_warm_instance_without_stock(setup
     assert data['capability']['admission_open'] is True, data
     assert data['capability']['reservation_blocked'] is False, data
     assert [(item['id'], item['status']) for item in data['instances']] == [('gpu-1', 'running')]
+
+
+def test_formal_48g_instance_pool_configuration():
+    from src.models.xiangongyun_comfyui import (
+        formal_48g_concurrency_limit, formal_48g_instance, formal_48g_instances,
+        personal_formal_48g_instance_allowed,
+    )
+    from src.models.xiangongyun_manager import XiangongyunManagerError
+
+    prefix = PREFIX + 'FORMAL_48G_'
+    env = {prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor', prefix + 'PROJECT': 'p',
+           prefix + 'INSTANCE': 'gpu-1'}
+    assert formal_48g_instances(env, 'actor', 'p') == ('gpu-1',)
+    assert formal_48g_instance(env, 'actor', 'p') == 'gpu-1'
+    assert formal_48g_instances(env, 'actor', 'other') is None
+    assert formal_48g_concurrency_limit(env, instances=('gpu-1',)) == 1
+    assert formal_48g_concurrency_limit(env, personal=True) == 1
+    pool = ('gpu-1', 'gpu-2', 'gpu-3', 'gpu-4', 'gpu-5')
+    env[prefix + 'INSTANCES'] = ','.join(pool)
+    assert formal_48g_instances(env, 'actor', 'p') == pool
+    assert formal_48g_concurrency_limit(env, instances=pool) == 5
+    env[prefix + 'PROJECTS'] = 'p,p2'
+    from src.models.xiangongyun_comfyui import formal_48g_scope, personal_formal_48g_scope
+    assert formal_48g_scope(env, 'p') and formal_48g_scope(env, 'p2') and not formal_48g_scope(env, 'other')
+    assert not personal_formal_48g_scope(env, 'p2') and personal_formal_48g_scope(env, 'other')
+    env.pop(prefix + 'PROJECTS')
+    env[prefix + 'MAX_CONCURRENCY'] = '3'
+    assert formal_48g_concurrency_limit(env, instances=pool) == 3
+    assert formal_48g_concurrency_limit(env, personal=True) == 3
+    assert personal_formal_48g_instance_allowed(env, 'gpu-3') is False
+    env[prefix + 'MAX_CONCURRENCY'] = '6'
+    with pytest.raises(XiangongyunManagerError, match='并发数'):
+        formal_48g_concurrency_limit(env, instances=pool)
+    env[prefix + 'MAX_CONCURRENCY'] = '2'
+    env[prefix + 'INSTANCES'] = 'gpu-1,gpu-1'
+    with pytest.raises(XiangongyunManagerError, match='实例池'):
+        formal_48g_instances(env, 'actor', 'p')
+    env[prefix + 'INSTANCES'] = ','.join(f'gpu-{i}' for i in range(1, 7))
+    with pytest.raises(XiangongyunManagerError, match='实例池'):
+        formal_48g_instances(env, 'actor', 'p')
+
+
+def test_personal_formal_48g_runs_five_batches_concurrently(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    flag = PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'
+    limit_key = PREFIX + 'FORMAL_48G_MAX_CONCURRENCY'
+    s.env[flag] = '1'
+    s.env[limit_key] = '5'
+    projects = {
+        f'p{i}': Script.model_construct(
+            id=f'p{i}', owner_user_id=f'u{i}', video_tasks=[],
+            frames=[StoryboardFrame(id='f', scene_id='', video_prompt='Train', rendered_image_url='ref.png')])
+        for i in range(1, 7)
+    }
+    s.pipeline.get_script.side_effect = s.pipeline.read_committed_script.side_effect = projects.get
+    s.pipeline.commit_h3_batch_members.side_effect = (
+        lambda pid, _revision, tasks: projects[pid].video_tasks.extend(tasks))
+    platform = s.app.state.platform_service
+    platform.authenticate = lambda token: {'id': token, 'role': 'creator'}
+    credentials = {f'u{i}': f'cred-{i}' for i in range(1, 7)}
+    platform.resolve_xiangongyun_token = lambda actor: credentials.get(actor['id'])
+    platform.is_project_bound = lambda **scope: False
+    _, contract = batch_contract(s.env, selected='comfyui')
+    instances = {
+        f'gpu-{i}': dict(id=f'gpu-{i}', name=f'GPU {i}', image_id=contract.image_id, status='shutdown',
+                         gpu_model='RTX 4090 D', gpu_used=1, data_center_id=1)
+        for i in range(1, 7)
+    }
+    boots = []
+
+    class Provider(XiangongyunClient):
+        def __init__(self, instance_id):
+            self.instance = instances[instance_id]
+
+        def list_instances(self):
+            return [self.instance]
+
+        def list_gpus(self):
+            return [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=5)])]
+
+        get_balance = s.forbidden
+
+        def boot_instance(self, instance_id, *, formal_48g):
+            assert (instance_id, formal_48g) == (self.instance['id'], True)
+            boots.append(instance_id)
+            self.instance.update(status='running', gpu_model='RTX 4090 D 48G')
+
+        def wait_until_ready(self, *args, **kwargs):
+            pytest.fail('concurrent formal dispatch must not block on wait_until_ready')
+
+        def shutdown_release_gpu(self, instance_id, *, formal_48g):
+            assert (instance_id, formal_48g) == (self.instance['id'], True)
+            self.instance['status'] = 'shutdown_backing_up'
+            return {'success': True}
+
+    providers = {credentials[f'u{i}']: Provider(f'gpu-{i}') for i in range(1, 6)}
+    provider_for = lambda token, **_: providers[token]
+    monkeypatch.setattr(manager, 'XiangongyunClient', provider_for)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', provider_for)
+    prompts = []
+
+    class Comfy:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def ready(self):
+            return True
+
+        def prepare(self, task, images):
+            assert (task.duration, task.resolution, images) == (15, '768p', [('ref.png', b'fixture')])
+            return f'graph-{task.id}'
+
+        def submit(self, graph):
+            assert graph.startswith('graph-')
+            prompts.append(self.endpoint)
+            return f'prompt-{len(prompts)}'
+
+        def result(self, receipt):
+            raise scheduler.ComfyPending()
+
+        def download(self, descriptor, output):
+            pytest.fail('pending concurrent result must not download')
+
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', lambda endpoint, contract: Comfy(endpoint))
+
+    def process(pid, tid, *, h3_execute, **kwargs):
+        task = next(item for item in projects[pid].video_tasks if item.id == tid)
+        task.status = 'processing'
+        h3_execute(task, tmp_path / f'{tid}.mp4')
+
+    s.pipeline.process_video_task.side_effect = process
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'concurrent.sqlite3')
+    client = TestClient(s.app)
+
+    def submit(i):
+        return client.post(
+            f'/projects/p{i}/xiangongyun/batch_generate',
+            headers={'Authorization': f'Bearer u{i}'},
+            json={'client_request_id': f'batch-{i}', 'formal_mode': 'personal', 'instance_id': f'gpu-{i}',
+                  'auto_shutdown': True,
+                  'items': [dict(frame_id='f', duration=15, resolution='768p')]})
+
+    batches = []
+    for i in range(1, 6):
+        response = submit(i)
+        assert response.status_code == 200, response.text
+        batches.append(response.json()['batch_id'])
+    assert submit(6).status_code == 409
+    for i, batch_id in enumerate(batches, 1):
+        row = queue.get(batch_id)
+        assert (row['requested_instance'], row['formal_concurrent'], row['formal_concurrency_limit']) == (
+            f'gpu-{i}', True, 5)
+    status = client.get('/projects/p1/xiangongyun/status', headers={'Authorization': 'Bearer u1'}).json()
+    assert status['capability']['concurrency_limit'] == 5
+    assert status['capability']['reservation_blocked'] is True
+    assert status['capability']['admission_open'] is False
+
+    resolve = lambda row: (credentials[row['actor']], s.env.copy())
+    queue.tick(s.pipeline, resolve)
+    assert sorted(boots) == [f'gpu-{i}' for i in range(1, 6)]
+    assert all(queue.get(batch_id)['phase'] == 'checking' for batch_id in batches)
+    queue.tick(s.pipeline, resolve)
+    assert len(prompts) == 5 and len(set(prompts)) == 5
+    for batch_id in batches:
+        row = queue.get(batch_id)
+        assert row['phase'] == 'comfy_reading' and row['prompt_id']
+
+
+def test_fixed_formal_48g_pool_assigns_five_instances_and_boots_in_parallel(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECTS': ','.join(f'p{i}' for i in range(1, 7)),
+                  prefix + 'INSTANCES': ','.join(f'gpu-{i}' for i in range(1, 6))})
+    projects = {
+        f'p{i}': Script.model_construct(
+            id=f'p{i}', owner_user_id='actor', video_tasks=[],
+            frames=[StoryboardFrame(id='f', scene_id='', video_prompt='Train', rendered_image_url='ref.png')])
+        for i in range(1, 7)
+    }
+    s.pipeline.get_script.side_effect = s.pipeline.read_committed_script.side_effect = projects.get
+    s.pipeline.commit_h3_batch_members.side_effect = (
+        lambda pid, _revision, tasks: projects[pid].video_tasks.extend(tasks))
+    platform = s.app.state.platform_service
+    platform.authenticate = lambda token: {'id': token, 'role': 'creator'}
+    platform.resolve_xiangongyun_token = lambda actor: 'credential'
+    platform.is_project_bound = lambda **scope: False
+    _, contract = batch_contract(s.env, selected='comfyui')
+    instances = {
+        f'gpu-{i}': dict(id=f'gpu-{i}', name=f'GPU {i}', image_id=contract.image_id, status='shutdown',
+                         gpu_model='RTX 4090 D', gpu_used=1, data_center_id=1)
+        for i in range(1, 6)
+    }
+    boots = []
+
+    class Provider(XiangongyunClient):
+        def __init__(self):
+            pass
+
+        def list_instances(self):
+            return list(instances.values())
+
+        def list_gpus(self):
+            return [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=5)])]
+
+        get_balance = s.forbidden
+
+        def boot_instance(self, instance_id, *, formal_48g):
+            assert formal_48g
+            boots.append(instance_id)
+            instances[instance_id].update(status='running', gpu_model='RTX 4090 D 48G')
+
+        def wait_until_ready(self, *args, **kwargs):
+            pytest.fail('concurrent formal dispatch must not block on wait_until_ready')
+
+        def shutdown_release_gpu(self, instance_id, *, formal_48g):
+            instances[instance_id]['status'] = 'shutdown_backing_up'
+            return {'success': True}
+
+    provider = Provider()
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    prompts = []
+
+    class Comfy:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def ready(self):
+            return True
+
+        def prepare(self, task, images):
+            return f'graph-{task.id}'
+
+        def submit(self, graph):
+            prompts.append(self.endpoint)
+            return f'prompt-{len(prompts)}'
+
+        def result(self, receipt):
+            raise scheduler.ComfyPending()
+
+        def download(self, descriptor, output):
+            pytest.fail('pending concurrent result must not download')
+
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', lambda endpoint, contract: Comfy(endpoint))
+    s.pipeline.process_video_task.side_effect = lambda pid, tid, *, h3_execute, **kw: h3_execute(
+        next(item for item in projects[pid].video_tasks if item.id == tid), tmp_path / f'{tid}.mp4')
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'fixed-pool.sqlite3')
+    client = TestClient(s.app)
+    batches = []
+    for i in range(1, 6):
+        response = client.post(
+            f'/projects/p{i}/xiangongyun/batch_generate',
+            headers={'Authorization': 'Bearer actor'},
+            json={'client_request_id': f'batch-{i}', 'auto_shutdown': True,
+                  'items': [dict(frame_id='f', duration=15, resolution='768p')]})
+        assert response.status_code == 200, response.text
+        batches.append(response.json()['batch_id'])
+    assert sorted(queue.get(batch_id)['requested_instance'] for batch_id in batches) == [
+        f'gpu-{i}' for i in range(1, 6)]
+    response = client.post(
+        '/projects/p6/xiangongyun/batch_generate', headers={'Authorization': 'Bearer actor'},
+        json={'client_request_id': 'batch-6', 'auto_shutdown': True,
+              'items': [dict(frame_id='f', duration=15, resolution='768p')]})
+    assert response.status_code == 409
+    status = client.get('/projects/p1/xiangongyun/status', headers={'Authorization': 'Bearer actor'}).json()
+    assert status['capability']['concurrency_limit'] == 5
+    assert status['capability']['reservation_blocked'] is True
+    resolve = lambda row: ('credential', s.env.copy())
+    queue.tick(s.pipeline, resolve)
+    assert sorted(boots) == [f'gpu-{i}' for i in range(1, 6)]
+    assert all(queue.get(batch_id)['phase'] == 'checking' for batch_id in batches)
+    queue.tick(s.pipeline, resolve)
+    assert len(prompts) == 5 and len(set(prompts)) == 5
+    assert all(queue.get(batch_id)['phase'] == 'comfy_reading' for batch_id in batches)
+
+
+def test_same_project_formal_48g_runs_concurrent_batches_and_rejects_overlap(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    pool = [f'gpu-{i}' for i in range(1, 6)]
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCES': ','.join(pool)})
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', video_tasks=[],
+        frames=[StoryboardFrame(id=f'f{i}', scene_id='', video_prompt='Train',
+                                rendered_image_url='ref.png') for i in range(1, 7)])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    s.pipeline.commit_h3_batch_members.side_effect = (
+        lambda pid, _revision, tasks: project.video_tasks.extend(tasks))
+    platform = s.app.state.platform_service
+    platform.is_project_bound = lambda **scope: False
+    _, contract = batch_contract(s.env, selected='comfyui')
+    instances = {
+        f'gpu-{i}': dict(id=f'gpu-{i}', name=f'GPU {i}', image_id=contract.image_id, status='shutdown',
+                         gpu_model='RTX 4090 D', gpu_used=1, data_center_id=1)
+        for i in range(1, 6)
+    }
+
+    class Provider(XiangongyunClient):
+        def __init__(self):
+            pass
+
+        def list_instances(self):
+            return list(instances.values())
+
+        def list_gpus(self):
+            return [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=5)])]
+
+        get_balance = s.forbidden
+
+        def boot_instance(self, *args, **kwargs):
+            pytest.fail('admission test must not boot an instance')
+
+    provider = Provider()
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'same-project.sqlite3')
+    client = TestClient(s.app)
+    base = '/projects/p/xiangongyun'
+    headers = {'Authorization': 'Bearer actor'}
+
+    def submit(frame, key):
+        return client.post(base + '/batch_generate', headers=headers, json={
+            'client_request_id': key, 'auto_shutdown': True,
+            'items': [dict(frame_id=frame, duration=15, resolution='768p')]})
+
+    first = submit('f1', 'same-1')
+    assert first.status_code == 200, first.text
+    overlap = submit('f1', 'same-overlap')
+    assert overlap.status_code == 409 and '分镜' in overlap.json()['detail'], overlap.text
+    status = client.get(base + '/status', headers=headers).json()
+    assert status['capability']['concurrency_limit'] == 5
+    assert status['capability']['admission_open'] is True
+    assert status['capability']['reservation_blocked'] is False
+    assert [batch['frame_ids'] for batch in status['active_batches']] == [['f1']]
+    assert status['active_batch']['batch_id'] == first.json()['batch_id']
+
+    batches = [first.json()['batch_id']]
+    for i in range(2, 6):
+        response = submit(f'f{i}', f'same-{i}')
+        assert response.status_code == 200, response.text
+        batches.append(response.json()['batch_id'])
+    assert sorted(queue.get(batch_id)['requested_instance'] for batch_id in batches) == sorted(pool)
+    assert all(queue.get(batch_id)['formal_concurrent'] is True for batch_id in batches)
+    full = submit('f6', 'same-6')
+    assert full.status_code == 409 and '并发' in full.json()['detail'], full.text
+    assert s.pipeline.commit_h3_batch_members.call_count == 5
+
+    status = client.get(base + '/status', headers=headers).json()
+    assert status['capability']['concurrency_limit'] == 5
+    assert status['capability']['reservation_blocked'] is True
+    assert status['capability']['admission_open'] is False
+    assert len(status['active_batches']) == 5
+    assert {batch['batch_id'] for batch in status['active_batches']} == set(batches)
+    assert status['active_batch']['batch_id'] == batches[-1]

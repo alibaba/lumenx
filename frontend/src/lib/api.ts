@@ -441,6 +441,7 @@ export interface XiangongyunInstance {
     price_per_hour?: number;
     ip?: string;
     port?: number | null;
+    available?: boolean;
 }
 
 export interface XiangongyunBatchStatus {
@@ -463,11 +464,12 @@ export interface XiangongyunBatchStatus {
 
 export interface XiangongyunServerStatusResponse {
     capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
-        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null; warm_idle_sec?: number };
+        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null; warm_idle_sec?: number; concurrency_limit?: number };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];
     active_batch: XiangongyunBatchStatus | null;
+    active_batches?: XiangongyunBatchStatus[];
     error?: string;
 }
 
@@ -1227,6 +1229,7 @@ export const api = {
         camera_angle?: string;
         scene_id?: string;
         character_ids?: string[];
+        reference_image_urls?: string[];
         duration?: number;
         shot_size?: string;
         camera_movement_description?: string;

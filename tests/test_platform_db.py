@@ -19,7 +19,7 @@ def test_migrate_creates_isolated_schema_with_sqlite_safety(tmp_path):
         "023_user_registration_source.sql", "024_structured_commercial_demands.sql",
         "025_commercial_contracts.sql", "026_seed_default_commercial_tasks.sql",
         "027_seed_platform_education_and_events.sql", "028_task_creator_and_updates.sql",
-        "029_fix_course_video_urls.sql",
+        "029_fix_course_video_urls.sql", "030_credit_recharge_orders.sql",
     ]
     assert migrate(db_path) == expected
     assert migrate(db_path) == []
@@ -32,7 +32,7 @@ def test_migrate_creates_isolated_schema_with_sqlite_safety(tmp_path):
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
-    assert {"platform_users", "platform_sessions", "audit_events", "platform_token_usage", "credit_ledger", "credit_reservations", "platform_credentials", "media_pricing", "platform_skill_versions", "platform_skill_bindings", "platform_skill_runs", "platform_skill_workers", "platform_skill_feedback", "platform_skill_binding_history", "registration_invites", "platform_xiangongyun_bindings", "platform_project_bindings", "commercial_tasks", "commercial_contracts"}.issubset(tables)
+    assert {"platform_users", "platform_sessions", "audit_events", "platform_token_usage", "credit_ledger", "credit_reservations", "platform_credentials", "media_pricing", "platform_skill_versions", "platform_skill_bindings", "platform_skill_runs", "platform_skill_workers", "platform_skill_feedback", "platform_skill_binding_history", "registration_invites", "platform_xiangongyun_bindings", "platform_project_bindings", "commercial_tasks", "commercial_contracts", "credit_recharge_orders"}.issubset(tables)
     with connect(db_path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(commercial_tasks)")}
     assert {"demand_type", "deliverable_specs_json", "budget_mode", "settlement_mode", "milestone_specs_json", "acceptance_criteria_json", "reference_media_json", "level_tier", "contract_id", "contract_signed_at"}.issubset(columns)

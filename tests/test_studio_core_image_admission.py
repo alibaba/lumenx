@@ -255,3 +255,50 @@ def test_uncommitted_root_identity_cannot_be_saved_as_part_of_new_admission(runt
         service.admit(*root, command(client_request_id='new-request'))
     binder.assert_not_called()
     assert runtime._committed == before and runtime.asset_generation_tasks == tasks_before
+
+
+def test_platform_media_billing_allowlist_reserves_dashscope_images(runtime):
+    from uuid import uuid4
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+
+    root = setup(runtime, 'local')
+    actor_id = str(uuid4())
+    calls = []
+    reservation_id = str(uuid4())
+    def reserve(provider, model, media_kind, units, generation_id, key):
+        calls.append((provider, model, media_kind, units, generation_id, key))
+        return {'reservation_id': reservation_id}
+    token = bind_compute_billing({
+        'mode': 'platform_credits', 'actor': {'id': actor_id},
+        'media_reserve': reserve, 'media_settle': Mock(), 'media_release': Mock(),
+        'media_billing_providers': frozenset({'dashscope'}),
+    })
+    try:
+        result = api().StudioAssetImageService(runtime).admit(*root, command(batch_size=2))
+    finally:
+        reset_compute_billing(token)
+    assert calls and calls[0][:4] == ('dashscope', 'wan2.7-image', 'image', 2)
+    assert calls[0][4] == result.request.id and calls[0][5].startswith('studio-image-')
+    billing = result.request.platform_billing
+    assert billing is not None
+    assert (billing.actor_user_id, billing.reservation_id, billing.provider, billing.model,
+            billing.reserved_units, billing.status) == (
+        actor_id, reservation_id, 'dashscope', 'wan2.7-image', 2, 'reserved')
+
+
+def test_platform_media_billing_defaults_to_mulerouter_only(runtime):
+    from uuid import uuid4
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+
+    root = setup(runtime, 'local')
+    reserve = Mock(side_effect=AssertionError('dashscope must not be charged by default'))
+    token = bind_compute_billing({
+        'mode': 'platform_credits', 'actor': {'id': str(uuid4())},
+        'media_reserve': reserve, 'media_settle': Mock(), 'media_release': Mock(),
+    })
+    try:
+        result = api().StudioAssetImageService(runtime).admit(*root, command())
+    finally:
+        reset_compute_billing(token)
+    assert result.request.platform_billing is None
+    reserve.assert_not_called()

@@ -12,7 +12,7 @@ import re
 import secrets
 import sqlite3
 import uuid
-from typing import Any
+from typing import Any, Mapping
 from math import ceil
 import base64
 from urllib.error import HTTPError, URLError
@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from ...core.artifact_resolver import ArtifactLookup, ArtifactProduct, ArtifactResolutionError, ArtifactResolver
 from .config import PlatformConfig
 from .contracts import TaskStatus, can_transition
+from . import alipay
 from .db import connect, migrate
 
 
@@ -820,6 +821,50 @@ class PlatformService:
         keys = ("provider", "model", "media_kind", "pricing_version", "credits_per_unit")
         return [dict(zip(keys, row)) for row in rows]
 
+    def set_media_pricing(self, actor: dict[str, Any], provider: str, model: str,
+                          media_kind: str, credits_per_unit: int,
+                          pricing_version: str | None = None) -> dict[str, Any]:
+        """Publish an immutable media price version and retire the previous active one."""
+        self._require_admin(actor)
+        provider = provider.strip().lower()
+        model = model.strip()
+        if not provider or len(provider) > 50 or not model or len(model) > 100:
+            raise PlatformError("invalid_media_pricing", "provider and model are required", 422)
+        if media_kind not in {"image", "video", "audio"}:
+            raise PlatformError("invalid_media_pricing", "unsupported media kind", 422)
+        if type(credits_per_unit) is not int or credits_per_unit <= 0 or credits_per_unit > 1_000_000_000:
+            raise PlatformError("invalid_media_pricing", "credits_per_unit must be a positive integer", 422)
+        version = (pricing_version or "").strip()
+        if len(version) > 100:
+            raise PlatformError("invalid_media_pricing", "pricing_version is too long", 422)
+        if not version:
+            version = f"admin-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uid()[:8]}"
+        with connect(self.path) as c:
+            c.execute("BEGIN IMMEDIATE")
+            existing = c.execute(
+                "SELECT id,credits_per_unit,active FROM media_pricing WHERE provider=? AND model=? AND media_kind=? AND pricing_version=?",
+                (provider, model, media_kind, version),
+            ).fetchone()
+            if existing:
+                if existing[1] != credits_per_unit:
+                    raise PlatformError("pricing_version_conflict", "该价格版本已存在且单价不同，请使用新的版本号。", 409)
+                c.execute("UPDATE media_pricing SET active=0 WHERE provider=? AND model=? AND media_kind=? AND id<>?", (provider, model, media_kind, existing[0]))
+                c.execute("UPDATE media_pricing SET active=1 WHERE id=?", (existing[0],))
+                row_id = existing[0]
+            else:
+                c.execute("UPDATE media_pricing SET active=0 WHERE provider=? AND model=? AND media_kind=? AND active=1", (provider, model, media_kind))
+                row_id = uid()
+                c.execute(
+                    "INSERT INTO media_pricing (id,provider,model,media_kind,pricing_version,credits_per_unit,active,created_at) VALUES (?,?,?,?,?,?,1,?)",
+                    (row_id, provider, model, media_kind, version, credits_per_unit, now()),
+                )
+            self._audit(c, actor["id"], "media_pricing.published", "media_pricing", row_id, {
+                "provider": provider, "model": model, "media_kind": media_kind,
+                "pricing_version": version, "credits_per_unit": credits_per_unit,
+            })
+        return {"id": row_id, "provider": provider, "model": model, "media_kind": media_kind,
+                "pricing_version": version, "credits_per_unit": credits_per_unit, "active": 1}
+
     @staticmethod
     def _skill_manifest(manifest: dict[str, Any]) -> tuple[str, str, str, str]:
         if not isinstance(manifest, dict):
@@ -1161,9 +1206,22 @@ class PlatformService:
                              media_kind: str) -> dict[str, Any]:
         if type(actual_units) is not int or actual_units < 0:
             raise PlatformError("invalid_media_usage", "actual media units are invalid")
-        estimate = self.estimate_media_credits(provider, model, media_kind, max(actual_units, 1))
-        return self.settle_credits(actor, reservation_id,
-                                   estimate["credits_per_unit"] * actual_units)
+        if media_kind not in {"image", "video", "audio"}:
+            raise PlatformError("invalid_media_usage", "media kind is invalid")
+        with connect(self.path) as c:
+            reservation = c.execute(
+                "SELECT user_id,pricing_version FROM credit_reservations WHERE id=?",
+                (reservation_id,),
+            ).fetchone()
+            if not reservation or reservation[0] != actor["id"]:
+                raise PlatformError("reservation_not_found", "credit reservation not found", 404)
+            price = c.execute(
+                "SELECT credits_per_unit FROM media_pricing WHERE provider=? AND model IN (?, '*') AND media_kind=? AND pricing_version=? ORDER BY model DESC LIMIT 1",
+                (provider.strip().lower(), model.strip(), media_kind, reservation[1]),
+            ).fetchone()
+        if not price:
+            raise PlatformError("pricing_unavailable", "reserved media price version is unavailable", 422)
+        return self.settle_credits(actor, reservation_id, price[0] * actual_units)
 
     def estimate_credits(self, provider: str, model: str, prompt_tokens: int, completion_tokens: int) -> dict[str, Any]:
         if min(prompt_tokens, completion_tokens) < 0:
@@ -1203,6 +1261,135 @@ class PlatformService:
             c.execute("INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)", (entry_id, user_id, amount, "credit", "grant", user_id, idempotency_key, json.dumps({"reason": reason, "issuer_id": issuer["id"]}, ensure_ascii=False), now()))
             self._audit(c, issuer["id"], "credits.granted", "user", user_id, {"amount_credits": amount, "reason": reason})
         return {"id": entry_id, "user_id": user_id, "amount_credits": amount, "status": "credited", "idempotent_replay": False}
+
+    @staticmethod
+    def _recharge_order_view(row: tuple[Any, ...]) -> dict[str, Any]:
+        keys = ("id", "out_trade_no", "amount_cents", "credits", "credits_per_yuan", "status",
+                "provider", "payment_url", "provider_trade_no", "created_at", "updated_at", "paid_at")
+        item = dict(zip(keys, row))
+        if item["status"] != "pending":
+            item["payment_url"] = None
+        return item
+
+    def create_recharge_order(self, actor: dict[str, Any], amount_cents: int) -> dict[str, Any]:
+        """Create a pending Alipay page-pay order at the current platform credit rate."""
+        if type(amount_cents) is not int or not 100 <= amount_cents <= 10_000_000:
+            raise PlatformError("invalid_recharge_amount", "充值金额需在 1 元至 100000 元之间。", 422)
+        if not self.config.alipay_enabled:
+            raise PlatformError("alipay_not_configured", "支付宝充值通道尚未配置，请联系管理员。", 503)
+        order_id = uid()
+        out_trade_no = "LX" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:12]
+        with connect(self.path) as c:
+            c.execute("BEGIN IMMEDIATE")
+            rate = self._compute_center_settings(c)["credits_per_yuan"]
+            credits = amount_cents * rate // 100
+            if not 0 < credits <= 2**53 - 1:
+                raise PlatformError("invalid_credit_amount", "充值积分超出有效范围。", 422)
+            try:
+                payment_url = alipay.build_page_pay_url(
+                    gateway=self.config.alipay_gateway,
+                    app_id=self.config.alipay_app_id or "",
+                    private_key=self.config.alipay_private_key or "",
+                    notify_url=self.config.alipay_notify_url or "",
+                    return_url=self.config.alipay_return_url,
+                    out_trade_no=out_trade_no,
+                    amount_cents=amount_cents,
+                    subject="影伴算力积分充值",
+                )
+            except Exception as exc:
+                raise PlatformError("alipay_config_invalid", "支付宝充值通道配置有误，请联系管理员。", 503) from exc
+            timestamp = now()
+            c.execute(
+                "INSERT INTO credit_recharge_orders (id,user_id,out_trade_no,amount_cents,credits,credits_per_yuan,status,provider,payment_url,provider_trade_no,created_at,updated_at,paid_at) "
+                "VALUES (?,?,?,?,?,?,'pending','alipay',?,NULL,?,?,NULL)",
+                (order_id, actor["id"], out_trade_no, amount_cents, credits, rate, payment_url, timestamp, timestamp),
+            )
+            self._audit(c, actor["id"], "credits.recharge_order_created", "credit_recharge_order", order_id, {
+                "provider": "alipay", "amount_cents": amount_cents, "credits": credits, "credits_per_yuan": rate,
+            })
+            row = c.execute(
+                "SELECT id,out_trade_no,amount_cents,credits,credits_per_yuan,status,provider,payment_url,provider_trade_no,created_at,updated_at,paid_at "
+                "FROM credit_recharge_orders WHERE id=?", (order_id,),
+            ).fetchone()
+        return self._recharge_order_view(row)
+
+    def list_recharge_orders(self, actor: dict[str, Any], limit: int = 20) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 100))
+        with connect(self.path) as c:
+            rows = c.execute(
+                "SELECT id,out_trade_no,amount_cents,credits,credits_per_yuan,status,provider,payment_url,provider_trade_no,created_at,updated_at,paid_at "
+                "FROM credit_recharge_orders WHERE user_id=? ORDER BY created_at DESC LIMIT ?",
+                (actor["id"], limit),
+            ).fetchall()
+        return [self._recharge_order_view(row) for row in rows]
+
+    def get_recharge_order(self, actor: dict[str, Any], order_id: str) -> dict[str, Any]:
+        with connect(self.path) as c:
+            row = c.execute(
+                "SELECT id,out_trade_no,amount_cents,credits,credits_per_yuan,status,provider,payment_url,provider_trade_no,created_at,updated_at,paid_at "
+                "FROM credit_recharge_orders WHERE id=? AND user_id=?",
+                (order_id, actor["id"]),
+            ).fetchone()
+        if not row:
+            raise PlatformError("recharge_order_not_found", "充值订单不存在。", 404)
+        return self._recharge_order_view(row)
+
+    def handle_alipay_notify(self, params: Mapping[str, str]) -> dict[str, Any]:
+        """Verify a signed Alipay notification and credit the matching paid order once."""
+        if not self.config.alipay_enabled:
+            raise PlatformError("alipay_not_configured", "支付宝充值通道尚未配置。", 503)
+        if not alipay.verify_notify(params, self.config.alipay_public_key or ""):
+            raise PlatformError("invalid_alipay_signature", "支付宝回调签名校验失败。", 400)
+        if params.get("app_id") != self.config.alipay_app_id:
+            raise PlatformError("invalid_alipay_app_id", "支付宝回调应用标识不匹配。", 400)
+        trade_status = params.get("trade_status", "")
+        if trade_status not in {"TRADE_SUCCESS", "TRADE_FINISHED"}:
+            return {"status": "ignored", "trade_status": trade_status}
+        out_trade_no = params.get("out_trade_no", "")
+        provider_trade_no = params.get("trade_no", "")
+        if not out_trade_no or not provider_trade_no:
+            raise PlatformError("invalid_alipay_notify", "支付宝回调缺少订单号。", 400)
+        try:
+            amount_cents = alipay.parse_yuan_to_cents(params.get("total_amount", ""))
+        except ValueError as exc:
+            raise PlatformError("invalid_alipay_notify", "支付宝回调金额无效。", 400) from exc
+        with connect(self.path) as c:
+            c.execute("BEGIN IMMEDIATE")
+            order = c.execute(
+                "SELECT id,user_id,amount_cents,credits,credits_per_yuan,status FROM credit_recharge_orders WHERE out_trade_no=?",
+                (out_trade_no,),
+            ).fetchone()
+            if not order:
+                raise PlatformError("recharge_order_not_found", "充值订单不存在。", 404)
+            order_id, user_id, expected_cents, credits, rate, status = order
+            if amount_cents != expected_cents:
+                raise PlatformError("alipay_amount_mismatch", "支付宝回调金额与订单不一致。", 409)
+            if status == "paid":
+                return {"status": "paid", "order_id": order_id, "idempotent_replay": True}
+            if status != "pending":
+                raise PlatformError("recharge_order_not_pending", "充值订单状态不可入账。", 409)
+            timestamp = now()
+            c.execute(
+                "INSERT INTO credit_ledger VALUES (?,?,?,?,?,?,?,?,?)",
+                (uid(), user_id, credits, "credit", "recharge", order_id, f"recharge:{order_id}",
+                 json.dumps({"reason": "支付宝充值", "amount_cents": expected_cents,
+                             "credits_per_yuan": rate, "provider_trade_no": provider_trade_no}, ensure_ascii=False),
+                 timestamp),
+            )
+            c.execute(
+                "UPDATE credit_recharge_orders SET status='paid',provider_trade_no=?,updated_at=?,paid_at=? WHERE id=? AND status='pending'",
+                (provider_trade_no, timestamp, timestamp, order_id),
+            )
+            self._process_agent_commission(
+                c, student_user_id=user_id, amount_cents=expected_cents,
+                source_type="credit_recharge", source_id=order_id,
+                description=f"算力充值 ({expected_cents // 100}.{expected_cents % 100:02d} 元)",
+            )
+            self._audit(c, user_id, "credits.recharge_paid", "credit_recharge_order", order_id, {
+                "provider": "alipay", "amount_cents": expected_cents, "credits": credits,
+                "credits_per_yuan": rate,
+            })
+        return {"status": "paid", "order_id": order_id, "idempotent_replay": False}
 
     @staticmethod
     def _credit_scope_metadata(product: str | None, project_id: str | None) -> dict[str, str]:

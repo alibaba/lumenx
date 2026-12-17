@@ -1,5 +1,6 @@
 import base64
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -83,3 +84,44 @@ def test_admin_can_grant_credits_once_per_request(tmp_path):
     assert client.post(path, headers=admin_headers, json=grant).json()["idempotent_replay"] is True
     assert client.post(path, headers=admin_headers, json={**grant, "amount_credits": 40}).status_code == 409
     assert client.get("/api/platform/credits/balance", headers=user_headers).json()["available_credits"] == 25
+
+
+def test_admin_media_pricing_is_role_gated_versioned_and_audited(tmp_path):
+    client, _, _, admin_headers, user_headers = _app(tmp_path)
+    path = "/api/platform/admin/media-pricing"
+    payload = {"provider": "mulerouter", "model": "gpt-image-2", "media_kind": "image",
+               "credits_per_unit": 30, "pricing_version": "2026-12.1"}
+    assert client.get(path, headers=user_headers).status_code == 403
+    assert client.put(path, headers=user_headers, json=payload).status_code == 403
+    assert client.put(path, headers=admin_headers, json={**payload, "credits_per_unit": 0}).status_code == 422
+    created = client.put(path, headers=admin_headers, json=payload)
+    assert created.status_code == 200
+    assert created.json()["credits_per_unit"] == 30
+    assert client.put(path, headers=admin_headers, json={**payload, "credits_per_unit": 40}).status_code == 409
+    assert client.put(path, headers=admin_headers, json=payload).status_code == 200
+    public = client.get("/api/platform/credits/media-pricing").json()
+    assert any(item["provider"] == "mulerouter" and item["model"] == "gpt-image-2"
+               and item["credits_per_unit"] == 30 for item in public)
+    estimate = client.post("/api/platform/credits/media-estimate", json={
+        "provider": "mulerouter", "model": "gpt-image-2", "media_kind": "image", "units": 2,
+    })
+    assert estimate.json()["estimated_credits"] == 60
+    assert estimate.json()["pricing_version"] == "2026-12.1"
+    updated = client.put(path, headers=admin_headers, json={**payload, "credits_per_unit": 35,
+                                                           "pricing_version": "2026-12.2"})
+    assert updated.status_code == 200
+    rows = [item for item in client.get(path, headers=admin_headers).json()
+            if item["provider"] == "mulerouter" and item["model"] == "gpt-image-2"]
+    assert len(rows) == 1 and rows[0]["credits_per_unit"] == 35
+    events = client.get("/api/platform/admin/audit-events", headers=admin_headers).json()["items"]
+    assert any(item["event_type"] == "media_pricing.published" for item in events)
+
+
+def test_media_billing_providers_default_to_mulerouter_and_validate_env(monkeypatch):
+    monkeypatch.delenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", raising=False)
+    assert PlatformConfig.from_env().media_billing_providers == frozenset({"mulerouter"})
+    monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", " DASHSCOPE, mulerouter ")
+    assert PlatformConfig.from_env().media_billing_providers == frozenset({"dashscope", "mulerouter"})
+    monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "dashscope,unknown")
+    with pytest.raises(ValueError, match="only dashscope and mulerouter"):
+        PlatformConfig.from_env()

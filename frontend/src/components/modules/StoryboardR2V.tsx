@@ -5,7 +5,7 @@ import { motion } from "framer-motion";
 import { Plus, Loader2, Sparkles, PanelBottomOpen, PanelBottomClose } from "lucide-react";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
 import { useTranslations } from "next-intl";
-import { useProjectStore, type Project } from "@/store/projectStore";
+import { useProjectStore, type AssetUnit, type ImageAsset, type Project } from "@/store/projectStore";
 import { API_URL, api, crudApi, type ComputeRouteAdmissionRequest, type ComputeRoutePreviewRequest, type VideoTask, type RefineSSEEvent } from "@/lib/api";
 import { usePlatformStore } from "@/store/platformStore";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntimeEnvironment, subscribeRuntimeEnvironment, type RuntimeEnvironment } from "@/lib/runtimeEnvironment";
@@ -61,34 +61,49 @@ type FrameImageRequests = ReturnType<typeof useStudioAssetImageRequests>;
 function isCoreStoryboardFrame(project: Project, frameId: string): boolean {
     const frame = project.frames.find(candidate => candidate.id === frameId);
     if (!frame) return false;
+    if (Array.isArray((frame as { reference_image_urls?: unknown }).reference_image_urls)
+            && ((frame as { reference_image_urls: unknown[] }).reference_image_urls.length > 0)) return false;
     const raw = (value: object, field: string): unknown => {
         const record = value as Record<string, unknown>, refs = record.media_refs;
         return refs && typeof refs === 'object' && Object.hasOwn(refs, field)
             ? (refs as Record<string, unknown>)[field] : record[field];
     };
-    const selected = (asset?: { selected_id?: string | null; variants?: { id: string; url?: string }[] } | null) => {
-        const variant = asset?.selected_id ? asset.variants?.find(value => value.id === asset.selected_id) : undefined;
-        return variant?.url ? variant : undefined;
+    const selected = (asset?: AssetUnit | ImageAsset | null) => {
+        if (!asset) return undefined;
+        const [id, variants] = 'image_variants' in asset
+            ? [asset.selected_image_id, asset.image_variants] : [asset.selected_id, asset.variants];
+        return id ? variants?.find(value => value.id === id && value.url) : undefined;
     };
     const references = new Set<unknown>();
+    const close = ['大特写', '特写', '近景'].includes(frame.shot_size);
+    const wide = ['全景', '远景', '大远景'].includes(frame.shot_size);
     for (const id of frame.character_ids ?? []) {
         const character = project.characters.find(candidate => candidate.id === id);
         if (!character) return false;
-        const variant = [character.three_view_asset, character.full_body_asset, character.headshot_asset]
-            .map(selected).find(value => value !== undefined);
+        const head = [character.head_shot, character.headshot_asset];
+        const body = [character.full_body, character.full_body_asset];
+        const sheet = [character.reference_sheet, character.three_views, character.three_view_asset];
+        const channels = close ? [...head, ...sheet, ...body] : wide ? [...body, ...sheet, ...head] : [...sheet, ...body, ...head];
+        const variant = channels.map(selected).find(value => value !== undefined);
         if (variant) references.add(raw(variant, 'url'));
         else {
-            const field = (['three_view_image_url', 'full_body_image_url', 'headshot_image_url', 'avatar_url', 'image_url'] as const)
-                .find(name => character[name]);
+            const legacy = close ? ['headshot_image_url', 'avatar_url', 'three_view_image_url', 'full_body_image_url'] as const
+                : wide ? ['full_body_image_url', 'three_view_image_url', 'headshot_image_url', 'avatar_url'] as const
+                    : ['three_view_image_url', 'full_body_image_url', 'headshot_image_url', 'avatar_url'] as const;
+            const field = [...legacy, 'image_url' as const].find(name => character[name]);
             if (field) references.add(raw(character, field));
         }
     }
-    if (frame.scene_id) {
-        const scene = project.scenes.find(candidate => candidate.id === frame.scene_id);
-        if (!scene) return false;
-        const variant = selected(scene.image_asset);
+    const scene = frame.scene_id ? project.scenes.find(candidate => candidate.id === frame.scene_id) : undefined;
+    if (frame.scene_id && !scene) return false;
+    const propIds: string[] = frame.prop_ids ?? [];
+    const props = propIds.map(id => project.props?.find(candidate => candidate.id === id));
+    if (props.some(prop => !prop)) return false;
+    for (const asset of [scene, ...props]) {
+        if (!asset) continue;
+        const variant = selected(asset.image_asset);
         if (variant) references.add(raw(variant, 'url'));
-        else if (scene.image_url) references.add(raw(scene, 'image_url'));
+        else if (asset.image_url) references.add(raw(asset, 'image_url'));
     }
     return references.size <= 1 && Array.from(references).every(url => {
         if (typeof url !== 'string' || !url || url.trim() !== url || /[\x00-\x1f\x7f]/.test(url) || url.startsWith('//')) return false;
@@ -908,6 +923,28 @@ function StoryboardR2VSession() {
         await write;
     }, [projectId, requiresReadback, currentProjectReadGuard, isStructureBusy, setCommandError, rememberFrameDraft, acknowledgeFrameDraft, tCommand]);
 
+    const updateFrameReferences = useCallback(async (frameId: string, references: string[]) => {
+        if (!projectId || requiresReadback) return false;
+        const isCurrent = currentProjectReadGuard(projectId);
+        if (!isCurrent() || isStructureBusy()) return false;
+        const key = `field:${frameId}`;
+        rememberFrameDraft(frameId, { reference_image_urls: references });
+        const draft = frameDraftsRef.current.get(frameId);
+        if (!draft) {
+            setCommandError('failedEdits');
+            return false;
+        }
+        setShots(prev => prev.map(shot => shot.id === frameId ? { ...shot, referenceUrls: references } : shot));
+        try {
+            const write = trackEdit(key, { reference_image_urls: references }, (patch, revision) =>
+                api.updateFrame(projectId, frameId, patch, revision));
+            await write;
+            return !editFailuresRef.current.has(key);
+        } catch {
+            return false;
+        }
+    }, [projectId, requiresReadback, currentProjectReadGuard, isStructureBusy, rememberFrameDraft, trackEdit, setCommandError]);
+
     const hasUnsavedEdits = useCallback(() => workbenchPendingRef.current.size > 0
         || promptPendingRef.current.size > 0 || fieldPendingRef.current.size > 0
         || editSavesRef.current.size > 0 || editFailuresRef.current.size > 0 || frameDraftsRef.current.size > 0
@@ -1306,7 +1343,12 @@ function StoryboardR2VSession() {
         setShots(prev => prev.map(s => s.id === frameId ? { ...s, t2iStatus: "pending" } : s));
         let rendered = false;
         try {
-            const response = await api.renderFrame(projectId, frameId, {}, cleanPrompt(shot.prompt), 1);
+            const references = Array.isArray(shot.referenceUrls) ? shot.referenceUrls : [];
+            const response = await api.renderFrame(
+                projectId, frameId,
+                references.length ? { reference_image_urls: references } : {},
+                cleanPrompt(shot.prompt), 1,
+            );
             rendered = true;
             if (!isCurrent()) { setCommandError('savedReadFailed'); return; }
             await confirmRawProjectAck(projectId, response, { isCurrent });
@@ -1318,7 +1360,7 @@ function StoryboardR2VSession() {
             setShots(prev => prev.map(s => s.id === frameId ? {
                 ...s, imageUrl: fresh.imageUrl, t2iImageUrl: fresh.t2iImageUrl,
                 t2iImageUrls: fresh.t2iImageUrls, t2iSelectedIndex: fresh.t2iSelectedIndex,
-                t2iTaskId: undefined, t2iStatus: 'completed',
+                t2iTaskId: undefined, t2iStatus: frame.status === 'failed' ? 'failed' : 'completed',
             } : s));
         } catch (error) {
             const status = (error as { response?: { status?: number } })?.response?.status;
@@ -2967,6 +3009,32 @@ function StoryboardR2VSession() {
                                             return next;
                                         }))}
                                         onGenerate={() => generateT2I(index, requests)}
+                                        referenceUrls={shot.referenceUrls ?? []}
+                                        onAddReference={async (file) => {
+                                            if (!currentProject) return { code: "network", detail: "no current project" };
+                                            if ((shot.referenceUrls ?? []).length >= 3) {
+                                                return { code: "type", detail: "最多上传 3 张参考图" };
+                                            }
+                                            try {
+                                                const uploaded = await api.uploadFile(file);
+                                                const referenceUrl = uploaded.local_url || uploaded.url;
+                                                if (!referenceUrl) return { code: "server", detail: "empty upload url" };
+                                                const next = Array.from(new Set([...(shot.referenceUrls ?? []), referenceUrl]));
+                                                const saved = await updateFrameReferences(shot.id, next);
+                                                return saved ? undefined : { code: "server", detail: "参考图保存失败" };
+                                            } catch (err: unknown) {
+                                                const response = typeof err === "object" && err !== null && "response" in err
+                                                    ? (err as { response?: { status?: number; data?: { detail?: unknown } } }).response
+                                                    : undefined;
+                                                const detail = response?.data?.detail || (err instanceof Error ? err.message : undefined) || "上传失败";
+                                                if (response?.status === 413) return { code: "size", detail: String(detail) };
+                                                if (response?.status === 415) return { code: "type", detail: String(detail) };
+                                                return { code: "network", detail: String(detail) };
+                                            }
+                                        }}
+                                        onRemoveReference={async (url) => {
+                                            await updateFrameReferences(shot.id, (shot.referenceUrls ?? []).filter(item => item !== url));
+                                        }}
                                         onUpload={async (file) => {
                                             // Upload only targets committed frames. The add-shot CTA
                                             // creates the frame first; upload no longer hides a lazy

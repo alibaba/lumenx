@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import ComputeHub from './ComputeHub';
 import { platformApi } from '@/lib/platformApi';
 import { getBillingMode, getCredentialRef } from '@/lib/computePreference';
@@ -7,13 +7,21 @@ import { getBillingMode, getCredentialRef } from '@/lib/computePreference';
 vi.mock('./XiangongyunSettings', () => ({ default: () => <div>仙宫云独立绑定</div> }));
 vi.mock('@/lib/platformApi', () => ({ platformApi: {
   credentials: vi.fn(), creditBalance: vi.fn(), createCredential: vi.fn(),
+  creditLedger: vi.fn(), mediaPricing: vi.fn(), creditExchangeRate: vi.fn(),
+  createRechargeOrder: vi.fn(), rechargeOrder: vi.fn(), rechargeOrders: vi.fn(),
 } }));
+
+beforeEach(() => {
+  vi.mocked(platformApi.creditExchangeRate).mockResolvedValue({ credits_per_yuan: 120 });
+});
 
 it('keeps global settings out of the personal hub and saves the selected key only on explicit confirmation', async () => {
   localStorage.clear();
   const item = { id: 'personal-ref', label: '我的生图', provider: 'mulerouter', masked_key: '••••1234', status: 'active' };
   vi.mocked(platformApi.credentials).mockResolvedValueOnce([]).mockResolvedValue([item]);
   vi.mocked(platformApi.creditBalance).mockResolvedValue({ available_credits: 0 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
   vi.mocked(platformApi.createCredential).mockResolvedValue(item);
   const { container } = render(<ComputeHub />);
   expect(screen.queryByRole('tab', { name: /全局密钥/ })).not.toBeInTheDocument();
@@ -28,5 +36,55 @@ it('keeps global settings out of the personal hub and saves the selected key onl
   expect(getCredentialRef()).toBe(item.id);
   fireEvent.click(screen.getByRole('tab', { name: /仙宫云/ }));
   expect(screen.getByText('仙宫云独立绑定')).toBeInTheDocument();
+  localStorage.clear();
+});
+
+it('shows platform media prices and recent credit ledger entries', async () => {
+  localStorage.clear();
+  vi.mocked(platformApi.credentials).mockResolvedValue([]);
+  vi.mocked(platformApi.creditBalance).mockResolvedValue({ available_credits: 40 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([
+    { id: 'tx-1', amount_credits: 60, direction: 'debit', reference_type: 'reservation', created_at: '2026-12-17T10:00:00+00:00' },
+    { id: 'tx-2', amount_credits: 100, direction: 'credit', reference_type: 'grant', created_at: '2026-12-16T09:00:00+00:00' },
+  ]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([
+    { provider: 'mulerouter', model: 'gpt-image-2', media_kind: 'image', pricing_version: '2026-12.1', credits_per_unit: 30 },
+  ]);
+  render(<ComputeHub />);
+  expect(await screen.findByText('平台媒体积分单价')).toBeInTheDocument();
+  expect(await screen.findByText('gpt-image-2')).toBeInTheDocument();
+  expect(screen.getByText('30')).toBeInTheDocument();
+  expect(screen.getByText('生成预扣')).toBeInTheDocument();
+  expect(screen.getByText('-60')).toBeInTheDocument();
+  expect(screen.getByText('+100')).toBeInTheDocument();
+  localStorage.clear();
+});
+
+it('creates an Alipay recharge order and refreshes paid credits', async () => {
+  localStorage.clear();
+  vi.mocked(platformApi.credentials).mockResolvedValue([]);
+  vi.mocked(platformApi.creditBalance)
+    .mockResolvedValueOnce({ available_credits: 40 } as Awaited<ReturnType<typeof platformApi.creditBalance>>)
+    .mockResolvedValue({ available_credits: 1240 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
+  const pending = {
+    id: 'order-1', out_trade_no: 'LX202612170001', amount_cents: 1000, credits: 1200,
+    credits_per_yuan: 120, status: 'pending' as const, provider: 'alipay' as const,
+    payment_url: 'https://openapi.alipay.com/gateway.do?method=alipay.trade.page.pay',
+    provider_trade_no: null, created_at: '2026-12-17T10:00:00+00:00', updated_at: '2026-12-17T10:00:00+00:00', paid_at: null,
+  };
+  vi.mocked(platformApi.createRechargeOrder).mockResolvedValue(pending);
+  vi.mocked(platformApi.rechargeOrder).mockResolvedValue({ ...pending, status: 'paid', payment_url: null, paid_at: '2026-12-17T10:01:00+00:00' });
+  render(<ComputeHub />);
+  expect(await screen.findByText(/1 元 = 120 积分/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('充值金额（元）'), { target: { value: '10' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建充值订单' }));
+  expect(await screen.findByRole('link', { name: '打开支付宝收银台扫码支付' })).toHaveAttribute(
+    'href', pending.payment_url);
+  expect(platformApi.createRechargeOrder).toHaveBeenCalledWith(1000);
+  fireEvent.click(screen.getByRole('button', { name: '我已完成支付，刷新状态' }));
+  expect(await screen.findByText(/充值成功，1,200 积分已到账/)).toBeInTheDocument();
+  expect(await screen.findByText(/1,240/)).toBeInTheDocument();
   localStorage.clear();
 });

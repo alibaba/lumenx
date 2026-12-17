@@ -1,14 +1,15 @@
 """FastAPI router for the creator platform.
 
-The router is only mounted when ``LUMENX_PLATFORM_ENABLED=true``. Payment
-endpoints are intentionally absent; accepted tasks write simulated ledger
-entries for business-flow testing.
+The router is only mounted when ``LUMENX_PLATFORM_ENABLED=true``. Other
+payment flows write simulated ledger entries for business-flow testing; credit
+recharge orders use signed Alipay page-pay callbacks only when configured.
 """
 
 from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -123,8 +124,15 @@ class SubmissionReviewIn(BaseModel): approved: bool; score: float | None = None;
 class CreditEstimateIn(BaseModel): provider: str; model: str; prompt_tokens: int = Field(ge=0); completion_tokens: int = Field(ge=0)
 class MediaCreditEstimateIn(BaseModel): provider: str; model: str; media_kind: str; units: int = Field(gt=0)
 class CreditGrantIn(BaseModel): user_id: str; amount_credits: int = Field(gt=0); reason: str = Field(min_length=1, max_length=200); idempotency_key: str = Field(min_length=8, max_length=200)
+class MediaPricingIn(BaseModel):
+    provider: str = Field(min_length=1, max_length=50)
+    model: str = Field(min_length=1, max_length=100)
+    media_kind: str = Field(pattern=r"^(image|video|audio)$")
+    credits_per_unit: int = Field(ge=1, le=1_000_000_000)
+    pricing_version: str | None = Field(default=None, max_length=100)
 class CreditReservationIn(BaseModel): estimated_credits: int = Field(gt=0); generation_id: str = Field(min_length=1, max_length=200); pricing_version: str = Field(min_length=1, max_length=100); idempotency_key: str = Field(min_length=8, max_length=200); product: str | None = Field(default=None, pattern=r"^(studio|atelier)$"); project_id: str | None = Field(default=None, min_length=1, max_length=128)
 class CreditSettleIn(BaseModel): actual_credits: int = Field(ge=0)
+class RechargeOrderIn(BaseModel): amount_cents: int = Field(ge=100, le=10_000_000)
 class CredentialIn(BaseModel): provider: str = Field(min_length=1, max_length=50); label: str = Field(min_length=1, max_length=80); api_key: str = Field(min_length=16, max_length=500)
 class ProjectBindingIn(BaseModel):
     user_id: str = Field(min_length=1, max_length=128)
@@ -252,6 +260,14 @@ def admin_credit_grant(body: CreditGrantIn, user=Depends(admin_user), svc: Platf
     if not reason or body.amount_credits > 1_000_000_000:
         raise HTTPException(422, "请填写发放原因及有效积分数量。")
     return handle(lambda: svc.grant_credits(user, body.user_id, body.amount_credits, reason, body.idempotency_key))
+
+@router.get("/admin/media-pricing")
+def admin_media_pricing(user=Depends(admin_user), svc: PlatformService = Depends(service)):
+    return svc.media_pricing()
+
+@router.put("/admin/media-pricing")
+def save_admin_media_pricing(body: MediaPricingIn, user=Depends(admin_user), svc: PlatformService = Depends(service)):
+    return handle(lambda: svc.set_media_pricing(user, body.provider, body.model, body.media_kind, body.credits_per_unit, body.pricing_version))
 
 @router.post("/auth/register")
 def register(request: Request, body: RegisterIn, svc: PlatformService = Depends(service)):
@@ -497,6 +513,28 @@ def credit_balance(user=Depends(current_user), svc: PlatformService = Depends(se
 
 @router.get("/credits/ledger")
 def credit_ledger(limit: int = 100, user=Depends(current_user), svc: PlatformService = Depends(service)): return svc.credit_ledger(user, limit)
+
+@router.post("/credits/recharge/orders")
+def create_recharge_order(body: RechargeOrderIn, user=Depends(current_user), svc: PlatformService = Depends(service)):
+    return handle(lambda: svc.create_recharge_order(user, body.amount_cents))
+
+@router.get("/credits/recharge/orders")
+def list_recharge_orders(limit: int = 20, user=Depends(current_user), svc: PlatformService = Depends(service)):
+    return svc.list_recharge_orders(user, limit)
+
+@router.get("/credits/recharge/orders/{order_id}")
+def get_recharge_order(order_id: str, user=Depends(current_user), svc: PlatformService = Depends(service)):
+    return handle(lambda: svc.get_recharge_order(user, order_id))
+
+@router.post("/payments/alipay/notify")
+async def alipay_notify(request: Request, svc: PlatformService = Depends(service)):
+    form = await request.form()
+    params = {str(key): str(value) for key, value in form.items()}
+    try:
+        svc.handle_alipay_notify(params)
+    except PlatformError:
+        return PlainTextResponse("failure", status_code=400)
+    return PlainTextResponse("success")
 
 @router.post("/credits/grants")
 def credit_grant(body: CreditGrantIn, user=Depends(current_user), svc: PlatformService = Depends(service)): return handle(lambda: svc.grant_credits(user, body.user_id, body.amount_credits, body.reason, body.idempotency_key))

@@ -3055,23 +3055,11 @@ class ComicGenPipeline:
             if script is None:
                 raise ProjectContextError("Script not found", not_found=True)
             contexts = [
-                self._prepare_storyboard_image(view, frame.id, None, None, 1, batch=True)
+                self._prepare_storyboard_image(view, frame.id, None, None, 1)
                 for frame in script.frames
                 if not (frame.status == GenerationStatus.COMPLETED and frame.image_url)
             ]
             expected_scope = script.asset_image_request_scope_id
-            if contexts:
-                # Preserve the batch renderer's active model and default size.
-                model_params = self.storyboard_generator.model.params
-                single_output = model_params.get("n", 1)
-                if type(single_output) is int and single_output == 1:
-                    for context in contexts:
-                        referenced = bool(context["implicit_reference_urls"])
-                        model = model_params.get("i2i_model_name" if referenced else "model_name",
-                                                 "wan2.7-image" if referenced else "wan2.7-image-pro")
-                        options = dict(context["options"], model_name=model, size="1024*576")
-                        if self._is_core_storyboard_image({**context, "options": options}):
-                            context["options"] = options
         for context in contexts:
             if not self._is_core_storyboard_image(context):
                 self._generate_storyboard_image(context)
@@ -3106,12 +3094,13 @@ class ComicGenPipeline:
                 raise ProjectContextError("Script not found", not_found=True)
             return result
 
-    def _storyboard_image_dependency(self, view, frame, options):
+    def _storyboard_image_dependency(self, view, frame, options, *, resolved=None):
         """Compare only the resolved assets this frame consumes, plus its style/model."""
         from .storyboard import storyboard_reference_url
 
         script, series, library = view
-        resolved = self._resolve_asset_layers(script, series, library)
+        if resolved is None:
+            resolved = self._resolve_asset_layers(script, series, library)
         explicit_refs = bool(options["ref_image_paths"])
 
         def asset_input(kind, asset_id):
@@ -3123,22 +3112,42 @@ class ComicGenPipeline:
                 for name, value in (("project", script), ("series", series), ("library", library))
                 if value is not None and any(item.id == asset_id for item in getattr(value, kind))
             )
-            text = (asset.name, asset.description) if kind == "characters" or not options["prompt"] else None
-            return owner, asset.id, text, None if explicit_refs else storyboard_reference_url(asset)
+            reference = None if explicit_refs else storyboard_reference_url(asset, frame.shot_size)
+            text = (asset.name, asset.description) if (
+                kind == "characters" or (kind == "scenes" and not options["prompt"])
+            ) else None
+            return owner, asset.id, text, reference
 
         art_direction = script.art_direction or (series.art_direction if series else None)
-        return {
+        dependency = {
             "owner": (script.created_at, script.series_id),
             "model": (script.model_settings.i2i_model, script.model_settings.storyboard_aspect_ratio),
             "style": (script.style_preset, script.style_prompt, art_direction.model_dump() if art_direction else None),
             "characters": [asset_input("characters", key) for key in frame.character_ids],
             "scene": asset_input("scenes", frame.scene_id),
         }
+        if not explicit_refs:
+            props = [source for key in frame.prop_ids if (source := asset_input("props", key)) and source[3]]
+            if props:
+                dependency["props"] = props
+        return dependency
 
-    def _prepare_storyboard_image(self, view, frame_id, composition_data, prompt, batch_size, *, batch=False):
+    def _storyboard_reference_paths(self, references):
+        paths = []
+        env = self.environment_snapshot()
+        for url in references:
+            if is_object_key(url, env=env) or url.startswith(("http://", "https://")):
+                paths.append(url)
+                continue
+            path = self._output_ref_path(url)
+            if not os.path.isfile(path):
+                raise ValueError("Storyboard reference image is missing")
+            paths.append(path)
+        return list(dict.fromkeys(paths))
+
+    def _prepare_storyboard_image(self, view, frame_id, composition_data, prompt, batch_size):
         """Called under the command lock; no provider sees the live target."""
         from .assets import ASPECT_RATIO_TO_SIZE
-        from .storyboard import storyboard_reference_url
 
         script, series, library = view
         if script is None:
@@ -3158,28 +3167,27 @@ class ComicGenPipeline:
             serialize_json({"prompt": prompt, "composition": composition})
             references = (composition or {}).get("reference_image_urls", [])
             single = (composition or {}).get("reference_image_url")
+            if not isinstance(frame.reference_image_urls, list) or any(
+                    not isinstance(value, str) for value in frame.reference_image_urls):
+                raise ValueError("reference_image_urls must be a list of text values")
             if not isinstance(references, list) or any(not isinstance(value, str) for value in references):
                 raise ValueError("reference_image_urls must be a list of text values")
             if single is not None and not isinstance(single, str):
                 raise ValueError("reference_image_url must be text")
-            paths = []
-            for value in [*references, *([single] if single and single not in references else [])]:
-                if not value:
-                    continue
-                path = value if is_object_key(value, env=self.environment_snapshot()) or value.startswith("http") else self._output_ref_path(value)
-                if (path == value or os.path.exists(path)) and path not in paths:
-                    paths.append(path)
+            # Author-attached product/reference images are always explicit inputs.
+            paths = self._storyboard_reference_paths(
+                value for value in [*frame.reference_image_urls, *references, single] if value)
             options = {
-                "ref_image_path": paths[0] if paths else None, "ref_image_paths": paths,
-                "prompt": prompt, "batch_size": batch_size,
-                # Preserve the existing batch generator's default model/size.
-                "size": None if batch else ASPECT_RATIO_TO_SIZE.get(script.model_settings.storyboard_aspect_ratio, "1024*576"),
-                "model_name": None if batch else script.model_settings.i2i_model,
+                "ref_image_paths": paths, "prompt": prompt, "batch_size": batch_size,
+                "size": ASPECT_RATIO_TO_SIZE.get(script.model_settings.storyboard_aspect_ratio, "1024*576"),
+                "model_name": get_catalog_accessor().resolve_to_flat(script.model_settings.i2i_model),
             }
             resolved = self._resolve_asset_layers(script, series, library)
             characters = [item for item in resolved["characters"] if item.id in frame.character_ids]
             scene = next((item for item in resolved["scenes"] if item.id == frame.scene_id), None)
-            dependency = self._storyboard_image_dependency(view, frame, options)
+            dependency = self._storyboard_image_dependency(view, frame, options, resolved=resolved)
+            sources = [*dependency["characters"], dependency["scene"], *dependency.get("props", [])]
+            implicit_references = list(dict.fromkeys(source[3] for source in sources if source and source[3]))
             serialize_json({"frame": frame.model_dump(), "options": options, "dependency": dependency})
         except (StorageError, ValueError, TypeError) as exc:
             raise CommandValidationError("Invalid storyboard image inputs") from exc
@@ -3189,10 +3197,7 @@ class ComicGenPipeline:
             "key": (script.id, frame.id), "frame": frame, "expected": frame.model_dump(),
             "script_identity": live_script, "frame_identity": live_frame,
             "characters": characters, "scene": scene, "dependency": dependency,
-            "implicit_reference_urls": list(dict.fromkeys(
-                value for asset in [*characters, *([scene] if scene else [])]
-                if (value := storyboard_reference_url(asset))
-            )),
+            "implicit_reference_urls": implicit_references,
             "composition": composition, "options": options,
         }
 
@@ -3253,6 +3258,17 @@ class ComicGenPipeline:
             self._save_data()
 
     def _generate_storyboard_image(self, context) -> Script:
+        from ...models.qwen20_image_contract import QWEN20_IMAGE_MAX_REFERENCES, QWEN20_IMAGE_PROVIDER_MODELS
+
+        options = dict(context["options"])
+        if not options["ref_image_paths"]:
+            try:
+                options["ref_image_paths"] = self._storyboard_reference_paths(context["implicit_reference_urls"])
+            except ValueError as exc:
+                raise CommandValidationError("Invalid storyboard reference image") from exc
+        if (options["model_name"] in QWEN20_IMAGE_PROVIDER_MODELS
+                and len(options["ref_image_paths"]) > QWEN20_IMAGE_MAX_REFERENCES):
+            raise CommandValidationError("Qwen Image 2.0 accepts at most three reference images")
         token = object()
         started = False
         with self._save_lock:
@@ -3280,7 +3296,7 @@ class ComicGenPipeline:
                 started = True
 
             self.storyboard_generator.generate_frame(
-                candidate, context["characters"], context["scene"], **context["options"],
+                candidate, context["characters"], context["scene"], **options,
                 check_current=lambda: self._check_storyboard_image(context, token),
             )
             try:
@@ -3326,7 +3342,7 @@ class ComicGenPipeline:
 
             fields = (
                 "image_prompt", "action_description", "visual_description", "dialogue", "camera_angle", "scene_id",
-                "character_ids", "duration", "shot_size", "transition_hint", "shot_type", "urgency", "stage",
+                "character_ids", "reference_image_urls", "duration", "shot_size", "transition_hint", "shot_type", "urgency", "stage",
             )
             patch = {key: kwargs[key] for key in fields if kwargs.get(key) is not None}
             if "dialogue" in patch and frame.dialogue_structured is not None:

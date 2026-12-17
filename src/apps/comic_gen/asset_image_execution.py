@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .asset_image_models import CharacterAllRequestState, AssetImageRequestMember, AssetImageRequestRecord, STUDIO_ASSET_IMAGE_ENTRYPOINT, STUDIO_SCENE_PROP_IMAGE_ENTRYPOINT, STUDIO_FULL_BODY_IMAGE_ENTRYPOINT, STUDIO_STORYBOARD_IMAGE_ENTRYPOINT, STUDIO_THREE_VIEW_IMAGE_ENTRYPOINT, STUDIO_HEADSHOT_IMAGE_ENTRYPOINT, STUDIO_GPT_IMAGE_MODELS, STUDIO_WAN_IMAGE_MODELS, STUDIO_QWEN_IMAGE_MODELS, is_studio_gpt_image_execution, studio_image_material_complete
+from .asset_image_models import CharacterAllRequestState, AssetImageRequestMember, AssetImageRequestRecord, PlatformMediaBillingState, STUDIO_ASSET_IMAGE_ENTRYPOINT, STUDIO_SCENE_PROP_IMAGE_ENTRYPOINT, STUDIO_FULL_BODY_IMAGE_ENTRYPOINT, STUDIO_STORYBOARD_IMAGE_ENTRYPOINT, STUDIO_THREE_VIEW_IMAGE_ENTRYPOINT, STUDIO_HEADSHOT_IMAGE_ENTRYPOINT, STUDIO_GPT_IMAGE_MODELS, STUDIO_WAN_IMAGE_MODELS, STUDIO_QWEN_IMAGE_MODELS, is_studio_gpt_image_execution, studio_image_material_complete
 from .assets import ASPECT_RATIO_TO_SIZE, THREE_VIEW_NEGATIVE_SUFFIX, prepare_character_reference_sheet, prepare_character_full_body, prepare_character_three_view, prepare_character_headshot, prepare_scene_image, prepare_prop_image, has_full_body_reference_input, selected_three_view_reference, derived_image_fallback_reference, uploaded_full_body_reference, prepare_full_body_edit_prompt
 from .models import AssetUnit, Character, GenerationStatus, ImageAsset, ImageVariant, Prop, Scene, Script, StoryboardFrame
 from ...models.provider_media_intents import build_accepted_async_image_record, validate_async_image_record_intent, build_accepted_sync_artifact_record, sync_artifact_proof_from_record, validate_sync_artifact_record_intent
@@ -438,6 +438,15 @@ class StudioAssetImageService:
             if previous is not None:
                 if previous.request_fingerprint != fingerprint:
                     raise StorageConflictError('studio_image_request_payload_conflict')
+                billing = current_compute_billing() or {}
+                actor = billing.get('actor') or {}
+                if (billing.get('mode') == 'platform_credits'
+                        and billing.get('media_settle')
+                        and previous.platform_billing is not None
+                        and previous.platform_billing.status == 'reserved'
+                        and actor.get('id') == previous.platform_billing.actor_user_id):
+                    self._settle_media_billing(previous, billing['media_settle'])
+                    previous = self._retained_request(previous)
                 return self._ack(previous, replayed=True)
             if prepared_context is None:
                 context, intent, image_contract_version = self._prepare(root_kind, root_id, command)
@@ -526,39 +535,76 @@ class StudioAssetImageService:
                 pipeline._check_asset_image(context)
             root, target, owner_object, live_owner = self._acceptance_target(context)
             scope_id = root.asset_image_request_scope_id or str(uuid4())
-            record = AssetImageRequestRecord.model_validate(dict(
-                schema_version=1, id=str(uuid4()), created_at=time.time(),
-                request_contract_version=REQUEST_IDENTITY_CONTRACT_VERSION,
-                entrypoint=entrypoint,
-                client_request_id=command.client_request_id, request_fingerprint=fingerprint,
-                request_root_kind=root_kind, request_root_id=root_id, request_root_scope_id=scope_id,
-                request_root_series_id=root.series_id if isinstance(root, Script) else None,
-                owner_kind=live_owner[0], owner_id=live_owner[1], asset_type=command.asset_type,
-                asset_id=command.asset_id, channel=channel, base_prompt=context.get('base_prompt'),
-                input_guard=self._input_guard(target, channel, view=context.get('view'), base_prompt=context.get('base_prompt'),
-                                              image_contract_version=image_contract_version),
-                projection_guard=image_projection_guard(target, channel), members=members,
-                byok_identity=byok_identity,
-            ))
-            if character_all_context is not None:
-                parent_id = character_all_context.get('character_all_request_id')
-                if parent_id is None:
-                    record.character_all = CharacterAllRequestState.model_validate({})
-                    character_all_context['character_all_request_id'] = record.id
-                else:
-                    parent = self._find_request(request_id=parent_id)
-                    if parent is None:
-                        raise AssetImageRequestNotFound('studio_image_request_not_found')
-                    parent = self._retained_request(parent)
-                    if parent.character_all is None:
-                        raise AssetImageRequestNotFound('studio_image_request_not_found')
-                    setattr(parent.character_all, f'{channel}_request_id', record.id)
-            root.asset_image_request_scope_id = scope_id
-            setattr(target, _POINTER_FIELDS[(record.asset_type, record.channel)], record.id)
-            target.status = GenerationStatus.PROCESSING
-            owner_object.asset_image_requests.append(record)
-            files = {_OWNER_FILES[live_owner[0]], 'projects.json' if root_kind == 'project' else 'series.json'}
-            pipeline._commit_storage(*sorted(files))
+            record_id = str(uuid4())
+            platform_billing = None
+            billing_callbacks = None
+            media_reserve = billing.get('media_reserve')
+            billed_providers = billing.get('media_billing_providers')
+            if billed_providers is None:
+                billed_providers = frozenset({'mulerouter'})
+            if (billing.get('mode') == 'platform_credits' and media_reserve
+                    and authority.scope.provider in billed_providers):
+                reservation_key = 'studio-image-' + hashlib.sha256(
+                    f'{root_kind}:{root_id}:{command.client_request_id}'.encode('utf-8')
+                ).hexdigest()[:40]
+                reservation = media_reserve(
+                    authority.scope.provider, authority.provider_model_id, 'image',
+                    command.batch_size, record_id, reservation_key,
+                )
+                reservation_id = reservation.get('reservation_id') if isinstance(reservation, dict) else None
+                if not isinstance(reservation_id, str) or not reservation_id:
+                    raise ValueError('studio_image_platform_billing_required')
+                platform_billing = PlatformMediaBillingState.model_validate({
+                    'schema_version': 1, 'actor_user_id': billing['actor']['id'],
+                    'reservation_id': reservation_id,
+                    'provider': authority.scope.provider, 'model': authority.provider_model_id,
+                    'media_kind': 'image', 'reserved_units': command.batch_size,
+                    'settled_units': None, 'status': 'reserved',
+                })
+                billing_callbacks = {
+                    'settle': billing.get('media_settle'), 'release': billing.get('media_release'),
+                }
+            try:
+                record = AssetImageRequestRecord.model_validate(dict(
+                    schema_version=1, id=record_id, created_at=time.time(),
+                    request_contract_version=REQUEST_IDENTITY_CONTRACT_VERSION,
+                    entrypoint=entrypoint,
+                    client_request_id=command.client_request_id, request_fingerprint=fingerprint,
+                    request_root_kind=root_kind, request_root_id=root_id, request_root_scope_id=scope_id,
+                    request_root_series_id=root.series_id if isinstance(root, Script) else None,
+                    owner_kind=live_owner[0], owner_id=live_owner[1], asset_type=command.asset_type,
+                    asset_id=command.asset_id, channel=channel, base_prompt=context.get('base_prompt'),
+                    input_guard=self._input_guard(target, channel, view=context.get('view'), base_prompt=context.get('base_prompt'),
+                                                  image_contract_version=image_contract_version),
+                    projection_guard=image_projection_guard(target, channel), members=members,
+                    byok_identity=byok_identity, platform_billing=platform_billing,
+                ))
+                if character_all_context is not None:
+                    parent_id = character_all_context.get('character_all_request_id')
+                    if parent_id is None:
+                        record.character_all = CharacterAllRequestState.model_validate({})
+                        character_all_context['character_all_request_id'] = record.id
+                    else:
+                        parent = self._find_request(request_id=parent_id)
+                        if parent is None:
+                            raise AssetImageRequestNotFound('studio_image_request_not_found')
+                        parent = self._retained_request(parent)
+                        if parent.character_all is None:
+                            raise AssetImageRequestNotFound('studio_image_request_not_found')
+                        setattr(parent.character_all, f'{channel}_request_id', record.id)
+                root.asset_image_request_scope_id = scope_id
+                setattr(target, _POINTER_FIELDS[(record.asset_type, record.channel)], record.id)
+                target.status = GenerationStatus.PROCESSING
+                owner_object.asset_image_requests.append(record)
+                files = {_OWNER_FILES[live_owner[0]], 'projects.json' if root_kind == 'project' else 'series.json'}
+                pipeline._commit_storage(*sorted(files))
+            except Exception:
+                if platform_billing is not None and billing_callbacks and billing_callbacks.get('release'):
+                    try:
+                        billing_callbacks['release'](platform_billing.reservation_id)
+                    except Exception:
+                        logger.warning('Studio image billing release failed after admission error', exc_info=True)
+                raise
             # Only this process's first successful admission creates a paid claim.
             token = object()
             if not hasattr(pipeline, '_asset_image_runs'):
@@ -571,6 +617,11 @@ class StudioAssetImageService:
                 'client_request_id': command.client_request_id, '_core_image_request_id': record.id,
                 '_token': token, '_owner_key': context['key'],
             }
+            if platform_billing is not None:
+                pipeline.asset_generation_tasks[record.id]['_platform_billing'] = {
+                    'reservation_id': platform_billing.reservation_id,
+                    **billing_callbacks,
+                }
             if record.members[0].execution.schema_version == 3:
                 pipeline.asset_generation_tasks[record.id].update(
                     _image_owner_identity=owner_object, _image_request_identity=record,
@@ -855,6 +906,60 @@ class StudioAssetImageService:
             )
 
     def run_original_request(self, request_id: str) -> AssetImageAdmission | None:
+        try:
+            return self._run_original_request(request_id)
+        finally:
+            try:
+                self.finalize_media_billing(request_id)
+            except Exception:
+                logger.warning('Studio image billing finalization failed (%s)', request_id, exc_info=True)
+
+    def finalize_media_billing(self, request_id: str) -> None:
+        pipeline = self.pipeline
+        with pipeline._save_lock:
+            task = pipeline.asset_generation_tasks.get(request_id)
+            billing = task.get('_platform_billing') if task else None
+            if not isinstance(billing, dict) or not billing.get('settle'):
+                return
+            record = self._find_request(request_id=request_id)
+            if record is None:
+                return
+        self._settle_media_billing(record, billing['settle'])
+
+    def _settle_media_billing(self, record, settle) -> None:
+        pipeline = self.pipeline
+        with pipeline._save_lock:
+            try:
+                record = self._retained_request(record)
+            except (AssetImageRequestNotFound, StorageError):
+                return
+            state = record.platform_billing
+            if state is None or state.status != 'reserved':
+                return
+        current = self.request_state(record)
+        statuses = [member['status'] for member in current['members']]
+        if any(status in {'pending', 'processing', 'needs_confirmation'} for status in statuses):
+            return
+        completed = statuses.count('completed')
+        try:
+            settle(state.reservation_id, state.provider, state.model, state.media_kind, completed)
+        except Exception:
+            logger.warning('Studio image billing settlement deferred (%s)', record.id, exc_info=True)
+            return
+        with pipeline._save_lock:
+            try:
+                latest = self._retained_request(record)
+            except (AssetImageRequestNotFound, StorageError):
+                return
+            if latest.platform_billing is None or latest.platform_billing.status != 'reserved':
+                return
+            latest.platform_billing = latest.platform_billing.model_copy(update={
+                'status': 'settled' if completed else 'released',
+                'settled_units': completed,
+            })
+            pipeline._commit_storage(_OWNER_FILES[latest.owner_kind])
+
+    def _run_original_request(self, request_id: str) -> AssetImageAdmission | None:
         """Consume only the claim created by this process after first admission."""
         pipeline = self.pipeline
         with pipeline._save_lock:

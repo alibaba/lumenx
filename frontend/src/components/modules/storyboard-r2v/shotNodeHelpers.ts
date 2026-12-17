@@ -16,6 +16,7 @@ type FrameToShotInput = FrameDubLike & {
     t2i_selected_index?: unknown;
     rendered_image_url?: string | null;
     image_url?: string | null;
+    reference_image_urls?: unknown;
     last_frame_url?: string | null;
     video_url?: string | null;
     dub_offset_ms?: unknown;
@@ -259,6 +260,9 @@ export function frameToShotNode(
         videoError,
         videoTaskId,
         imageUrl: frame.rendered_image_url || frame.image_url || undefined,
+        referenceUrls: Array.isArray(frame.reference_image_urls)
+            ? frame.reference_image_urls.filter((url): url is string => typeof url === 'string' && !!url)
+            : [],
         lastFrameUrl: typeof frame.last_frame_url === "string" && frame.last_frame_url ? frame.last_frame_url : undefined,
         t2iImageUrl: selectedImage,
         t2iImageUrls: imageHistory,

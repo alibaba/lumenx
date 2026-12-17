@@ -237,9 +237,17 @@ async function exchange(options: ReadOptions, method: 'POST' | 'GET'): Promise<S
             ...(method === 'POST' ? { body: JSON.stringify(journal.request) } : {}),
         });
         if (!response.ok) {
-            const failure = response.status === 422 ? await response.json().catch(() => null) : null;
+            const failure = response.status === 422 || response.status === 402 ? await response.json().catch(() => null) : null;
+            const failureCode = typeof failure?.detail === 'object' ? failure.detail?.code : failure?.code;
+            if (response.status === 402 || failureCode === 'insufficient_credits') {
+                throw new Error('平台算力积分不足，请先补充积分或切换为个人凭证');
+            }
+            if (failureCode === 'pricing_unavailable') throw new Error('平台图像模型尚未配置积分单价，请联系管理员');
             if (failure?.detail === 'studio_image_byok_mulerouter_required') throw new Error('GPT Image 2 需要有效的 MuleRouter 个人凭证');
             if (failure?.detail === 'studio_image_byok_model_unsupported') throw new Error('此模型不支持在本入口使用个人凭证，请手动切换算力来源');
+            if (failure?.detail === 'studio_gpt_image_runtime_not_supported' || failure?.detail === 'Invalid MuleRun profile') {
+                throw new Error('平台 GPT Image 2 通道尚未配置，请联系管理员或改用其他图像模型');
+            }
             throw new Error(`studio_image_http_${response.status}`);
         }
         const receipt = validateStudioAssetImageReceipt(await response.json());

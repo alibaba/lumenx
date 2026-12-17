@@ -12,7 +12,6 @@ import { useProjectStore } from "@/store/projectStore";
 import { api, crudApi } from "@/lib/api";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { getAssetUrlWithTimestamp, extractErrorDetail } from "@/lib/utils";
-import { selectedVariantUrl } from "@/lib/characterImage";
 import StepHeader from "@/components/shared/StepHeader";
 import WorkflowActionButton from "@/components/shared/WorkflowActionButton";
 
@@ -279,68 +278,12 @@ function StoryboardComposerSession() {
         command.setError(null);
         addRenderingFrame(frame.id);
         try {
-            // Construct composition data with references
-            const compositionData: any = {
+            // The renderer selects references from the frame's committed bindings.
+            const compositionData = {
                 character_ids: frame.character_ids,
                 prop_ids: frame.prop_ids,
                 scene_id: frame.scene_id,
-                reference_image_urls: []
             };
-
-            // Helper to get selected variant URL from an asset
-            const getSelectedVariantUrl = (asset: any): string | null => {
-                if (!asset || !asset.variants || asset.variants.length === 0) return null;
-
-                // Try to get selected variant first
-                if (asset.selected_id) {
-                    const selectedVariant = asset.variants.find((v: any) => v.id === asset.selected_id);
-                    if (selectedVariant?.url) return selectedVariant.url;
-                }
-
-                // Fallback: auto-select first variant if no selection exists
-                // This handles the case where selected_id is null/undefined
-                return asset.variants[0]?.url || null;
-            };
-
-            // 1. Add Scene Image - prioritize selected variant
-            if (frame.scene_id) {
-                const scene = currentProject.scenes?.find((s: any) => s.id === frame.scene_id);
-                if (scene) {
-                    const sceneUrl = getSelectedVariantUrl(scene.image_asset) || scene.image_url;
-                    if (sceneUrl) compositionData.reference_image_urls.push(sceneUrl);
-                }
-            }
-
-            // 2. Add Character Images - use selected variant from three_view > full_body > headshot
-            if (frame.character_ids && frame.character_ids.length > 0) {
-                frame.character_ids.forEach((charId: string) => {
-                    const char = currentProject.characters?.find((c: any) => c.id === charId);
-                    if (char) {
-                        // Priority: three_view_asset > full_body_asset > headshot_asset > legacy fields
-                        const charUrl = selectedVariantUrl(char.reference_sheet)
-                            || getSelectedVariantUrl(char.three_view_asset)
-                            || getSelectedVariantUrl(char.full_body_asset)
-                            || getSelectedVariantUrl(char.headshot_asset)
-                            || char.three_view_image_url
-                            || char.full_body_image_url
-                            || char.headshot_image_url
-                            || char.avatar_url
-                            || char.image_url;
-                        if (charUrl) compositionData.reference_image_urls.push(charUrl);
-                    }
-                });
-            }
-
-            // 3. Add Prop Images - prioritize selected variant
-            if (frame.prop_ids && frame.prop_ids.length > 0) {
-                frame.prop_ids.forEach((propId: string) => {
-                    const prop = currentProject.props?.find((p: any) => p.id === propId);
-                    if (prop) {
-                        const propUrl = getSelectedVariantUrl(prop.image_asset) || prop.image_url;
-                        if (propUrl) compositionData.reference_image_urls.push(propUrl);
-                    }
-                });
-            }
 
             // Construct enhanced prompt using Art Direction style config.
             const artDirection = currentProject?.art_direction;

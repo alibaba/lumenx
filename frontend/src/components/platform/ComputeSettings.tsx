@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { KeyRound, ShieldCheck, Sparkles, AlertCircle, CheckCircle2, Coins } from "lucide-react";
-import { platformApi } from "@/lib/platformApi";
+import { platformApi, type CreditRechargeOrder } from "@/lib/platformApi";
 import { getBillingMode, getCredentialRef, saveComputePreference, type BillingMode } from "@/lib/computePreference";
 
 type Credential = {
@@ -26,6 +26,13 @@ export default function ComputeSettings() {
   const [replacement, setReplacement] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [ledger, setLedger] = useState<Array<{ id: string; amount_credits: number; direction: string; reference_type: string; created_at: string }>>([]);
+  const [mediaPricing, setMediaPricing] = useState<Array<{ provider: string; model: string; media_kind: string; pricing_version: string; credits_per_unit: number }>>([]);
+  const [rechargeYuan, setRechargeYuan] = useState("10");
+  const [rechargeRate, setRechargeRate] = useState<number | null>(null);
+  const [rechargeOrder, setRechargeOrder] = useState<CreditRechargeOrder | null>(null);
+  const [rechargeBusy, setRechargeBusy] = useState(false);
+  const [rechargeMessage, setRechargeMessage] = useState<string | null>(null);
 
   const refresh = () =>
     Promise.all([platformApi.credentials(), platformApi.creditBalance()])
@@ -35,9 +42,61 @@ export default function ComputeSettings() {
       })
       .catch(() => setMessage("算力配置读取失败"));
 
+  const loadLedger = () =>
+    platformApi.creditLedger(20).then(items => setLedger(items.map(item => ({
+      id: String(item.id), amount_credits: Number(item.amount_credits), direction: String(item.direction),
+      reference_type: String(item.reference_type), created_at: String(item.created_at),
+    })))).catch(() => setLedger([]));
+
   useEffect(() => {
     void refresh();
+    void loadLedger();
+    platformApi.mediaPricing().then(setMediaPricing).catch(() => setMediaPricing([]));
+    platformApi.creditExchangeRate().then(rate => setRechargeRate(rate.credits_per_yuan)).catch(() => setRechargeRate(null));
   }, []);
+
+  const rechargeCents = (() => {
+    if (!rechargeYuan.trim()) return 0;
+    const yuan = Number(rechargeYuan);
+    const cents = Math.round(yuan * 100);
+    return Number.isFinite(yuan) && yuan >= 1 && yuan <= 100000 && Math.abs(yuan * 100 - cents) < 1e-6 ? cents : 0;
+  })();
+
+  const createRecharge = async () => {
+    if (rechargeBusy || !rechargeCents) return;
+    setRechargeBusy(true);
+    setRechargeMessage(null);
+    try {
+      const order = await platformApi.createRechargeOrder(rechargeCents);
+      setRechargeOrder(order);
+      setRechargeMessage(`已创建 ${order.credits.toLocaleString()} 积分充值订单，请打开支付宝收银台扫码支付。`);
+    } catch (error) {
+      setRechargeMessage(error instanceof Error ? error.message : "创建充值订单失败");
+    } finally {
+      setRechargeBusy(false);
+    }
+  };
+
+  const refreshRechargeOrder = async () => {
+    if (!rechargeOrder || rechargeBusy) return;
+    setRechargeBusy(true);
+    setRechargeMessage(null);
+    try {
+      const order = await platformApi.rechargeOrder(rechargeOrder.id);
+      setRechargeOrder(order);
+      if (order.status === "paid") {
+        setRechargeMessage(`充值成功，${order.credits.toLocaleString()} 积分已到账。`);
+        await refresh();
+        void loadLedger();
+      } else {
+        setRechargeMessage("订单尚未支付，请完成支付宝扫码支付后再刷新状态。");
+      }
+    } catch (error) {
+      setRechargeMessage(error instanceof Error ? error.message : "读取充值订单失败");
+    } finally {
+      setRechargeBusy(false);
+    }
+  };
 
   const save = () => {
     saveComputePreference(mode, credentialRef || null);
@@ -126,7 +185,7 @@ export default function ComputeSettings() {
             生成算力扣除偏好
           </h2>
           <p className="text-xs text-text-secondary mt-1">
-            此偏好用于支持个人凭证的生成入口。Studio GPT Image 2 生图使用 MuleRouter 个人凭证。
+            默认使用平台官方算力积分池，无需注册或绑定第三方账号；GPT Image 2 等模型由平台统一调用并扣除算力积分。只有在您主动选择 BYOK 并配置个人凭证时，才会使用您自己的服务商账号。
           </p>
         </div>
 
@@ -204,6 +263,92 @@ export default function ComputeSettings() {
           >
             保存算力来源偏好
           </button>
+        </div>
+      </div>
+
+      <div className="glass-panel p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">支付宝充值算力积分</h2>
+          <p className="text-xs text-text-secondary mt-1">
+            当前平台兑换比例：1 元 = {rechargeRate != null ? rechargeRate.toLocaleString() : "—"} 积分。创建订单后打开支付宝收银台即可扫码支付，到账后可用于平台支持的图像模型。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block space-y-1 text-xs">
+            <span className="text-text-muted">充值金额（元）</span>
+            <input className="glass-input w-40" type="number" min={1} max={100000} step="0.01" value={rechargeYuan}
+              onChange={event => setRechargeYuan(event.target.value)} />
+          </label>
+          <button type="button" className="glass-button text-xs" disabled={rechargeBusy || !rechargeCents}
+            onClick={() => void createRecharge()}>
+            {rechargeBusy ? "处理中…" : "创建充值订单"}
+          </button>
+          {rechargeCents > 0 && rechargeRate != null && (
+            <span className="text-xs text-text-secondary pb-2">预计到账 {Math.floor(rechargeCents * rechargeRate / 100).toLocaleString()} 积分</span>
+          )}
+        </div>
+        {rechargeOrder?.status === "pending" && rechargeOrder.payment_url && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs">
+            <span>订单 {rechargeOrder.out_trade_no} · ¥{(rechargeOrder.amount_cents / 100).toFixed(2)} · {rechargeOrder.credits.toLocaleString()} 积分</span>
+            <a className="glass-button" href={rechargeOrder.payment_url} target="_blank" rel="noopener noreferrer">打开支付宝收银台扫码支付</a>
+            <button type="button" className="glass-button" disabled={rechargeBusy} onClick={() => void refreshRechargeOrder()}>我已完成支付，刷新状态</button>
+          </div>
+        )}
+        {rechargeOrder?.status === "paid" && (
+          <p className="text-xs text-emerald-400">订单 {rechargeOrder.out_trade_no} 已支付，{rechargeOrder.credits.toLocaleString()} 积分已到账。</p>
+        )}
+        {rechargeMessage && <p role="status" className="text-xs text-text-secondary">{rechargeMessage}</p>}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="glass-panel p-6 space-y-3">
+          <h2 className="text-base font-semibold text-foreground">平台媒体积分单价</h2>
+          <p className="text-xs text-text-secondary">平台积分池当前生效的图片、视频和音频单价；模型为 * 表示该供应商默认价。</p>
+          {mediaPricing.length === 0 ? (
+            <p className="text-xs text-text-muted">暂无已发布的媒体单价。</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="text-text-muted"><th className="py-1">供应商</th><th>模型</th><th>类型</th><th>积分/单位</th></tr>
+                </thead>
+                <tbody>
+                  {mediaPricing.map(item => (
+                    <tr key={`${item.provider}-${item.model}-${item.media_kind}-${item.pricing_version}`} className="border-t border-glass-border">
+                      <td className="py-1.5">{item.provider}</td>
+                      <td className="font-mono">{item.model}</td>
+                      <td>{{ image: "图片", video: "视频", audio: "音频" }[item.media_kind] ?? item.media_kind}</td>
+                      <td className="font-mono font-semibold text-amber-400">{item.credits_per_unit}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        <div className="glass-panel p-6 space-y-3">
+          <h2 className="text-base font-semibold text-foreground">最近积分流水</h2>
+          <p className="text-xs text-text-secondary">展示预扣、结算、释放和发放记录；最终可用余额以账户余额为准。</p>
+          {ledger.length === 0 ? (
+            <p className="text-xs text-text-muted">暂无积分流水。</p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {ledger.map(entry => {
+                const debit = entry.direction === "debit";
+                return (
+                  <li key={entry.id} className="flex items-center justify-between gap-3 border-t border-glass-border pt-2 first:border-t-0 first:pt-0">
+                    <span className="text-text-secondary">
+                      {{ grant: "管理员发放", reservation: "生成预扣", settlement: "生成结算", release: "预扣释放", refund: "退款" }[entry.reference_type] ?? entry.reference_type}
+                      <span className="ml-2 text-text-muted">{entry.created_at.slice(0, 19).replace("T", " ")}</span>
+                    </span>
+                    <span className={`font-mono font-semibold ${debit ? "text-status-failed-fg" : "text-emerald-400"}`}>
+                      {debit ? "-" : "+"}{entry.amount_credits.toLocaleString()}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       </div>
 

@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { platformApi, type AdminUser, type ComputeCenterSettings } from "@/lib/platformApi";
+import { platformApi, type AdminUser, type ComputeCenterSettings, type MediaPricing } from "@/lib/platformApi";
+
+const MEDIA_KIND_LABELS: Record<MediaPricing["media_kind"], string> = { image: "图片", video: "视频", audio: "音频" };
 
 export default function AdminComputeCenter() {
   const [settings, setSettings] = useState<ComputeCenterSettings | null>(null);
@@ -18,6 +20,10 @@ export default function AdminComputeCenter() {
   const [granting, setGranting] = useState(false);
   const [grantMessage, setGrantMessage] = useState("");
   const grantAttempt = useRef<{ payload: string; id: string } | null>(null);
+  const [pricing, setPricing] = useState<MediaPricing[]>([]);
+  const [pricingForm, setPricingForm] = useState({ provider: "", model: "", media_kind: "image" as MediaPricing["media_kind"], credits_per_unit: "", pricing_version: "" });
+  const [savingPricing, setSavingPricing] = useState(false);
+  const [pricingMessage, setPricingMessage] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -25,6 +31,11 @@ export default function AdminComputeCenter() {
       if (active) setSettings(value);
     }).catch(() => {
       if (active) setSettingsMessage("读取算力中心配置失败，请重新打开此标签页。");
+    });
+    platformApi.adminMediaPricing().then((value) => {
+      if (active) setPricing(value);
+    }).catch(() => {
+      if (active) setPricingMessage("读取媒体定价失败，请重新打开此标签页。");
     });
     return () => { active = false; };
   }, []);
@@ -46,6 +57,27 @@ export default function AdminComputeCenter() {
       setSettingsMessage(error instanceof Error ? error.message : "保存失败。");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const savePricing = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const credits = Number(pricingForm.credits_per_unit);
+    if (savingPricing || !pricingForm.provider.trim() || !pricingForm.model.trim() || !Number.isSafeInteger(credits) || credits < 1) return;
+    setSavingPricing(true);
+    setPricingMessage("");
+    try {
+      await platformApi.saveAdminMediaPricing({
+        provider: pricingForm.provider.trim(), model: pricingForm.model.trim(), media_kind: pricingForm.media_kind,
+        credits_per_unit: credits, ...(pricingForm.pricing_version.trim() ? { pricing_version: pricingForm.pricing_version.trim() } : {}),
+      });
+      setPricing(await platformApi.adminMediaPricing());
+      setPricingMessage("媒体定价已发布。");
+      setPricingForm({ provider: "", model: "", media_kind: pricingForm.media_kind, credits_per_unit: "", pricing_version: "" });
+    } catch (error) {
+      setPricingMessage(error instanceof Error ? error.message : "发布失败。");
+    } finally {
+      setSavingPricing(false);
     }
   };
 
@@ -156,6 +188,56 @@ export default function AdminComputeCenter() {
         </fieldset>
         </form>
         {grantMessage && <p role="status" className="text-sm text-text-secondary">{grantMessage}</p>}
+      </section>
+      <section className="glass-panel space-y-4 p-5 xl:col-span-2">
+        <h3 className="text-lg font-semibold">媒体生成积分定价</h3>
+        <p className="text-sm text-text-secondary">按供应商、模型和媒体类型发布积分单价；模型填写 * 表示该供应商默认价格。新版本会停用旧版本，进行中的任务仍按预扣时的版本结算。</p>
+        <form className="grid gap-3 md:grid-cols-5 md:items-end" onSubmit={savePricing}>
+          <label className="block space-y-1 text-sm">
+            <span>媒体供应商</span>
+            <input className="glass-input w-full" required maxLength={50} placeholder="mulerouter" value={pricingForm.provider}
+              onChange={(event) => setPricingForm({ ...pricingForm, provider: event.target.value })} />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>媒体模型</span>
+            <input className="glass-input w-full" required maxLength={100} placeholder="gpt-image-2" value={pricingForm.model}
+              onChange={(event) => setPricingForm({ ...pricingForm, model: event.target.value })} />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>媒体类型</span>
+            <select className="glass-input w-full" value={pricingForm.media_kind}
+              onChange={(event) => setPricingForm({ ...pricingForm, media_kind: event.target.value as MediaPricing["media_kind"] })}>
+              {Object.entries(MEDIA_KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>每单位消耗积分</span>
+            <input className="glass-input w-full" type="number" required min={1} max={1000000000} value={pricingForm.credits_per_unit}
+              onChange={(event) => setPricingForm({ ...pricingForm, credits_per_unit: event.target.value })} />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span>价格版本（可选）</span>
+            <input className="glass-input w-full" maxLength={100} value={pricingForm.pricing_version}
+              onChange={(event) => setPricingForm({ ...pricingForm, pricing_version: event.target.value })} />
+          </label>
+          <button type="submit" className="glass-button md:col-span-5 md:justify-self-start" disabled={savingPricing}>
+            {savingPricing ? "发布中…" : "发布媒体定价"}
+          </button>
+        </form>
+        {pricingMessage && <p role="status" className="text-sm text-text-secondary">{pricingMessage}</p>}
+        {pricing.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead><tr className="text-text-secondary"><th className="py-1">供应商</th><th>模型</th><th>类型</th><th>单价（积分）</th><th>版本</th></tr></thead>
+              <tbody>{pricing.map((item) => (
+                <tr key={`${item.provider}-${item.model}-${item.media_kind}-${item.pricing_version}`} className="border-t border-border">
+                  <td className="py-1">{item.provider}</td><td>{item.model}</td><td>{MEDIA_KIND_LABELS[item.media_kind]}</td>
+                  <td>{item.credits_per_unit}</td><td className="font-mono text-xs">{item.pricing_version}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );
