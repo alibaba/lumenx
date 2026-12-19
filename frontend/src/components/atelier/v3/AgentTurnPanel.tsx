@@ -135,9 +135,21 @@ function allCalls(project: AtelierProject): Array<{ turn: JsonRecord; call: Tool
         .sort((left, right) => (numberValue(right.turn.created_at) ?? 0) - (numberValue(left.turn.created_at) ?? 0));
 }
 
-function loopTurnsOf(project: AtelierProject): JsonRecord[] {
-    return project.agent_turns.filter((turn): turn is JsonRecord => isRecord(turn) && isLoopTurn(turn))
-        .sort((left, right) => (numberValue(right.created_at) ?? 0) - (numberValue(left.created_at) ?? 0));
+function completedAnswer(turn: JsonRecord): string | undefined {
+    if (turn.status !== "completed") return;
+    // A loop can store its stop reason in response. Only its last assistant
+    // entry is a final answer; a tool result must not revive an earlier plan.
+    const last = Array.isArray(turn.messages_history) ? turn.messages_history.at(-1) : undefined;
+    if (isRecord(last) && last.role === "assistant") return stringValue(last.content)?.trim();
+    const response = stringValue(turn.response)?.trim();
+    return response === "iteration_limit" || response === "completed" ? undefined : response;
+}
+
+function turnCardsOf(project: AtelierProject) {
+    return project.agent_turns.filter(isRecord)
+        .map(turn => ({ turn, answer: completedAnswer(turn) }))
+        .filter(({ turn, answer }) => answer || (isLoopTurn(turn) && loopNeedsTurnCard(turn)))
+        .sort((left, right) => (numberValue(right.turn.created_at) ?? 0) - (numberValue(left.turn.created_at) ?? 0));
 }
 
 function generationResultCalls(turn: JsonRecord): ToolCall[] {
@@ -245,7 +257,7 @@ export function AgentTurnPanel({ project, selectedNode, ownerKey, disabled }: {
     }, [project.id, ownerKey]);
 
     const turns = useMemo(() => allCalls(project), [project]);
-    const loopTurnCards = useMemo(() => loopTurnsOf(project).filter(loopNeedsTurnCard), [project]);
+    const turnCards = useMemo(() => turnCardsOf(project), [project]);
     const blocked = disabled || isSaving || needsRefresh || busy !== null;
     const readBlocked = busy !== null;
 
@@ -356,21 +368,23 @@ export function AgentTurnPanel({ project, selectedNode, ownerKey, disabled }: {
         </div> : null}
         {streamStage ? <p role="status" className="rounded-xl border border-sky-300/20 bg-sky-500/10 p-3 text-xs text-sky-100">{streamStage}</p> : null}
 
-        {turns.length || loopTurnCards.length ? <div className="space-y-2">
+        {turns.length || turnCards.length ? <div className="space-y-2">
             <h4 className="text-xs font-medium text-white/65">{t("turns")}</h4>
-            {loopTurnCards.map(turn => {
+            {turnCards.map(({ turn, answer }) => {
+                const loop = isLoopTurn(turn);
                 const turnId = stringValue(turn.id) ?? "";
                 const terminal = isTerminalStatus(stringValue(turn.status));
                 const activeAttempt = activeGenerationSummary(project, turn);
-                return <div key={`${turnId}:loop`} className="space-y-2 rounded-xl border border-white/[0.08] bg-black/20 p-3 text-xs text-white/55">
+                return <div key={`${turnId}:turn`} className="space-y-2 rounded-xl border border-white/[0.08] bg-black/20 p-3 text-xs text-white/55">
                     <div className="flex items-center justify-between gap-3">
-                        <span className="font-mono text-[11px] text-white/45">{t("guidedRun")} · {turnId}</span>
+                        <span className="font-mono text-[11px] text-white/45">{loop ? t("guidedRun") : t("pendingOneStep")} · {turnId}</span>
                         <span>{terminal ? t(`terminal.${stringValue(turn.status) === "cancelled" ? "canceled" : stringValue(turn.status) ?? "completed"}`) : t("loopWaiting")}</span>
                     </div>
                     {typeof turn.skill_name === "string" ? <p className="text-[11px] text-violet-100/70">{t("activeSkill", { skill: turn.skill_name })}</p> : null}
+                    {answer ? <p className="whitespace-pre-wrap break-words text-sm leading-6 text-white/85">{answer}</p> : null}
                     <p className="text-white/50">{terminal ? t("historyOnly") : activeAttempt ? t("loopGenerationWaiting", { attempt: activeAttempt }) : t("loopRecoveryHint")}</p>
                     <div className="flex flex-wrap gap-2">
-                        <button type="button" className={buttonClass} disabled={readBlocked} onClick={() => void run(`refresh:${turnId}`, () => refreshAgentLoop(turnId), t("readbackDone"))}>{t("refreshTurn")}</button>
+                        <button type="button" className={buttonClass} disabled={readBlocked} onClick={() => void run(`refresh:${turnId}`, () => loop ? refreshAgentLoop(turnId) : refreshAgentTurn(turnId), t("readbackDone"))}>{t("refreshTurn")}</button>
                         {!terminal ? <button type="button" className={buttonClass} disabled={blocked} onClick={() => {
                             const owner = ownerRef.current;
                             const projectId = projectRef.current;
