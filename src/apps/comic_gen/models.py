@@ -674,6 +674,21 @@ class UnknownDubSource(BaseModel):
         return value
 
 
+STORYBOARD_FRAME_MAX_REFERENCE_IMAGES = 3
+STORYBOARD_REFERENCE_LIMIT_MESSAGE = (
+    f"A storyboard frame accepts at most {STORYBOARD_FRAME_MAX_REFERENCE_IMAGES} reference images"
+)
+
+
+class StoryboardReferenceLimitError(ValueError):
+    pass
+
+
+def validate_storyboard_reference_count(references: List[str]) -> None:
+    if len(references) > STORYBOARD_FRAME_MAX_REFERENCE_IMAGES:
+        raise StoryboardReferenceLimitError(STORYBOARD_REFERENCE_LIMIT_MESSAGE)
+
+
 class StoryboardFrame(BaseModel):
     id: str = Field(..., description="Unique identifier for the frame")
     scene_id: str = Field(..., description="Reference to the Scene ID")

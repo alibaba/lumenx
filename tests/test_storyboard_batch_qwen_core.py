@@ -156,16 +156,22 @@ def test_qwen_multi_reference_frames_send_one_synchronous_post(runtime, transpor
     assert download.method == 'GET' and 'Authorization' not in download.headers
 
 
-def test_qwen_excess_references_are_rejected_before_submission(runtime, transport):
+@pytest.mark.parametrize('model', ['qwen/qwen-image-2.0-pro#image', 'wan/wan2.7-image#image'])
+@pytest.mark.parametrize('stored_count', [0, 3])
+def test_render_excess_references_are_rejected_before_submission(runtime, transport, model, stored_count):
+    frames.setup(runtime, model)
+    references = [f'https://reference.example.test/{i}.png' for i in range(4)]
+    runtime.scripts['p'].frames[0].reference_image_urls = references[:stored_count]
+    runtime._commit_storage('projects.json')
     before = frames.persisted(runtime)
     with TestClient(http.real_app(runtime)) as client:
         result = client.post('/projects/p/storyboard/render', json={
             'frame_id': 'f', 'prompt': 'Author prompt', 'composition_data': {
-                'reference_image_urls': [f'https://reference.example.test/{i}.png' for i in range(4)],
+                'reference_image_urls': references[stored_count:],
             },
         })
     assert result.status_code == 422, result.text
-    assert 'at most three' in result.json()['detail']
+    assert 'at most 3' in result.json()['detail']
     assert not transport['calls']
     assert frames.persisted(runtime) == before
 

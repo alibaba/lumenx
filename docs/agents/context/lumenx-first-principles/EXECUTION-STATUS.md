@@ -735,6 +735,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - `/status` 新增 `active_batches` 列表（在途、未结算、保温及最新回执），保留 `active_batch` 最新回执；个人实例返回 `available`。分镜页批次栏改为同时展示和轮询多个在途批次，并按 `capability.concurrency_limit` 在容量未满且所选分镜不重叠时继续允许提交。
 - 验证：隔离 H3 候选回归 156 项通过（新增同项目 5 批并发、重叠分镜 409、容量满 409 与 `active_batches` 状态测试，使用假供应商）；`XiangongyunBatchDuration.spec.tsx` 17 项通过，TypeScript 检查通过。未连接真实供应商、未开机、未提交真实生成、未部署生产。
 
+## 2026-12-17 影伴分镜保存和静态发布复验
+
+- `fix/yingban-cf18213-acceptance` 从 `cf18213` 建立。后端 `390dc12` 修改 `src/apps/comic_gen/{api,models,pipeline,project_package}.py`，限定分镜参考图更新、复制、包导入和显式渲染参考输入。隔离回归 408 项通过，覆盖 0/3/4 张、空值和历史数据兼容、整包原子拒绝及超限零提交。前端构建、TypeScript 和参考图组件 67 项通过。
+- 发布检查 `dda0e0c` 修改 `scripts/check_web_static_export.py`、前端 CI 与远程服务配方。原验收报告把 webpack 的两个纯 CSS chunk 误判为缺失 JS。浏览器实际加载两组依赖时，7 个 JS 与 2 个 CSS 全部 HTTP 200。检查器在原部署包与隔离重建产物上通过，并在移除实际 JS 或 CSS 的副本上报错。
+- 北京时间 23:06 仅更新四个后端生产文件，文件哈希与 `390dc12` 一致。首次就绪检查在服务监听前触发回滚；核对原文件和服务恢复后延长等待并重试成功。保留四个原文件和可执行的回滚流程。静态制品保留 `cf18213`，公网 49 项入口及资源与原发布包逐字节一致，健康与 OpenAPI 均 HTTP 200，分镜更新请求公开 `maxItems: 3`。
+- 本次线上采用公开只读验证和浏览器资源烟测。分镜入库合同由隔离项目实测，未执行生产写入、登录工作区冒烟或付费生成。
+
 ## 2026-12-19 Studio H3 48G 生成预检（第一阶段 01/02 切片）
 
 - 分支和基线为 `feature/skill-runtime-production` / `cf18213` 工作树。责任文件：`src/apps/comic_gen/api.py`、`tests/test_xiangongyun_staging_admission.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx` 及 H3 API 文档与测试矩阵。
