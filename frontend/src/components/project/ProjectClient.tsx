@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
-import { Palette, Layout, Film, BookOpen, Users, Video, Settings, Key, MessageSquareCode, Clapperboard } from "lucide-react";
+import { Palette, Layout, Film, BookOpen, Users, Video, Settings, Key, MessageSquareCode, Clapperboard, ListChecks } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { projectReadFailureKey, useProjectStore } from "@/store/projectStore";
 import { usePlatformStore } from "@/store/platformStore";
@@ -25,6 +25,7 @@ import StoryboardComposer from "@/components/modules/StoryboardComposer";
 import ModelSettingsModal from "@/components/common/ModelSettingsModal";
 import EnvConfigDialog from "@/components/project/EnvConfigDialog";
 import PromptConfigModal from "@/components/project/PromptConfigModal";
+import ProjectTaskCenter from "@/components/project/ProjectTaskCenter";
 import StoryboardR2V from "@/components/modules/StoryboardR2V";
 import EntityConfirmModal from "@/components/modules/EntityConfirmModal";
 import dynamic from "next/dynamic";
@@ -68,6 +69,7 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
     const platformUser = usePlatformStore((state) => state.user);
     const [envDialogOpen, setEnvDialogOpen] = useState(false);
     const [promptConfigOpen, setPromptConfigOpen] = useState(false);
+    const [taskCenterOpen, setTaskCenterOpen] = useState(false);
     const t = useTranslations("project");
     const tp = useTranslations("pipeline");
 
@@ -216,6 +218,14 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
 
     const settingsActions = (
         <>
+            <button
+                onClick={() => setTaskCenterOpen(true)}
+                className="p-2 hover:bg-hover-bg rounded-lg transition-colors group"
+                title={t("taskCenterTitle")}
+                aria-label={t("taskCenterTitle")}
+            >
+                <ListChecks size={16} className="text-text-secondary group-hover:text-primary transition-colors" />
+            </button>
             {!platformUser && (
                 <button
                     onClick={() => setEnvDialogOpen(true)}
@@ -281,6 +291,13 @@ export default function ProjectClient({ id, breadcrumbSegments, initialStep = "s
             <PromptConfigModal
                 isOpen={promptConfigOpen}
                 onClose={() => setPromptConfigOpen(false)}
+            />
+
+            {/* Project Task Center */}
+            <ProjectTaskCenter
+                projectId={id}
+                isOpen={taskCenterOpen}
+                onClose={() => setTaskCenterOpen(false)}
             />
 
             {/* Environment Config Dialog */}

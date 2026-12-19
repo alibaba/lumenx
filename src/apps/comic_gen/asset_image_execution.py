@@ -589,7 +589,10 @@ class StudioAssetImageService:
                         and previous.platform_billing.status == 'reserved'
                         and actor.get('id') == previous.platform_billing.actor_user_id):
                     self._settle_media_billing(previous, billing['media_settle'])
-                    previous = self._retained_request(previous)
+                    current = self._find_request(root_kind, root_id, command.client_request_id)
+                    if current is None:
+                        raise AssetImageRequestNotFound('studio_image_request_not_found')
+                    previous = self._retained_request(current)
                 return self._ack(previous, replayed=True)
             if prepared_context is None:
                 context, intent, image_contract_version = self._prepare(root_kind, root_id, command)
@@ -2120,6 +2123,65 @@ class StudioAssetImageService:
             if len({record.id for record in records}) != len(records):
                 raise StorageError('Duplicate retained Studio image request')
             return records
+
+    def list_request_tasks(self, root_kind: str, root_id: str, *, limit: int = 50) -> list[dict]:
+        """Read-only project task summaries; never grants execution or hides unknowns."""
+        from .asset_image_wire import asset_image_request_wire
+
+        self._validate_root(root_kind, root_id)
+        try:
+            limit = max(1, min(int(limit), 200))
+        except (TypeError, ValueError):
+            limit = 50
+        with self.pipeline._save_lock:
+            self.pipeline.assert_storage_available()
+            records = [record for record in self._iter_committed_requests()
+                       if (record.request_root_kind, record.request_root_id) == (root_kind, root_id)]
+            records.sort(key=lambda record: (record.created_at, record.id), reverse=True)
+            summaries = []
+            for record in records[:limit]:
+                state = self.request_state(record)
+                reason = self.association_reason(record)
+                wire = asset_image_request_wire(AssetImageAdmission(record, True, reason), state)
+                public = wire['request']
+                members = public['members']
+                billing = None
+                billing_source = 'not_platform_billed'
+                if record.platform_billing is not None:
+                    current = record.platform_billing
+                    settled = current.settled_units
+                    delta = None if settled is None else settled - current.reserved_units
+                    billing = {
+                        'status': current.status,
+                        'provider': current.provider,
+                        'model': current.model,
+                        'media_kind': current.media_kind,
+                        'reserved_units': current.reserved_units,
+                        'settled_units': settled,
+                        'settlement_delta_units': delta,
+                    }
+                    billing_source = 'platform_credits'
+                elif record.byok_identity is not None:
+                    billing_source = 'byok'
+                summaries.append({
+                    'id': record.id,
+                    'client_request_id': record.client_request_id,
+                    'entrypoint': public['entrypoint'],
+                    'asset_type': public['asset_type'],
+                    'asset_id': public['asset_id'],
+                    'channel': public['channel'],
+                    'owner_kind': public['owner_kind'],
+                    'created_at': record.created_at,
+                    'status': state['status'],
+                    'progress': state['progress'],
+                    'member_count': len(members),
+                    'completed_members': sum(1 for member in members if member['status'] == 'completed'),
+                    'reason': wire['reason'],
+                    'members': members,
+                    'billing_source': billing_source,
+                    'billing': billing,
+                })
+            return summaries
 
     def _iter_committed_requests(self):
         committed = self.pipeline._committed

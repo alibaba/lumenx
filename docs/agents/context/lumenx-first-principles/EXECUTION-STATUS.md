@@ -750,3 +750,19 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - H3 正式预检支持 `regenerate_frame_ids`：按已保存提示词、模型、时长、分辨率、R2V、参考图列表和 `reference_media_digests`（SHA-256）匹配完成且非导入的视频任务；新接纳任务写入参考素材摘要，缺摘要的旧结果返回 `reuse_evidence: "missing"` 与非阻塞提示而不自动复用。逐镜返回 `reusable`/`regenerate`/`will_generate`/`reuse_task_id`/`reuse_video_url` 及选中生成/复用计数，全部可复用且未标记重拍时阻塞空提交；显式重拍只提交标记镜头，新增一次任务并保留旧候选及其他镜头 `selected_video_id`。失败不覆盖原选用，切回旧候选只更新选用、未知提交只查原任务。
 - 验证：隔离后端 240 项通过（`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_scheduler.py`、`tests/test_studio_gpt_reference_sheet_core.py`、`tests/test_storyboard_qwen_reference_core.py`、`tests/test_studio_core_image_admission.py`，含新增预览估价/改价/过期/重放、复用匹配、旧证据提示与单镜重拍测试）；关键前端用例 120 项通过（`StoryboardR2VQwenImageRequests.spec.tsx`、`CastWorkbenchImageRequests.spec.tsx`、`XiangongyunBatchDuration.spec.tsx`），`StoryboardR2VSubmit.spec.tsx` 56 项通过；前端完整组件界面回归 116 文件 1915 项通过（3 个项目页测试补充显式平台令牌后复跑），TypeScript 检查通过，文档结构检查通过。全部使用假供应商/合成素材；未调用真实付费生成、未扣真实积分、未开机、未部署生产。
 - 已知边界：首版不对历史缺少素材摘要的结果自动复用，需要人工选择保留旧版或重拍；H3 仍为独立镜头，未新增自动剪辑或下游镜头串联视图。第一阶段剩余任务 05 项目任务视图与 06 联调灰度准备。
+
+## 2026-12-19 Studio 项目任务视图（第一阶段 05 切片）
+
+- 分支和基线为 `feature/skill-runtime-production` / `cf18213` 工作树。责任文件：`src/apps/comic_gen/xiangongyun_scheduler.py`、`src/apps/comic_gen/asset_image_execution.py`、`src/apps/comic_gen/api.py`、`frontend/src/lib/api.ts`、`frontend/src/components/project/ProjectTaskCenter.tsx`、`frontend/src/components/project/ProjectClient.tsx`、`frontend/messages/zh.json`、`frontend/messages/en.json`，以及对应前后端回归、产品契约、测试矩阵与 H3 API 文档。
+- 新增只读 `GET /projects/{script_id}/task_center`：复用图片请求记录与 `xiangongyun_scheduler.py` 的批次状态、阶段时间戳和 `active_batches`，返回 `schema_version`、项目标识、最近生图请求摘要（含成员输出、状态、`billing_source` 与平台预扣/结算/差额）和 H3 批次摘要。缺失的阶段时间返回 `null`，前端显示「未知」；生成完成 `generation_completed`/`generation_state` 与释放确认 `release_status`/`release_settled` 分开展示，批次重开 SQLite 队列后可恢复查看，跨账号读取返回 404。
+- 调度队列持久化补充结果校验、释放开始与释放确认时间；`batch_task_view` 只暴露公开字段并派生 `stage_timings`（排队、启动、推理、结果校验、释放开始、释放确认）。图片任务摘要按已提交记录只读生成，不授予执行或隐藏未知值。
+- 项目页新增「项目任务」入口与模态框，展示 H3 批次两种状态、阶段时间、在途标记和生图请求计费差额；支持刷新、重新打开恢复、错误重试和活动期间轮询。未知时间、未知金额显示「未知」，不写为零。
+- 验证：隔离后端 7 套 373 项通过（`tests/test_studio_phase1_integration.py`、`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_scheduler.py`、`tests/test_xiangongyun_comfyui.py`、`tests/test_studio_gpt_reference_sheet_core.py`、`tests/test_studio_core_image_admission.py`、`tests/test_studio_core_image_api.py`，含新增任务视图恢复/双状态/跨账号与生图计费摘要回归，以及既有单实例串行、五假实例并行、重叠镜头拒绝与跨账号隔离用例）；前端 19 文件 253 项通过（含 `ProjectTaskCenter.spec.tsx` 3 项及项目页、H3 批次、生图费用确认相邻回归），TypeScript 检查通过。全部使用假供应商/临时数据；未调用真实供应商、未扣真实积分、未开机、未部署生产。
+
+## 2026-12-19 第一阶段合成媒体联调与灰度准备（第一阶段 06 切片）
+
+- 新增 `tests/test_studio_phase1_integration.py`，使用 FFmpeg 合成两段 1344×768、2 fps、实际视频流 5.0 秒的 MP4（黑/红画面字节不同）、假 GPT HTTP 运输层、假仙宫云生命周期、假 ComfyUI 与真实 Studio 路由/队列/pipeline；禁用外部 socket 连接，不执行真实扣费、GPU 开机或部署。
+- 联调证据：生图预检不扣费、不调用供应商；确认后生成 2 张，供应商替身 HTTP 调用 6 次（2 次 POST），平台积分 100→40，预扣 2、结算 2、结算差额 0；人为保留 `reserved` 记录后重放触发结算对账，不产生额外供应商调用或积分流水。修复重放对账后旧记录快照导致 `studio_image_request_identity_changed` 的问题，改为结算后重新读取已提交回执再校验。
+- H3 三镜批次经预检、接纳、逐镜调度、结果校验与写回后，替身记录 4 次 ComfyUI `/prompt` 提交（首批 3 镜、重拍 1 镜）、2 次开机、2 次释放；任务中心在生成完成但释放尚为 `release_requested` 时分别展示两种状态，队列重开后保留阶段时间，供应商读回 `shutdown` 后批次为 `done/released`、`release_settled=true`。停接期间新批次返回 409 且含「停接」，原批次仍完成释放读回；重新开启后新幂等键可接纳。
+- 重拍仅第二镜：预检返回生成 1、复用 2，新增 1 个视频任务及 1 次 ComfyUI 提交，第一、三镜与旧项目第四镜 `selected_video_id` 不变；第四镜旧结果缺少素材摘要返回 `reuse_evidence="missing"` 并提示人工选择。选用重拍候选后切回旧候选不触发生成（ComfyUI 提交保持 4 次、视频任务保持 5 个），恢复旧 `video_url`。两段生成 MP4 经真实探测均为 1344×768、5.0 秒；选用版本最终为第一/三镜首批结果、第二镜旧候选、第四镜旧项目候选。
+- 灰度与回滚准备（仅文档和离线证据，未执行部署）：入口保持独立开关，停接新单通过关闭对应 H3 入口开关（固定入口 `FORMAL_48G_ENABLED=0`、个人入口 `FORMAL_48G_PERSONAL_ENABLED=0`）或停用媒体单价版本来阻止新确认，保留原回执查询、结算和 GPU 释放；不删除 `.h3-scheduler.sqlite3`、项目数据或排队回执。回滚时先关闭新接纳并按请求标识对数，保留在途记录直到原批次确认释放；不回退数据库抹掉在途任务。灰度顺序为先只读对照计划与实际请求，再对试用账号开启确认和重拍，先单实例后实例池，记录等待/推理耗时、重复提交、错扣数与重拍镜头数；出现越权、重复付费、未确认提交、旧结果丢失或未知任务重发时立即停止新接纳。真实扣费、生产部署、真机复验仍需单独授权。

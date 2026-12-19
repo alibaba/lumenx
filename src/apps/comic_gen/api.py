@@ -6400,6 +6400,56 @@ def read_series_asset_image_request(
     return _read_asset_image_request("series", series_id, client_request_id, active_pipeline)
 
 
+@router.get("/projects/{script_id}/task_center")
+def get_project_task_center(
+    script_id: str,
+    http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Read recent project image requests and H3 batches; no execution rights."""
+    from .xiangongyun_scheduler import batch_task_view
+
+    check_project_access(script_id, http_request, active_pipeline)
+    platform = getattr(http_request.app.state, "platform_service", None)
+    actor = get_request_user(http_request)
+    actor_id = actor.get("id") if actor else None
+    try:
+        image_requests = active_pipeline.asset_image_service.list_request_tasks("project", script_id)
+    except ValueError as exc:
+        return _asset_image_request_error(exc)
+    active_receipts, recent_rows = [], []
+    queue = getattr(http_request.app.state, "h3_queue", None)
+    if queue is not None:
+        if platform is not None:
+            if actor_id:
+                _, _, active_receipts = queue.formal_snapshot(script_id, actor_id)
+                recent_rows = queue.project_batch_rows(script_id, actor_id, limit=50)
+        else:
+            active_receipts = queue.active_batches(script_id, None)
+            recent_rows = queue.project_batch_rows(script_id, None, limit=50)
+    active_rows = [row for row in (queue.get(item.get("batch_id")) for item in active_receipts)
+                   if row is not None] if queue is not None else []
+    active_ids = {row.get("batch_id") for row in active_rows}
+    merged, seen = [], set()
+    for row in [*recent_rows, *active_rows]:
+        batch_id = row.get("batch_id")
+        if not batch_id or batch_id in seen:
+            continue
+        seen.add(batch_id)
+        merged.append(row)
+    batches = [batch_task_view(row, listed_in_active=row.get("batch_id") in active_ids)
+               for row in merged]
+    active_batches = [batch_task_view(row, listed_in_active=True) for row in active_rows]
+    return JSONResponse(content={
+        "schema_version": 1,
+        "project_id": script_id,
+        "generated_at": time.time(),
+        "image_requests": image_requests,
+        "h3_batches": batches,
+        "active_batches": active_batches,
+    })
+
+
 @router.post("/projects/{script_id}/assets/generate", dependencies=[Depends(require_platform_billing_for_legacy_image)])
 def generate_single_asset(
     script_id: str,

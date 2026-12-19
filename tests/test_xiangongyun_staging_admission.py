@@ -1622,3 +1622,88 @@ def test_retaking_one_shot_preserves_other_selected_videos_and_old_candidates(se
     assert {frame.id: frame.selected_video_id for frame in project.frames} == {
         'f1': 'done-1', 'f2': 'old-2', 'f3': 'done-3'}
     assert {task.id for task in project.video_tasks[:2]} == {'done-1', 'done-3'}
+
+
+def test_project_task_center_restores_batches_and_separates_generation_release(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCE': 'gpu-1'})
+    s.provider.get_balance = s.forbidden
+    s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center])]
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.formal_48g_stocked_datacenters = lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    s.provider.formal_48g_stock_blocker = lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
+    s.instance.pop('price_per_hour', None)
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    platform = s.app.state.platform_service
+    platform.is_project_bound = lambda **scope: scope['user_id'] == 'creator' and scope['project_id'] == 'p'
+    s.pipeline.asset_image_service.list_request_tasks.return_value = []
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'task-center.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    submitted = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json={
+        'client_request_id': 'task-center-1', 'auto_shutdown': True,
+        'items': [dict(frame_id='f', duration=15, resolution='768p')]})
+    assert submitted.status_code == 200, submitted.text
+    batch_id = submitted.json()['batch_id']
+
+    def task_center(actor='actor'):
+        response = client.get('/projects/p/task_center', headers={'Authorization': f'Bearer {actor}'})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = task_center()
+    assert first['schema_version'] == 1 and first['project_id'] == 'p'
+    assert first['image_requests'] == []
+    batch = next(item for item in first['h3_batches'] if item['batch_id'] == batch_id)
+    assert batch['client_request_id'] == 'task-center-1'
+    assert batch['generation_state'] == 'queued'
+    assert batch['generation_completed'] is False and batch['release_settled'] is False
+    assert batch['in_flight'] is True and batch['listed_in_active'] is True
+    assert isinstance(batch['stage_timings']['queued_at'], float)
+    for key in ('started_at', 'inference_at', 'validated_at', 'release_started_at', 'released_at'):
+        assert batch['stage_timings'][key] is None
+    assert [item['batch_id'] for item in first['active_batches']] == [batch_id]
+
+    # A restarted queue object still exposes the durable row without replaying work.
+    s.app.state.h3_queue = H3Queue(queue.path)
+    restored = task_center()
+    assert [item['batch_id'] for item in restored['h3_batches']] == [batch_id]
+
+    # Another account bound to the same project sees neither row.
+    other = task_center('creator')
+    assert other['h3_batches'] == [] and other['active_batches'] == []
+    assert other['image_requests'] == []
+
+    row = s.app.state.h3_queue.get(batch_id)
+    s.app.state.h3_queue.update(row, phase='observing_release', status='completed', release_status='release_pending',
+                                completed_count=1, timings={
+                                    **row['timings'], 'booting': 100.0, 'comfy_submitting': 200.0,
+                                    'result_validated': 300.0, 'release_started': 400.0,
+                                })
+    unreleased = next(item for item in task_center()['h3_batches'] if item['batch_id'] == batch_id)
+    assert unreleased['generation_completed'] is True
+    assert unreleased['generation_state'] == 'completed'
+    assert unreleased['release_status'] == 'release_pending'
+    assert unreleased['release_settled'] is False and unreleased['in_flight'] is True
+    assert unreleased['stage_timings'] == {
+        'queued_at': row['timings']['queued'], 'started_at': 100.0, 'inference_at': 200.0,
+        'validated_at': 300.0, 'release_started_at': 400.0, 'released_at': None,
+    }
+
+    row = s.app.state.h3_queue.get(batch_id)
+    s.app.state.h3_queue.update(row, phase='done', release_status='released', timings={
+        **row['timings'], 'done': 500.0, 'released': 500.0,
+    })
+    released = next(item for item in task_center()['h3_batches'] if item['batch_id'] == batch_id)
+    assert released['generation_completed'] is True
+    assert released['release_status'] == 'released'
+    assert released['release_settled'] is True and released['in_flight'] is False
+    assert released['stage_timings']['released_at'] == 500.0

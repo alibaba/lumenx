@@ -285,3 +285,21 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 预发布队列复用 `H3Queue` 的 SQLite 锁、接纳事务、幂等回执和 `admitting` 恢复逻辑。同键同指纹返回原回执，同键异参返回冲突；未确认上一批终结和释放前拒绝下一批，确认后才允许下一批。预发布队列不能调用 `start()`，即使普通 worker 误读记录也不会派发。正式开放前仍需另行补齐预算、可重复正式接纳、值守和合规门禁。
 
 离线替身回归共 **81 项通过**，覆盖默认关闭、账号/项目/实例/凭证、规格/媒体、库存/费率/余额、幂等冲突、并发只接纳一个、终结释放后顺序接纳、接纳中断恢复、正式 pilot 一次性约束，以及现有 H3/调度/管理端/ComfyUI 回归。测试使用临时项目和 SQLite，供应商开机、建机、生成、下载、关机及释放均为零调用。验证命令：`.venv/bin/python -S scripts/run_tests_isolated.py -- tests/test_xiangongyun_staging_admission.py tests/test_xiangongyun_h3.py tests/test_xiangongyun_scheduler.py tests/test_xiangongyun_manager.py tests/test_xiangongyun_comfyui.py -q`。本切片未改生产、未开机、未提交生成请求。
+
+## 项目任务视图（第一阶段 05）
+
+`GET /projects/{script_id}/task_center` 返回项目最近任务摘要，要求项目访问权；平台模式下按当前账号隔离，跨账号读取返回 404。响应为 `{schema_version: 1, project_id, generated_at, image_requests, h3_batches, active_batches}`。
+
+- `image_requests` 复用已提交的 Studio 图片请求记录与当前成员状态，包含 `id`、`client_request_id`、`entrypoint`、资产/渠道标识、状态、进度、成员输出摘要、`billing_source` 和 `billing`。平台计费记录的 `billing` 包含 `status`（`reserved`/`settled`/`released`）、供应商/模型/媒体类型、`reserved_units`、`settled_units` 与 `settlement_delta_units`（已结算减预扣）；未结算时 `settled_units` 和差额为 `null`，前端显示「未知」而不是零。摘要不返回供应商密钥或内部凭证。
+- `h3_batches` 来自队列最近批次与公开字段，包含批次/项目/实例/镜头/任务标识、`phase`、`status`、`current_step`、`release_status`、计数与错误，以及派生的 `generation_state`、`generation_completed`、`release_settled`、`in_flight`、`client_request_id` 和 `stage_timings`。`stage_timings` 固定提供 `queued_at`、`started_at`、`inference_at`、`validated_at`、`release_started_at`、`released_at`，缺失字段为 `null`。生成完成（`generation_completed`）与实例释放确认（`release_status`/`release_settled`）分别展示：批次可处于生成已完成但 `release_requested`/`release_pending` 的状态，只有供应商读回 `shutdown` 后才结算为 `released`。
+- `active_batches` 复用 `formal_snapshot` 的在途、未结算或保温批次列表并保留最新回执；队列通过 SQLite 持久化阶段时间与状态，重开队列后可恢复查看。调度在既有阶段名之外写入显式 `result_validated`、`release_started` 与 `released` 时间键，旧批次缺少键时返回未知。
+
+项目页通过「项目任务」入口打开任务中心，分开展示 H3 批次与图片请求；支持刷新、重新打开恢复、错误重试和活动期间轮询。相关回归见 `tests/test_xiangongyun_staging_admission.py`、`tests/test_studio_gpt_reference_sheet_core.py` 与 `frontend/src/components/project/__tests__/ProjectTaskCenter.spec.tsx`。
+
+## 第一阶段合成媒体联调与灰度准备（2026-12-19，离线）
+
+`tests/test_studio_phase1_integration.py` 用 FFmpeg 合成 1344×768、实际视频流 5.0 秒的 MP4，串联生图预检/确认/生成/重放对账、H3 三镜正式预检/接纳/调度/刷新/队列重开、停接新单与原批释放读回、单镜重拍/切回以及旧项目缺少素材摘要提示。全部供应商、ComfyUI 与计费外部依赖为断开替身，断言无额外真实网络调用，不执行真实扣费、GPU 开机或部署。
+
+离线记录证据：生图确认 2 张时供应商替身 HTTP 调用 6 次（2 次 POST），平台积分 100→40，预扣 2、结算 2、结算差额 0；重放对账不新增供应商调用或积分流水。H3 共 2 个批次、4 次 ComfyUI `/prompt` 提交（三镜首批 3 次、单镜重拍 1 次）、2 次开机与 2 次释放，生成 4 个新视频任务并保留 1 个旧项目候选；两段合成成片实际探测均为 1344×768、5.0 秒。生成完成但释放未确认时任务视图分别显示两种状态，供应商读回 `shutdown` 后批次为 `done/released` 且 `release_settled=true`。停接期间新批次返回 409，原批次继续完成释放；重开后新幂等键可接纳。重拍仅第二镜新增一次任务，旧候选与第一、三、四镜选用不变；切回旧候选不触发生成并恢复旧 `video_url`。旧项目结果缺少 `reference_media_digests` 时返回 `reuse_evidence: "missing"` 提示人工选择。
+
+发布与回滚准备：各入口保持独立开关，停接新单通过关闭对应 H3 入口开关（如 `FORMAL_48G_ENABLED=0`、`FORMAL_48G_PERSONAL_ENABLED=0`）或停用媒体单价版本来阻止新确认，不停用原回执查询、结算和 GPU 释放。灰度按先只读对照计划与实际请求、再试用账号确认与重拍、先单实例后实例池的顺序，记录等待/推理耗时、重复提交数、错扣数和重拍镜头数。回滚时先停止新接纳并按客户端请求标识对账，保留数据目录、`.h3-scheduler.sqlite3`、项目记录与已落盘媒体，不通过回滚数据库或删除队列抹掉在途任务；真实扣费、生产部署与真机验收仍需单独授权。

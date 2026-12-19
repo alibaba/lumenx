@@ -55,6 +55,75 @@ class H3QueueConflict(ValueError):
     pass
 
 
+def batch_stage_timings(row):
+    """Normalize durable phase timestamps; absent historical values stay unknown."""
+    raw = row.get('timings') if isinstance(row, dict) else None
+    timings = raw if isinstance(raw, dict) else {}
+
+    def at(*keys):
+        for key in keys:
+            value = timings.get(key)
+            if type(value) in (int, float) and value >= 0 and value != float('inf'):
+                return value
+        return None
+
+    released = at('released')
+    if released is None and row.get('release_status') == 'released':
+        released = at('done')
+    return {
+        'queued_at': at('queued', 'admission_held', 'admitting'),
+        'started_at': at('booting'),
+        'inference_at': at('comfy_submitting', 'comfy_reading', 'generating'),
+        'validated_at': at('result_validated'),
+        'release_started_at': at('release_started', 'releasing', 'observing_release'),
+        'released_at': released,
+    }
+
+
+def batch_generation_state(row):
+    status = row.get('status')
+    phase = row.get('phase')
+    if status == 'completed':
+        return 'completed'
+    if phase == 'uncertain':
+        return 'uncertain'
+    if status in {'failed', 'cancelled'}:
+        return 'failed'
+    if phase in {'queued', 'admission_held'}:
+        return 'queued'
+    if phase in {'booting', 'checking'}:
+        return 'starting'
+    if phase in {'comfy_submitting', 'comfy_reading', 'generating'}:
+        return 'inference'
+    if phase == 'comfy_next':
+        return 'validating' if (row.get('completed_count') or 0) > 0 else 'starting'
+    if phase in {'releasing', 'observing_release'}:
+        return 'validating'
+    return 'unknown'
+
+
+def batch_task_view(row, *, listed_in_active=False):
+    """Safe project task projection with generation and release kept separate."""
+    batch = {key: row.get(key) for key in PUBLIC}
+    if row.get('client_request_id') is not None:
+        batch['client_request_id'] = row.get('client_request_id')
+    elif row.get('formal_48g') and row.get('key') is not None:
+        batch['client_request_id'] = row.get('key')
+    phase = row.get('phase')
+    release_status = row.get('release_status')
+    settled = release_status in SETTLED_RELEASE_STATUSES
+    batch.update(
+        phase=phase,
+        generation_state=batch_generation_state(row),
+        generation_completed=row.get('status') == 'completed',
+        release_settled=settled,
+        in_flight=phase != 'done' or not settled,
+        listed_in_active=bool(listed_in_active),
+        stage_timings=batch_stage_timings(row),
+    )
+    return batch
+
+
 class H3Queue:
     def __init__(self, path, *, admission_only=False):
         self.path = path
@@ -117,6 +186,26 @@ class H3Queue:
             relevant.append(owned[-1])
         return [self.formal_receipt(row) if row.get('formal_48g') else self.public(row)
                 for row in relevant]
+
+    def project_batch_rows(self, project, actor=None, *, limit=50):
+        """Recent non-admitting batch rows readable for one project and account scope."""
+        with self.db() as db:
+            rows = self.rows(db)
+        owned = []
+        for row in rows:
+            if row.get('project_id') != project or row.get('phase') == 'admitting':
+                continue
+            if row.get('formal_48g'):
+                if actor is None or row.get('actor') != actor:
+                    continue
+            elif actor is not None:
+                continue
+            owned.append(row)
+        try:
+            limit = max(1, int(limit))
+        except (TypeError, ValueError):
+            limit = 50
+        return list(reversed(owned[-limit:]))
 
     def formal_snapshot(self, project, actor, *, personal_only=False):
         with self.db() as db:
@@ -241,6 +330,16 @@ class H3Queue:
         timings.setdefault(phase, time.time())
         return timings
 
+    @staticmethod
+    def _extra_timings(row, *keys, phase=None):
+        timings = dict(row.get('timings') or {})
+        now = time.time()
+        if phase is not None:
+            timings.setdefault(phase, now)
+        for key in keys:
+            timings.setdefault(key, now)
+        return timings
+
     def update(self, row, **fields):
         new_phase = fields.get('phase')
         if new_phase is not None and new_phase != row.get('phase') and 'timings' not in fields:
@@ -356,7 +455,7 @@ class H3Queue:
                     if row['batch_id'] in warm and row.get('release_status') == 'warm':
                         row.update(phase='observing_release', release_status='release_requested', warm_until=None,
                                    current_step='等待仙宫云确认释放',
-                                   timings=self._timings(row, 'observing_release'))
+                                   timings=self._extra_timings(row, 'release_started', phase='observing_release'))
                         self.put(db, row)
         return result
 
@@ -825,7 +924,7 @@ class H3Queue:
                     pipeline.mark_video_task_failed(pid, pending, '前一镜头未完成，后续未派发')
                 self.finish(row, client, 'failed', 'H3 镜头未完成，请查看镜头任务')
                 return
-            self.update(row, completed_count=n)
+            self.update(row, completed_count=n, timings=self._extra_timings(row, 'result_validated'))
         self.finish(row, client, 'completed', None)
 
     def run_comfy(self, pipeline, row, contract, client, endpoint, *, comfy_factory=None, admission_active=None):
@@ -896,7 +995,9 @@ class H3Queue:
             project = pipeline.read_committed_script(pid)
             task = next((t for t in project.video_tasks if t.id == tid), None) if project else None
         if task and task.status == 'completed':
-            self.update(row, phase='comfy_next', completed_count=index + 1, prompt_id=None, current_task=None, comfy_terminal=False)
+            self.update(row, phase='comfy_next', completed_count=index + 1, prompt_id=None, current_task=None,
+                        comfy_terminal=False,
+                        timings=self._extra_timings(row, 'result_validated', phase='comfy_next'))
             if index + 1 == len(row['task_ids']):
                 self.finish(row, client, 'completed', None)
         elif task and task.status == 'failed' and (row['phase'] != 'comfy_reading' or row.get('comfy_terminal')):
@@ -914,8 +1015,10 @@ class H3Queue:
         self.finish(row, client, 'failed', reason)
 
     def finish(self, row, client, status, error):
+        completed_key = ('result_validated',) if status == 'completed' else ()
         if not row['auto_shutdown']:
-            self.update(row, phase='done', status=status, error=error, current_step='批次结束')
+            self.update(row, phase='done', status=status, error=error, current_step='批次结束',
+                        timings=self._extra_timings(row, *completed_key, phase='done'))
             return
         if row.get('formal_48g'):
             idle = row.get('warm_idle_sec')
@@ -924,22 +1027,30 @@ class H3Queue:
                 until = time.time() + idle
                 self.update(row, phase='done', status=status, error=error, release_status='warm',
                             warm_until=until, formal_boot_observed=True,
-                            current_step=f'已完成，实例保温复用中（最多 {minutes} 分钟），超时自动释放')
+                            current_step=f'已完成，实例保温复用中（最多 {minutes} 分钟），超时自动释放',
+                            timings=self._extra_timings(row, *completed_key, phase='done'))
                 return
             self.update(row, phase='observing_release', status=status, error=error,
-                        current_step='等待仙宫云确认释放', release_status='release_pending', warm_until=None)
+                        current_step='等待仙宫云确认释放', release_status='release_pending', warm_until=None,
+                        timings=self._extra_timings(row, *completed_key, 'release_started', phase='observing_release'))
             self.observe_release(row, client)
             return
-        self.update(row, phase='releasing', status=status, error=error, current_step='批次结束', release_status='releasing')
+        timings = self._extra_timings(row, *completed_key, 'release_started', phase='releasing')
+        self.update(row, phase='releasing', status=status, error=error, current_step='批次结束',
+                    release_status='releasing', timings=timings)
         try:
             result = client.release_and_verify(row['instance_id'])
         except Exception:
             result = 'release_unconfirmed'
         if row.get('admission_only') and result == 'released':
-            self.update(row, phase='observing_release', release_status='release_requested')
+            self.update(row, phase='observing_release', release_status='release_requested',
+                        timings=self._extra_timings(row, 'release_started', phase='observing_release'))
             self.observe_release(row, client)
+        elif result == 'released':
+            self.update(row, phase='done', release_status=result,
+                        timings=self._extra_timings(row, 'released', phase='done'))
         else:
-            self.update(row, phase='done' if result == 'released' else 'observing_release', release_status=result)
+            self.update(row, phase='observing_release', release_status=result)
 
     def observe_release(self, row, client):
         try:
@@ -956,7 +1067,8 @@ class H3Queue:
         if formal and not row.get('formal_boot_observed') and status in RELEASEABLE_STATES | {'shutdown_backing_up'}:
             self.update(row, formal_boot_observed=True)
         if status == 'shutdown' and (not row.get('admission_only') or instance.get('id') == row['instance_id']):
-            self.update(row, phase='done', release_status='released', warm_until=None)
+            self.update(row, phase='done', release_status='released', warm_until=None,
+                        timings=self._extra_timings(row, 'released', phase='done'))
         elif row['phase'] == 'releasing':
             self.update(row, phase='observing_release', release_status='release_unconfirmed')
         elif row.get('release_status') == 'release_pending' and status in RELEASEABLE_STATES:
@@ -1014,5 +1126,6 @@ class H3Queue:
             return
         client = XiangongyunClient(token, **({'open_api_base': base} if base else {}))
         self.update(row, phase='observing_release', release_status='release_pending', warm_until=None,
-                    current_step='实例保温到期，正在释放 GPU', timings=self._timings(row, 'observing_release'))
+                    current_step='实例保温到期，正在释放 GPU',
+                    timings=self._extra_timings(row, 'release_started', phase='observing_release'))
         self.observe_release(row, client)

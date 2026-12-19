@@ -473,6 +473,86 @@ export interface XiangongyunServerStatusResponse {
     error?: string;
 }
 
+export interface ProjectTaskStageTimings {
+    queued_at: number | null;
+    started_at: number | null;
+    inference_at: number | null;
+    validated_at: number | null;
+    release_started_at: number | null;
+    released_at: number | null;
+}
+
+export interface ProjectTaskH3Batch {
+    batch_id: string;
+    project_id: string;
+    instance_id: string | null;
+    frame_ids: string[];
+    task_ids: string[];
+    auto_shutdown: boolean;
+    client_request_id?: string;
+    status: "admission_held" | "queued" | "booting" | "running" | "completed" | "failed" | "cancelled";
+    current_step: string;
+    release_status?: XiangongyunBatchStatus["release_status"];
+    completed_count: number;
+    total_count: number;
+    error?: string | null;
+    warm_until?: number | null;
+    timings?: Record<string, number>;
+    phase?: string | null;
+    generation_state: "queued" | "starting" | "inference" | "validating" | "completed" | "failed" | "uncertain" | "unknown";
+    generation_completed: boolean;
+    release_settled: boolean;
+    in_flight: boolean;
+    listed_in_active: boolean;
+    stage_timings: ProjectTaskStageTimings;
+}
+
+export interface ProjectImageTaskMember {
+    variant_id: string;
+    attempt_id: string;
+    status: "pending" | "processing" | "needs_confirmation" | "completed" | "cancelled";
+    reason?: string | null;
+    output_ref?: string;
+}
+
+export interface ProjectImageTaskBilling {
+    status: "reserved" | "settled" | "released";
+    provider: string;
+    model: string;
+    media_kind: string;
+    reserved_units: number;
+    settled_units: number | null;
+    settlement_delta_units: number | null;
+}
+
+export interface ProjectImageTask {
+    id: string;
+    client_request_id: string;
+    entrypoint: string;
+    asset_type: string;
+    asset_id: string;
+    channel: string;
+    owner_kind: string;
+    created_at: number;
+    status: "pending" | "processing" | "needs_confirmation" | "completed" | "cancelled";
+    progress: number;
+    member_count: number;
+    completed_members: number;
+    reason: string | null;
+    members: ProjectImageTaskMember[];
+    billing_source: "platform_credits" | "byok" | "not_platform_billed";
+    billing: ProjectImageTaskBilling | null;
+}
+
+export interface ProjectTaskCenterResponse {
+    schema_version: 1;
+    project_id: string;
+    generated_at: number;
+    image_requests: ProjectImageTask[];
+    h3_batches: ProjectTaskH3Batch[];
+    active_batches: ProjectTaskH3Batch[];
+}
+
 export interface XiangongyunBatchGenerateItem {
     frame_id: string;
     prompt?: string;
@@ -816,6 +896,11 @@ export const api = {
         batchId: string
     ): Promise<XiangongyunBatchStatus> => {
         const res = await axios.get(`${API_URL}/projects/${projectId}/xiangongyun/batch/${batchId}`);
+        return res.data;
+    },
+
+    getProjectTaskCenter: async (projectId: string): Promise<ProjectTaskCenterResponse> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/task_center`);
         return res.data;
     },
 

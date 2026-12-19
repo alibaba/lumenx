@@ -1065,6 +1065,28 @@ def test_platform_gpt_image_requires_pricing_reserves_and_settles_platform_credi
         assert (recovered.status, recovered.settled_units) == ("settled", 2)
         assert len(transport["calls"]) == calls_after_generation
 
+        center = client.get("/projects/p/task_center", headers=headers)
+        assert center.status_code == 200, center.text
+        data = center.json()
+        assert data["schema_version"] == 1 and data["project_id"] == "p"
+        assert len(data["image_requests"]) == 1
+        task = data["image_requests"][0]
+        assert task["client_request_id"] == "gpt-credit-ok"
+        assert task["status"] == "completed"
+        assert (task["completed_members"], task["member_count"]) == (2, 2)
+        assert [member["status"] for member in task["members"]] == ["completed", "completed"]
+        assert all(member["output_ref"].startswith("assets/studio/") for member in task["members"])
+        assert task["billing_source"] == "platform_credits"
+        assert task["billing"] == {
+            "status": "settled", "provider": "mulerouter", "model": "gpt-image-2", "media_kind": "image",
+            "reserved_units": 2, "settled_units": 2, "settlement_delta_units": 0,
+        }
+        assert HTTP_SECRET not in center.text and "credential_ref" not in center.text
+        bob = platform.register("bob", "c" * 12)
+        denied = client.get("/projects/p/task_center", headers={
+            "Authorization": "Bearer " + platform.login("bob", "c" * 12)["access_token"]})
+        assert denied.status_code == 404 and bob["id"] not in center.text
+
 
 def test_platform_gpt_image_preview_estimates_without_reserving_and_rechecks_price_and_guard(runtime, transport, monkeypatch, tmp_path):
     import base64
