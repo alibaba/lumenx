@@ -1,5 +1,7 @@
 {
   "happywanStudio": {
+    "dynamicRange": "Dynamic range",
+    "hevcHint": "4K · HEVC 10-bit MP4. Download the original if preview is unavailable.",
     "operation": "Generation mode",
     "frames": "Use storyboard frames",
     "last": "Last frame only",

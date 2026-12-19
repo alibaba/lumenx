@@ -819,3 +819,32 @@ def test_fetch_closes_coroutine_returned_from_prepared_callback(
 
     assert closed["value"] is True
     assert len(transport["calls"]) == 1
+
+
+def test_happywan_prime_fetch_preserves_10_bit_hevc_bytes(model, handle, owner, transport):
+    """Synthetic HEVC source only; the managed fetch must not decode or transcode it."""
+    import shutil
+    import subprocess
+
+    from src.models.provider_tasks import HappyWanUsage, ProviderObservation, ProviderTaskStatus
+    from tests.test_wan3_av_preparation import WAN3_SCOPE
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or "libx265" not in subprocess.check_output([ffmpeg, "-hide_banner", "-encoders"], text=True):
+        pytest.skip("Requires an FFmpeg build with libx265")
+    source = owner.root / "fixture.mp4"
+    subprocess.run([
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=3840x2160:rate=24",
+        "-frames:v", "1", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
+        "-x265-params", "pools=1:frame-threads=1:log-level=error", "-tag:v", "hvc1",
+        str(source),
+    ], check=True)
+    original = source.read_bytes()
+    prime = replace(handle, provider_model_id="happywan-prime", scope=WAN3_SCOPE)
+    measured = HappyWanUsage.from_response({"SR": 2160, "dynamic_range": "sdr", "ratio": "16:9"})
+    observed = ProviderObservation(task_id=prime.task_id, status=ProviderTaskStatus.SUCCEEDED,
+                                   raw_status="SUCCEEDED", video_url=RESULT_URL, source_handle=prime, usage=measured)
+    transport["response"] = Response(chunks=[original])
+    result = fetch(model, prime, observed, owner, max_bytes=len(original))
+    assert (owner.root / result.relative_path).read_bytes() == original
+    assert result.sha256 == hashlib.sha256(original).hexdigest()

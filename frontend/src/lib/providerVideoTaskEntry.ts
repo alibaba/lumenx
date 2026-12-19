@@ -45,6 +45,7 @@ const ORDERED_ALLOWED_INPUT_KEYS = new Set([
     "prompt",
     "promptExtend",
     "ratio",
+    "dynamicRange",
     "referenceTaskType",
     "referenceAudioUrls",
     "referenceImageUrls",
@@ -80,6 +81,7 @@ const ORDERED_PAYLOAD_SCALAR_FIELDS = Object.freeze([
     "prompt_extend",
     "watermark",
     "generate_audio",
+    "dynamic_range",
     "reference_task_type",
     "seed",
 ] as const);
@@ -98,6 +100,7 @@ export interface ProviderVideoTaskInput {
     prompt: string;
     model: string;
     frameId: string;
+    dynamicRange?: "sdr" | "hdr";
     referenceTaskType?: "auto" | "reference" | "edit" | "extend";
     generationMode?: ProviderVideoGenerationMode;
     contractVersion?: typeof ORDERED_MEDIA_CONTRACT_VERSION;
@@ -682,6 +685,7 @@ function orderedParams(input: ProviderVideoTaskInput): Record<string, unknown> {
     if (input.seed !== undefined) params.seed = input.seed;
     if (input.promptExtend !== undefined) params.prompt_extend = input.promptExtend;
     if (input.watermark !== undefined) params.watermark = input.watermark;
+    if (input.dynamicRange !== undefined) params.dynamic_range = input.dynamicRange;
     if (input.referenceTaskType !== undefined) params.reference_task_type = input.referenceTaskType;
     if (input.generateAudio !== undefined) params.audio = input.generateAudio;
     return params;

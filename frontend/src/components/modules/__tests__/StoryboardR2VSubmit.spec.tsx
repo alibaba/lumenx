@@ -719,6 +719,10 @@ describe('StoryboardR2V provider receipt video submit', () => {
         if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
         const mode = await screen.findByRole('combobox', { name: /Generation mode|生成方式/ });
         fireEvent.change(mode, { target: { value: operation } });
+        if (operation === 'edit') {
+            fireEvent.click(screen.getByRole('button', { name: '4K' }));
+            fireEvent.click(screen.getByRole('button', { name: 'HDR' }));
+        }
         fireEvent.change(screen.getByLabelText(/Add reference media|添加参考素材/), { target: { files: [new File(['data'], 'source.mov', { type: 'video/quicktime' })] } });
         await screen.findByText('source.mov');
         fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
@@ -726,7 +730,7 @@ describe('StoryboardR2V provider receipt video submit', () => {
         expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({
             model: 'happywan-prime', generation_mode: 'v2v', reference_task_type: operation,
             reference_video_urls: ['uploads/source.mov'], ratio: 'adaptive',
-            ...(operation === 'edit' ? { duration: -1 } : {}),
+            ...(operation === 'edit' ? { duration: -1, resolution: '4K', dynamic_range: 'hdr' } : {}),
         });
     });
 

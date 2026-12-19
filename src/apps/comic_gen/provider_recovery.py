@@ -205,10 +205,10 @@ def build_ordered_accepted_submission_and_record(
     intent = normalize_generation_intent(
         {"mode": mode, "prompt": raw["prompt"], "model_id": raw["model_id"], "params": params},
         allowed_modes={"t2v", "i2v", "r2v", "v2v"} if happywan else {"t2v", "i2v", "r2v"},
-        allowed_parameters=_ORDERED_VIDEO_PARAMETERS | {"reference_task_type"} if happywan else _ORDERED_VIDEO_PARAMETERS,
+        allowed_parameters=_ORDERED_VIDEO_PARAMETERS | {"reference_task_type", "dynamic_range"} if happywan else _ORDERED_VIDEO_PARAMETERS,
     )
     if happywan:
-        validate_happywan_parameters(intent.params, mode=mode)
+        validate_happywan_parameters(intent.params, mode=mode, provider_model_id=provider_model_id)
     media = _ordered_prepared_media(
         raw["_media"], output_root=output_root, writer_lock=writer_lock, max_bytes=max_bytes,
     )
@@ -231,7 +231,7 @@ def _normalize_ordered_raw_request(request: Mapping[str, Any]) -> tuple[dict[str
         "contract_version", "image_url", "last_frame_url", "prompt", "model", "model_id",
         "frame_id", "asset_id", "generation_mode", "reference_video_urls", "reference_image_urls",
         "reference_audio_urls", "audio_url", "duration", "resolution", "ratio", "seed",
-        "prompt_extend", "watermark", "generate_audio", "reference_task_type",
+        "prompt_extend", "watermark", "generate_audio", "reference_task_type", "dynamic_range",
         "workbench_tab",
     }
     if set(request) - allowed:
@@ -267,7 +267,7 @@ def _normalize_ordered_raw_request(request: Mapping[str, Any]) -> tuple[dict[str
     mode = raw.get("generation_mode")
     if mode not in {"t2v", "i2v", "r2v"} and not (happywan and mode == "v2v"):
         raise StudioProviderRecoveryError("provider_mode_unsupported")
-    if not happywan and "reference_task_type" in raw:
+    if not happywan and {"reference_task_type", "dynamic_range"}.intersection(raw):
         raise StudioProviderRecoveryError("provider_request_unknown_field")
     if happywan and mode != "t2v":
         raw.setdefault("prompt", "")
@@ -342,6 +342,7 @@ def _ordered_intent_params(request: Mapping[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {}
     for source_key, param_key in (
         ("reference_task_type", "reference_task_type"),
+        ("dynamic_range", "dynamic_range"),
         ("duration", "duration"),
         ("resolution", "resolution"),
         ("ratio", "ratio"),

@@ -29,9 +29,10 @@ models:
       dashscope: {gateway: dashscope_workspace, api_model_id: happywan}
     ui: {selection_group: video, visible_in: [video_sidebar], order: 97}
     duration: {type: slider, min: 2, max: 45, step: 1, default: -1, supports_auto: true}
-    params:
+    params: &commonParams
       resolution: {options: [480P, 720P, 1080P], default: 1080P}
       ratio: {options: [adaptive, '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], default: adaptive}
+      dynamicRange: {options: [sdr]}
       referenceTaskType: {options: [auto, reference, edit, extend]}
       seed: true
       promptExtend: true
@@ -45,7 +46,12 @@ models:
     id: happywan-prime
     model_line_id: happywan/happywan-prime
     display_name: HappyWan Prime
-    description: Faster HappyWan workspace video generation with the same media capabilities.
+    description: HappyWan workspace video generation with optional 4K SDR or HDR output.
+    params:
+      <<: *commonParams
+      resolution: {options: [480P, 720P, 1080P, 4K], default: 1080P}
+      ratio: {options: [adaptive, '21:9', '16:9', '4:3', '1:1', '3:4', '9:16', UHD, DCI], default: adaptive}
+      dynamicRange: {options: [sdr, hdr]}
     runtime:
       dashscope: {gateway: dashscope_workspace, api_model_id: happywan-prime}
     ui: {selection_group: video, visible_in: [video_sidebar], order: 98}

@@ -17,6 +17,20 @@ describe('HappyWan Studio media selection', () => {
                 reference_video_urls: ['uploads/source.mov'], seed: 0, prompt_extend: false });
         });
     }
+    it('rejects invalid HDR, frame ratios and cross-provider settings before upload', () => {
+        const input = {
+            contractVersion: ORDERED_MEDIA_CONTRACT_VERSION, model: 'happywan-prime',
+            frameId: 's1', workbenchTab: 't2i_i2v' as const, prompt: 'test', generationMode: 'i2v' as const,
+            resolution: '4K', ratio: 'adaptive', dynamicRange: 'hdr' as const, imageUrl: 'uploads/first.jpg',
+        };
+        expect(buildProviderVideoTaskInput(input)).toMatchObject({ resolution: '4K', dynamic_range: 'hdr' });
+        for (const patch of [
+            { model: 'happywan' }, { resolution: '1080P' }, { ratio: '16:9' }, { ratio: 'UHD' }, { ratio: 'DCI' },
+            { resolution: '720P', ratio: 'DCI', dynamicRange: 'sdr' as const },
+            { model: 'wan3.0-video', resolution: '720P', dynamicRange: 'sdr' as const },
+        ]) expect(() => buildProviderVideoTaskInput({ ...input, ...patch })).toThrow();
+    });
+
     it('keeps only the selected closing frame and prevents mixed extension', () => {
         expect(happyWanMediaInput(true, { operation: 'frames' }, {}, [], 'windmill')).toBeUndefined();
         expect(happyWanMediaInput(true, { operation: 'text' }, {}, [], 'windmill')).toEqual({ generationMode: 't2v' });

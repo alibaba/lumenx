@@ -39,7 +39,7 @@ VIDEO_PARAMETERS = frozenset({
 ORDERED_VIDEO_PARAMETERS = frozenset({
     "duration", "resolution", "ratio", "seed", "prompt_extend", "watermark", "audio",
 })
-HAPPYWAN_PARAMETERS = ORDERED_VIDEO_PARAMETERS | {"reference_task_type"}
+HAPPYWAN_PARAMETERS = ORDERED_VIDEO_PARAMETERS | {"reference_task_type", "dynamic_range"}
 IMAGE_PARAMETERS = frozenset({"size", "seed", "negative_prompt", "prompt_extend", "watermark"})
 _STRICT_WAN27_T2I_IDS = {alias: model for model in WAN27_IMAGE_PROVIDER_MODELS
                        for alias in (model, f"wan/{model}#image")}
@@ -164,7 +164,7 @@ class OrderedVideoCandidateCommand(BaseModel):
         else:
             if "prompt" not in self.model_fields_set:
                 raise ValueError("Wan3 ordered requests require a prompt field")
-            if self.mode == "v2v" or "reference_task_type" in self.params:
+            if self.mode == "v2v" or {"reference_task_type", "dynamic_range"}.intersection(self.params):
                 raise ValueError("Wan3 does not accept HappyWan video operation settings")
             self._validate_wan3_roles(roles)
         if not ordered_generation_media_is_canonical(self.media):
@@ -350,7 +350,8 @@ def normalize_ordered_video_intent(model_id: OrderedVideoModel, mode: OrderedVid
         allowed_parameters=HAPPYWAN_PARAMETERS if happywan else ORDERED_VIDEO_PARAMETERS,
     )
     if happywan:
-        validate_happywan_parameters(intent.params, mode=mode)
+        provider_model_id = model_id.removeprefix("happywan/").removesuffix("#video")
+        validate_happywan_parameters(intent.params, mode=mode, provider_model_id=provider_model_id)
     return intent
 
 

@@ -39,8 +39,8 @@ def validate_happywan_roles(mode: str, roles: Sequence[str], task: str = "auto")
         raise ProviderBindingError("HappyWan extension accepts only video references")
 
 
-def validate_happywan_parameters(params: Mapping[str, object], *, mode: str) -> None:
-    if set(params) - {"resolution", "duration", "ratio", "audio", "watermark", "reference_task_type", "seed", "prompt_extend"}:
+def validate_happywan_parameters(params: Mapping[str, object], *, mode: str, provider_model_id: str) -> None:
+    if set(params) - {"resolution", "dynamic_range", "duration", "ratio", "audio", "watermark", "reference_task_type", "seed", "prompt_extend"}:
         raise ProviderBindingError("Unsupported HappyWan parameter")
     task = params.get("reference_task_type", "auto")
     if task not in _TASKS.get(mode, ()):
@@ -49,8 +49,20 @@ def validate_happywan_parameters(params: Mapping[str, object], *, mode: str) -> 
     if type(duration) is not int or not (duration == -1 or 2 <= duration <= 45):
         raise ProviderBindingError("Invalid HappyWan duration")
     ratio = params.get("ratio", "adaptive")
-    if ratio not in _RATIOS or params.get("resolution") not in ("480P", "720P", "1080P"):
-        raise ProviderBindingError("Invalid HappyWan resolution or ratio")
+    resolution = params.get("resolution")
+    dynamic_range = params.get("dynamic_range", "sdr")
+    if dynamic_range not in ("sdr", "hdr"):
+        raise ProviderBindingError("Invalid HappyWan dynamic range")
+    if resolution == "4K":
+        if provider_model_id != "happywan-prime":
+            raise ProviderBindingError("Only HappyWan Prime supports 4K")
+        if ratio not in (*_RATIOS, "UHD", "DCI"):
+            raise ProviderBindingError("Invalid HappyWan 4K ratio")
+        # The API maps 16:9 to the same UHD canvas as the explicit UHD alias.
+        if mode == "i2v" and ratio in ("16:9", "UHD", "DCI"):
+            raise ProviderBindingError("HappyWan image-to-video does not support UHD or DCI 4K")
+    elif resolution not in ("480P", "720P", "1080P") or ratio not in _RATIOS or dynamic_range != "sdr":
+        raise ProviderBindingError("Invalid HappyWan resolution, ratio or dynamic range")
     if mode == "v2v" and (ratio != "adaptive" or (task == "edit" and duration != -1)):
         raise ProviderBindingError("HappyWan editing requires auto duration and both video tasks require adaptive ratio")
     for key in ("watermark", "audio", "prompt_extend"):
@@ -117,7 +129,9 @@ def happywan_submission_payload(request: ProviderSubmission, *, require_transpor
     if not isinstance(intent.prompt, str) or len(intent.prompt) > 25000 or (not request.media and not intent.prompt.strip()):
         raise ProviderBindingError("Invalid HappyWan prompt")
     params = dict(intent.params)
-    validate_happywan_parameters(params, mode=intent.mode)
+    validate_happywan_parameters(params, mode=intent.mode, provider_model_id=request.provider_model_id)
+    if params["resolution"] == "4K":
+        params["output_format"] = "mp4"
     roles = [item.version.role for item in request.media]
     validate_happywan_roles(intent.mode, roles, params.get("reference_task_type", "auto"))
 

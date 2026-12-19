@@ -29,7 +29,7 @@ import {
 } from "./storyboard-r2v/shotNodeHelpers";
 import { overridePanelSectionState } from "./storyboard-r2v/shot-panel/usePanelSectionState";
 import HappyWanInputs, { happyWanMediaInput, type HappyWanDraft } from "./storyboard-r2v/HappyWanInputs";
-import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
+import { happyWanRatioAllowed, isHappyWan4K, isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
 import ParamsSection, { type ParamsState } from "./storyboard-r2v/shot-panel/ParamsSection";
 import T2ISubsection from "./storyboard-r2v/shot-panel/T2ISubsection";
 import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
@@ -1625,6 +1625,7 @@ function StoryboardR2VSession() {
                 contractVersion: ORDERED_MEDIA_CONTRACT_VERSION,
                 prompt: shot.prompt.trim() ? promptText : "",
                 ratio: inputs.generationMode === "v2v" ? "adaptive" : params?.ratio ?? videoConfig.ratio,
+                dynamicRange: params?.dynamicRange,
                 duration: inputs.referenceTaskType === "edit" || draft.autoDuration ? -1 : params?.duration ?? videoConfig.duration,
                 resolution: normalizeWan3StudioResolution(params?.resolution ?? videoConfig.resolution),
                 seed: params?.seed, promptExtend: draft.promptExtend, watermark: params?.watermark,
@@ -2092,6 +2093,15 @@ function StoryboardR2VSession() {
     const paramsStateForShot = useCallback((shot: ShotNode): ParamsState => {
         const isR2v = shot.tabMode === "direct_r2v";
         const modelId = isR2v ? videoConfig.r2vModel : videoConfig.model;
+        // Resolution is shared across tabs; never leak a Prime-only selection to a sibling model.
+        const prime4K = isHappyWan4K(modelId, videoConfig.resolution);
+        const active = (isR2v ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS).find(model => model.id === modelId);
+        const resolution = videoConfig.resolution === "4K" && !prime4K
+            ? active?.params?.resolution?.default ?? DEFAULT_VIDEO_CONFIG.resolution : videoConfig.resolution;
+        const operation = happyWanDrafts[JSON.stringify([shot.id, shot.tabMode])]?.operation;
+        const frameMode = !isR2v && operation !== "text";
+        const ratio = happyWanRatioAllowed(resolution, frameMode ? "i2v" : undefined, videoConfig.ratio)
+            ? videoConfig.ratio : active?.params?.ratio?.default ?? "adaptive";
         return {
             model: modelId,
             duration: shot.duration ?? videoConfig.duration,
@@ -2099,8 +2109,9 @@ function StoryboardR2VSession() {
             // Per-shot seed override (Sweep G fix); undefined means
             // "random per generation".
             seed: shotSeeds[shot.id],
-            resolution: videoConfig.resolution,
-            ratio: videoConfig.ratio,
+            resolution,
+            dynamicRange: prime4K ? videoConfig.dynamicRange ?? "sdr" : undefined,
+            ratio,
             negativePrompt: videoConfig.negativePrompt,
             promptExtend: videoConfig.promptExtend,
             cfgScale: videoConfig.cfgScale,
@@ -2110,7 +2121,7 @@ function StoryboardR2VSession() {
             viduAudio: videoConfig.viduAudio,
             watermark: videoConfig.watermark,
         };
-    }, [videoConfig, shotCounts, shotSeeds]);
+    }, [videoConfig, shotCounts, shotSeeds, happyWanDrafts]);
 
     // ParamsSection.onChange handler: per-shot overrides (count, seed)
     // go into their dedicated maps; everything else writes back to
@@ -2150,6 +2161,7 @@ function StoryboardR2VSession() {
                 ...prev,
                 duration: next.duration,
                 resolution: next.resolution ?? prev.resolution,
+                dynamicRange: next.dynamicRange,
                 ratio: next.ratio ?? prev.ratio,
                 negativePrompt: next.negativePrompt ?? prev.negativePrompt,
                 promptExtend: next.promptExtend ?? prev.promptExtend,
@@ -2329,8 +2341,8 @@ function StoryboardR2VSession() {
             ? shots.findIndex((s) => s.id === task.frame_id)
             : -1;
         if (ownerIdx < 0) return;
-        await generateVideoBatch(ownerIdx, 1);
-    }, [shots, generateVideoBatch]);
+        await generateVideoBatch(ownerIdx, 1, paramsStateForShot(shots[ownerIdx]));
+    }, [shots, generateVideoBatch, paramsStateForShot]);
 
     // Click on a candidate thumb: plain click = preview (open new
     // window for v1), shift-click = toggle compare-selection.
@@ -2361,13 +2373,17 @@ function StoryboardR2VSession() {
         setVideoConfig(prev => {
             const updated = { ...prev };
             // Decide which slot the batch's model lives in (I2V or R2V).
-            if (VIDEO_R2V_MODELS.some(m => m.id === first.model)) {
+            if (isHappyWanVideoModelId(first.model ?? "") && first.workbench_tab === "t2i_i2v") {
+                updated.model = first.model!;
+            } else if (VIDEO_R2V_MODELS.some(m => m.id === first.model)) {
                 updated.r2vModel = first.model!;
             } else if (VIDEO_I2V_MODELS.some(m => m.id === first.model)) {
                 updated.model = first.model!;
             }
             if (first.duration) updated.duration = first.duration;
             if (first.resolution) updated.resolution = first.resolution;
+            updated.dynamicRange = first.dynamic_range;
+            if (isHappyWanVideoModelId(first.model ?? "")) updated.ratio = first.ratio ?? "adaptive";
             if (first.negative_prompt !== undefined) updated.negativePrompt = first.negative_prompt;
             return updated;
         });
@@ -2895,7 +2911,7 @@ function StoryboardR2VSession() {
                                 <ParamsSection
                                     happyWanAutoDuration={!!isAutoDuration}
                                     onHappyWanAutoDuration={happy ? value => updateHappyWanDraft(draftKey, { autoDuration: value }) : undefined}
-                                    happyWanOperation={happy ? happyDraft.operation : undefined}
+                                    happyWanOperation={happy ? happyDraft.operation ?? (isI2vTab ? "frames" : "reference") : undefined}
                                     happyWanPromptExtend={happyDraft.promptExtend}
                                     onHappyWanPromptExtend={happy ? value => updateHappyWanDraft(draftKey, { promptExtend: value }) : undefined}
                                     shotId={shot.id}

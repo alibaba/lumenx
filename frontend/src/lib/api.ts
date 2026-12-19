@@ -291,6 +291,7 @@ export interface VideoTask {
     duration: number;
     seed?: number;
     resolution: string;
+    dynamic_range?: "sdr" | "hdr";
     generate_audio: boolean;
     audio_url?: string;
     prompt_extend: boolean;

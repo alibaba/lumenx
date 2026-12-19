@@ -149,7 +149,8 @@ def test_frozen_request_recovery_upload_submit_and_query_old_task(tmp_path, monk
 
     def get(url, **options):
         gets.append(url)
-        return Response({"request_id": "poll-1", "usage": {"input_video_duration": 0.0, "output_video_duration": 2.5},
+        return Response({"request_id": "poll-1", "usage": {"input_video_duration": 0.0, "output_video_duration": 2.5,
+                                                             "SR": 1080, "dynamic_range": "sdr", "ratio": "1259:540"},
                          "output": {"task_id": "task-1", "task_status": "SUCCEEDED",
                                                             "video_url": "https://example.org/video.mp4"}})
 
@@ -163,7 +164,8 @@ def test_frozen_request_recovery_upload_submit_and_query_old_task(tmp_path, monk
     assert receipt.request_id == "submit-1" and observation.request_id == "poll-1"
     stored = record.model_copy(update={"handle": receipt.to_dict(), "observation": observation.to_dict()})
     reread = observation_from_record(type(stored).model_validate_json(stored.model_dump_json()))
-    assert reread.usage.to_dict() == {"input_video_duration": 0.0, "output_video_duration": 2.5}
+    assert reread.usage.to_dict() == {"input_video_duration": 0.0, "output_video_duration": 2.5,
+                                      "SR": 1080, "dynamic_range": "sdr", "ratio": "1259:540"}
     legacy = {k: v for k, v in observation.to_dict().items() if k != "usage"}
     assert observation_from_record(stored.model_copy(update={"observation": legacy})).to_dict() == legacy
     assert gets == [WAN3_SCOPE.base_url + "/api/v1/tasks/task-1"]
@@ -195,6 +197,9 @@ def test_catalog_normalizer_keeps_opt_ins_absent_and_records_explicit_task(model
 
 
 @pytest.mark.parametrize("model,usage,expected", [
+    ("happywan-prime", {"SR": 2160, "dynamic_range": "hdr", "ratio": "1259:540"},
+     {"SR": 2160, "dynamic_range": "hdr", "ratio": "1259:540"}),
+    ("happywan-prime", {"SR": "4K", "dynamic_range": "HDR", "ratio": "adaptive"}, None),
     ("happywan", {"duration": 2, "input_video_duration": -1, "output_video_duration": True}, None),
     ("happywan-prime", {"output_video_duration": 2.04167, "input_video_duration": "2.0"},
      {"output_video_duration": 2.04167}),
@@ -213,3 +218,55 @@ def test_usage_is_optional_measured_data_scoped_to_happywan(monkeypatch, model, 
         assert "usage" not in result
     else:
         assert result["usage"] == expected
+
+
+@pytest.mark.parametrize("ratio,dynamic_range", [("DCI", "hdr"), ("UHD", "sdr"), ("16:9", "hdr"), ("adaptive", "sdr")])
+def test_prime_4k_real_submit_payload_and_frozen_intent(monkeypatch, ratio, dynamic_range):
+    body = request(model="happywan-prime", resolution="4K", ratio=ratio, dynamic_range=dynamic_range)
+    posts = []
+
+    def post(url, **options):
+        posts.append(options["json"])
+        return Response({"request_id": "submit-4k", "output": {"task_id": "task-4k"}})
+
+    monkeypatch.setattr("src.models.wanx.requests.post", post)
+    WanxModel({}).submit(body, credential=WAN3_CREDENTIAL, on_submitted=lambda _: None)
+    assert posts == [{"model": "happywan-prime", "input": {"prompt": "live action"},
+                      "parameters": {"resolution": "4K", "duration": -1, "output_format": "mp4",
+                                     "dynamic_range": dynamic_range, "ratio": ratio}}]
+    assert "output_format" not in body.intent.params
+
+
+@pytest.mark.parametrize("params", [
+    {"dynamic_range": "hdr"}, {"dynamic_range": "HDR", "resolution": "4K"},
+    {"ratio": "UHD"}, {"ratio": "DCI"}, {"resolution": "4K", "output_format": "mov"},
+])
+def test_prime_rejects_invalid_combinations(params):
+    with pytest.raises(ProviderBindingError):
+        WanxModel.validate_submission(request(model="happywan-prime", **params))
+
+
+@pytest.mark.parametrize("ratio", ["16:9", "UHD", "DCI"])
+def test_4k_frames_reject_cinema_ratios_but_allow_adaptive(ratio):
+    def frames(output_ratio):
+        return request("i2v", model="happywan-prime", media=[prepared_image("first_frame")],
+                       resolution="4K", dynamic_range="hdr", ratio=output_ratio)
+
+    with pytest.raises(ProviderBindingError):
+        WanxModel.validate_submission(frames(ratio))
+    WanxModel.validate_submission(frames("adaptive"))
+    WanxModel.validate_submission(request("r2v", model="happywan-prime", media=[prepared_image("reference_image")],
+                                          resolution="4K", dynamic_range="hdr", ratio=ratio))
+
+
+@pytest.mark.parametrize("task", ["edit", "extend"])
+def test_prime_4k_video_operation_keeps_source_and_auto_ratio(task):
+    submission = request("v2v", model="happywan-prime", media=[ref_video()], reference_task_type=task,
+                         resolution="4K", dynamic_range="hdr", ratio="adaptive")
+    payload = happywan_submission_payload(submission, require_transport_ready=False)
+    assert payload["input"]["media"][0]["type"] == "reference_video"
+    assert payload["parameters"] == {"resolution": "4K", "output_format": "mp4", "dynamic_range": "hdr",
+                                     "reference_task_type": task, "ratio": "adaptive", "duration": -1}
+    with pytest.raises(ProviderBindingError):
+        WanxModel.validate_submission(request("v2v", model="happywan-prime", media=[ref_video()],
+                                              reference_task_type=task, resolution="4K", ratio="DCI"))

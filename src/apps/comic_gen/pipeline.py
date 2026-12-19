@@ -5018,6 +5018,7 @@ class ComicGenPipeline:
             generate_audio=bool(intent_params.get("audio", False)),
             audio_url=None,
             prompt_extend=intent_params.get("prompt_extend", extension_default),
+            dynamic_range=intent_params.get("dynamic_range"),
             reference_task_type=intent_params.get("reference_task_type"),
             negative_prompt=intent_params.get("negative_prompt"),
             model=record.provider_model_id,

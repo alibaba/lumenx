@@ -4,8 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from "react-dom";
 import { ArrowUp, ChevronDown, Loader2, Sparkles } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
-import { composerBooleanDefault, isOrderedComposerModel, resolveOrderedMediaSelections, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
+import { happyWanRangeOptions, happyWanRatioAllowed, isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
+import { composerBooleanDefault, generationModeFromComposer, isOrderedComposerModel, resolveOrderedMediaSelections, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
 
 const chipClass = "inline-flex h-6 shrink-0 items-center gap-[5px] whitespace-nowrap rounded-full border border-white/[0.09] bg-black/30 px-2.5 text-[11px] text-white/55 transition-[border-color,color] hover:border-white/20 hover:text-white/85 disabled:cursor-not-allowed disabled:opacity-35";
 const textInputClass = "h-6 min-w-[150px] flex-1 rounded-full border border-white/[0.09] bg-black/30 px-2.5 text-[11px] text-white/75 outline-none placeholder:text-white/25 focus:border-white/20";
@@ -291,6 +291,7 @@ export function PinnedComposer({
     onRestoreDraft: () => void;
 }) {
     const t = useTranslations("atelier.pinned");
+    const th = useTranslations("happywanStudio");
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -300,7 +301,10 @@ export function PinnedComposer({
     const ordered = isOrderedComposerModel(values.modelId);
     const imageSources = sources.filter(source => source.kind === "image");
     const resolutionOptions = selectedModel?.params?.resolution?.options ?? [values.resolution].filter(Boolean);
-    const ratioOptions = selectedModel?.params?.ratio?.options ?? [values.ratio].filter(Boolean);
+    const ratioOptions = (selectedModel?.params?.ratio?.options ?? [values.ratio].filter(Boolean))
+        .filter(ratio => !isHappyWanVideoModelId(values.modelId)
+            || happyWanRatioAllowed(values.resolution, generationModeFromComposer(values.mode), ratio));
+    const rangeOptions = happyWanRangeOptions(values.modelId, values.resolution);
     const durationSpec = selectedModel?.duration;
     const durationMin = durationSpec?.min ?? Math.min(1, values.duration === -1 ? durationSpec?.default ?? 5 : values.duration);
     const durationMax = durationSpec?.max ?? Math.max(10, durationSpec?.default ?? 5, values.duration === -1 ? 10 : values.duration);
@@ -367,6 +371,11 @@ export function PinnedComposer({
                     autoLabel={durationSpec?.supports_auto ? t("smartDuration") : undefined} autoOffValue={durationSpec?.default === -1 ? durationMin : durationSpec?.default}
                     onChange={value => onChange({ duration: value })} />}
             <UpChip label={copy.resolution} value={values.resolution} options={resolutionOptions.map(option => ({ value: option, label: option }))} onChange={value => onChange({ resolution: value })} />
+            {rangeOptions.length ? <span title={th("hevcHint")}>
+                <UpChip label={th("dynamicRange")} value={values.dynamicRange ?? "sdr"} disabled={disabled}
+                    options={rangeOptions.map(value => ({ value, label: value.toUpperCase() }))}
+                    onChange={value => onChange({ dynamicRange: value === "hdr" ? "hdr" : "sdr" })} />
+            </span> : null}
             {ordered ? <UpChip label={t("aspect")} disabled={disabled || modifyingVideo} value={values.ratio} options={ratioOptions.map(option => ({ value: option, label: option }))} onChange={value => onChange({ ratio: value })} /> : null}
             <UpChip label={t("candidates")} value={String(values.batchSize)} disabled={!ordered} options={[1, 2, 3, 4, 5, 6].map(value => ({ value: String(value), label: String(value) }))} onChange={value => onChange({ batchSize: Number(value) })} />
             <button type="button" aria-label={copy.advanced} aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(open => !open)} className={chipClass}>{copy.advanced}<ChevronDown size={11} aria-hidden="true" className={advancedOpen ? "rotate-180" : ""} /></button>

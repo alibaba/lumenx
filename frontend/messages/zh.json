@@ -1,5 +1,7 @@
 {
   "happywanStudio": {
+    "dynamicRange": "动态范围",
+    "hevcHint": "4K · HEVC 10 位 MP4。若浏览器无法预览，请下载原片。",
     "operation": "生成方式",
     "frames": "使用分镜首尾帧",
     "last": "仅使用尾帧",

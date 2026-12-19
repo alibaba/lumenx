@@ -128,3 +128,44 @@ def test_atelier_v2v_reopens_with_exact_operation_and_frozen_source(owner, task_
         assert restored.media[0].version.role == "reference_video"
     finally:
         reopened.close()
+
+
+def test_studio_prime_4k_frozen_and_replay_conflicts(entry):
+    runtime, client, scheduled, _, _ = entry
+    body = payload(model="happywan-prime", resolution="4K", dynamic_range="hdr", ratio="DCI")
+    response = client.post(URL, json=body)
+    assert response.status_code == 200, response.text
+    task, = Script.model_validate(runtime.read_committed_script("p").model_dump()).video_tasks
+    assert task.dynamic_range == "hdr" and task.resolution == "4K"
+    assert task.provider_execution.intent["params"]["dynamic_range"] == "hdr"
+    assert client.post(URL, json=body).status_code == 200
+    assert client.post(URL, json={**body, "dynamic_range": "sdr"}).status_code == 409
+    assert len(scheduled) == 1
+
+
+@pytest.mark.parametrize("params", [
+    {"model": "happywan", "resolution": "4K"},
+    {"model": "happywan-prime", "dynamic_range": "hdr"},
+    {"model": "wan3.0-video", "dynamic_range": "sdr"},
+    {"model": "happywan-prime", "resolution": "4K", "generation_mode": "i2v", "image_url": "uploads/source.png"},
+])
+def test_studio_invalid_prime_choices_not_scheduled(entry, params):
+    runtime, client, scheduled, _, _ = entry
+    response = client.post(URL, json=payload(**params))
+    assert response.status_code in (400, 422), response.text
+    assert not runtime.read_committed_script("p").video_tasks and not scheduled
+
+
+def test_atelier_prime_4k_draft_to_frozen_intent(owner):
+    service, store, _, root = owner
+    params = {"resolution": "4K", "ratio": "UHD", "dynamic_range": "hdr"}
+    request = command(model_id="happywan/happywan-prime#video", params=params)
+    draft = OrderedGenerationDraftCommand(
+        expected_revision=0, contract_version="ordered-media-v1", mode="t2v", model_id=request.model_id,
+        prompt=request.prompt, media=[], batch_size=1, params=params,
+    )
+    assert draft.draft_payload()["params"] == params
+    ack = service.admit("p", "video", request)
+    assert ack.attempt.provider_execution.intent["params"] == {**params, "duration": -1, "audio": True, "watermark": False}
+    with pytest.raises(ValidationError):
+        command(params={"dynamic_range": "sdr"})

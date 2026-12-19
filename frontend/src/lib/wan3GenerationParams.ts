@@ -6,6 +6,7 @@ type Wan3CatalogModel = {
     duration?: DurationConfig | null;
     params?: {
         resolution?: { options?: string[] };
+        dynamicRange?: { options?: string[] };
         ratio?: { options?: string[] };
     };
 };
@@ -28,6 +29,23 @@ export const ORDERED_VIDEO_CANONICAL_IDS = new Set([
 export function isHappyWanVideoModelId(modelId: string): boolean {
     return modelId === "happywan" || modelId === "happywan-prime"
         || modelId === "happywan/happywan#video" || modelId === "happywan/happywan-prime#video";
+}
+
+export function isHappyWan4K(modelId: string, resolution: unknown): boolean {
+    return resolution === "4K" && (modelId === "happywan-prime" || modelId === "happywan/happywan-prime#video");
+}
+
+export function happyWanRangeOptions(modelId: string, resolution: unknown): string[] {
+    if (!isHappyWan4K(modelId, resolution)) return [];
+    return catalogModel(modelId)?.params?.dynamicRange?.options ?? [];
+}
+
+export function happyWanRatioAllowed(resolution: unknown, mode: string | undefined, ratio: unknown): boolean {
+    if (mode === "v2v") return ratio === undefined || ratio === "adaptive";
+    const cinema = ratio === "UHD" || ratio === "DCI";
+    if (resolution !== "4K") return !cinema;
+    // 16:9 maps to the same 4K canvas as UHD; frames cannot request either.
+    return mode !== "i2v" || (!cinema && ratio !== "16:9");
 }
 
 export function isOrderedVideoModelId(modelId: string): boolean {
@@ -80,7 +98,9 @@ export function validateWan3GenerationParams(modelId: string, value: unknown, mo
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const record = value as Record<string, unknown>;
     const happy = isHappyWanVideoModelId(modelId);
-    if (Object.keys(record).some(key => !ORDERED_PARAMS.has(key) && !(happy && key === "reference_task_type"))) return false;
+    if (Object.keys(record).some(key => !ORDERED_PARAMS.has(key) && !(happy && (key === "reference_task_type" || key === "dynamic_range")))) return false;
+    if (happy && !happyWanRatioAllowed(record.resolution, mode, record.ratio)) return false;
+    if (record.dynamic_range === "hdr" && !isHappyWan4K(modelId, record.resolution)) return false;
     const taskType = record.reference_task_type;
     if (taskType !== undefined && (typeof taskType !== "string" || !["auto", "reference", "edit", "extend"].includes(taskType))) return false;
     if (happy && mode === "v2v" && taskType !== "edit" && taskType !== "extend") return false;
@@ -93,6 +113,7 @@ export function validateWan3GenerationParams(modelId: string, value: unknown, mo
     for (const [key, item] of Object.entries(record)) {
         if (key === "duration" && !validDuration(item, model.duration)) return false;
         if (key === "resolution" && !validOption(item, model.params?.resolution?.options)) return false;
+        if (key === "dynamic_range" && !validOption(item, model.params?.dynamicRange?.options)) return false;
         if (key === "ratio" && !validOption(item, model.params?.ratio?.options)) return false;
         if (key === "seed" && (typeof item !== "number" || !Number.isSafeInteger(item) || (item < 0 && item !== -1) || item > 2147483647)) return false;
         if ((key === "prompt_extend" || key === "watermark" || key === "audio") && typeof item !== "boolean") return false;

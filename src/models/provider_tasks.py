@@ -608,28 +608,38 @@ class ProviderSubmission:
 
 @dataclass(frozen=True)
 class HappyWanUsage:
-    """Only provider-reported durations, in seconds; absent values stay unknown."""
+    """Measured HappyWan output and durations, never inferred from the requested settings."""
 
     input_video_duration: float | None = None
     output_video_duration: float | None = None
+    SR: int | None = None
+    dynamic_range: str | None = None
+    ratio: str | None = None
 
     @classmethod
     def from_response(cls, value: Any) -> "HappyWanUsage | None":
         if not isinstance(value, Mapping):
             return None
-        durations = {}
+        metrics: dict[str, Any] = {}
         for name in ("input_video_duration", "output_video_duration"):
             seconds = value.get(name)
             if type(seconds) not in (float, int) or seconds < 0:
                 continue
             try:
                 if math.isfinite(seconds):
-                    durations[name] = float(seconds)
+                    metrics[name] = float(seconds)
             except OverflowError:
                 continue
-        return cls(**durations) if durations else None
+        sr, dynamic_range, ratio = value.get("SR"), value.get("dynamic_range"), value.get("ratio")
+        if type(sr) is int and sr in (480, 720, 1080, 2160):
+            metrics["SR"] = sr
+        if dynamic_range in ("sdr", "hdr"):
+            metrics["dynamic_range"] = dynamic_range
+        if isinstance(ratio, str) and re.fullmatch(r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}", ratio):
+            metrics["ratio"] = ratio
+        return cls(**metrics) if metrics else None
 
-    def to_dict(self) -> dict[str, float]:
+    def to_dict(self) -> dict[str, float | int | str]:
         return {key: value for key, value in asdict(self).items() if value is not None}
 
 

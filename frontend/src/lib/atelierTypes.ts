@@ -284,6 +284,7 @@ export interface AtelierOrderedMediaSelection {
 }
 
 export type AtelierOrderedGenerationParams = Partial<{
+    dynamic_range: "sdr" | "hdr";
     reference_task_type: "auto" | "reference" | "edit" | "extend";
     duration: number;
     resolution: string;

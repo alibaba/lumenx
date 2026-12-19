@@ -398,6 +398,7 @@ class VideoTask(BaseModel):
     generate_audio: bool = Field(False, description="Whether to generate audio")
     audio_url: Optional[str] = Field(None, description="URL of generated/uploaded audio")
     prompt_extend: Optional[bool] = Field(True, description="Explicit extension preference, when supplied for HappyWan")
+    dynamic_range: Optional[Literal["sdr", "hdr"]] = Field(None, description="Requested HappyWan dynamic range (sdr/hdr)")
     reference_task_type: Optional[str] = Field(None, description="HappyWan reference, edit or extension task selection")
     negative_prompt: Optional[str] = Field(None, description="Negative prompt")
     model: str = Field("wan2.7-i2v", description="Model used for generation")
@@ -456,6 +457,8 @@ class VideoTask(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize_task(self, handler):
         data = handler(self)
+        if self.dynamic_range is None:
+            data.pop("dynamic_range", None)
         if self.reference_task_type is None:
             data.pop("reference_task_type", None)
         return data

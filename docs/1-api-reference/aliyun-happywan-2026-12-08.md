@@ -10,6 +10,16 @@
 
 seed、prompt_extend 未列在供应商参数表中，采用显式传递，省略时由服务端决定。模型成功时的计量应以供应商回执中的输入和输出秒数为准，参数时长可能是 -1。计费和模型权限按目标工作空间核验。[标准版](https://help.aliyun.com/zh/model-studio/happywan) · [优速版](https://help.aliyun.com/zh/model-studio/happywan-prime)
 
+## 2026-12-17 补充：Prime 4K / HDR
+
+依据[百炼 API 参数、输出与使用量](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)和[Prime 产品价目表](https://help.aliyun.com/zh/model-studio/happywan-prime)更新。下列规则优先于上方 12 月 8 日的分辨率清单。
+
+- 在 Studio 分镜参数或 Atelier 手动视频面板选择 **HappyWan Prime → 4K → SDR / HDR**。原有分辨率和默认项不变。标准版不能生成 4K，不自动换模型、升档或降档。官方还列出了 `happywan-prime-us`，本分支未新增美国路由。
+- 4K 请求示例：`"parameters": {"resolution":"4K","dynamic_range":"hdr","output_format":"mp4","ratio":"adaptive","duration":-1}`。动态范围缺省为 `sdr`；`hdr` 只允许 4K。4K 原片是 HEVC 10 位 MP4，位深并不等于 HDR。若浏览器不支持，请取回原片在兼容的播放器和显示设备查看。时间线二次导出仍沿用原来的编码方案，不承诺保留 HDR。
+- 4K 可选 UHD（等价于 16:9）、DCI（17:9）。首帧、尾帧或首尾帧任务禁用 UHD、DCI，同时按等价画幅拦截显式 16:9；仍可选自适应或其他普通比例。参考生成不等于图生视频。编辑与延长均要求 `adaptive`，编辑时长必须为 -1。
+- 以成功回执中供应商实报的 `usage.SR`（2160 表示 4K）、`usage.dynamic_range` 和 `usage.ratio` 区分实际输出与请求值，不从输入反推。自适应可返回非预置比例，例如 1259:540。北京区当日公开标价：4K 参考视频输入均为 ¥1.98/秒，输出 SDR ¥3.30/秒、HDR ¥3.80/秒；其他地区与折扣按实际工作空间计费。
+- 不变的运行限制：接纳后仍按原任务身份查询，单件下载默认上限 200 MiB；超过此上限可能需要通过供应商控制台及时取回原文件，不应重新生成。该次改造只做离线请求、接纳和合成 HEVC 文件取回测试，未产生 4K 实单。
+
 ## 验收范围
 
 2026-12-08 的标准版 CLI 实单覆盖首尾角色中的单尾帧、视频编辑和单向延长。Prime 实单覆盖无媒体的文生视频，以及仅提供图片和 WAV 的参考生成。后者同时返回 ProRes/AAC 的 QuickTime 容器和 JPEG 尾帧。产品默认保留原模型，两个 HappyWan 选项位于 Studio 分镜工作台和 Atelier 手动画布。

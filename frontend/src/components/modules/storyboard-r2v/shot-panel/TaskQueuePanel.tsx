@@ -391,6 +391,7 @@ function TaskRow({
                         <p className="truncate font-mono text-chrome-sm tracking-tight text-text-muted">
                             {task.model || "—"}
                             {task.resolution ? ` · ${task.resolution}` : ""}
+                            {task.dynamic_range ? ` · ${task.dynamic_range.toUpperCase()}` : ""}
                             {` · ${elapsedLabel} ago`}
                         </p>
                     </div>
@@ -435,6 +436,7 @@ function TaskRow({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-chrome-sm text-text-muted">
                         <span className="text-text-secondary">{task.model || "—"}</span>
                         {task.resolution ? <span>· {task.resolution}</span> : null}
+                        {task.dynamic_range ? <span>· {task.dynamic_range.toUpperCase()}</span> : null}
                         {task.duration ? <span>· {task.duration}s</span> : null}
                         {typeof task.seed === "number" ? <span>· seed {task.seed}</span> : null}
                         <span>· {elapsedLabel} ago</span>

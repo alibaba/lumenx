@@ -33,6 +33,7 @@ export interface AtelierComposerValues {
     seed: string;
     negativePrompt: string;
     promptExtend: boolean | null;
+    dynamicRange?: "sdr" | "hdr";
     referenceTaskType?: "auto" | "reference" | null;
     watermark: boolean;
     audio: boolean;
@@ -107,6 +108,7 @@ export function paramsFromValues(values: AtelierComposerValues): Record<string, 
         resolution: values.resolution,
         watermark: values.watermark,
     };
+    if (isHappyWanVideoModelId(values.modelId) && values.dynamicRange) params.dynamic_range = values.dynamicRange;
     if (values.promptExtend !== null) params.prompt_extend = values.promptExtend;
     if (values.mode === "edit" || values.mode === "extend") params.reference_task_type = values.mode;
     if (isHappyWanVideoModelId(values.modelId) && values.mode === "r2v" && values.referenceTaskType) params.reference_task_type = values.referenceTaskType;

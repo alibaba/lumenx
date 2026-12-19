@@ -81,6 +81,12 @@ Playground 预览（#32）：旧上传回执里的 Windows 分隔符和本地媒
 
 Wan 2.7 R2V 兼容入口（#65）：参考图按原序写入 `input.media`，发送分辨率并保留有效的零种子。旧入口的音频和分镜选项只随 Wan 2.6 请求发送；2.7 的声音和分镜按供应商行为处理。隔离测试检查实际构造的 HTTP 请求。
 
+### HappyWan Prime 4K / HDR · 2026-12-17
+
+`feat/happywan-video`（基线 `db31ba72`）在 Studio 分镜工作台和 Atelier 手动面板接入 4K SDR / HDR；只扩展当前 Prime 型号，不改变历史请求的默认值。模型目录与生成镜像校验通过。隔离 HTTP 及前端组件验证 4K 请求、草稿与重放、无效画幅和跨型号拦截；本地合成的 UHD 10 位 HEVC 文件经模拟下载后逐字节一致。未发起收费任务，未验证真实工作空间 4K 权限、HDR 显示效果和二次剪辑输出。[参数证据](../../../1-api-reference/aliyun-happywan-2026-12-08.md) · [F11/F30](TEST-MATRIX.md)
+
+本轮后端 Python 3.11 隔离全套 9,649 项：9,637 通过，12 项失败；另行复跑确认 `test_studio_motion_durable.py`、`test_studio_motion_public_commands.py` 和 `test_test_isolation_linux_metadata.py` 均因本机缺 `openai` SDK，分别为 9、1、2 项，与 12 月 8 日记录一致。前端全套 3,992 项通过。收尾定向复验后端 543 项、前端 223 项通过；TypeScript 与隔离静态构建（`DOCKER_BUILD=true npm run build`）通过。未替换原 static 目录和运行环境。
+
 ### HappyWan 手动视频接入 · 2026-12-08
 
 本地分支 `feat/happywan-video` 从 `275c14da` 开发。目录与证据 `cc9c241d`，Core 供应商契约 `001d120e`、用量记录 `119969c7`，产品命令及重放 `7c49a930`，Atelier 手动面板 `70d73247`、草稿恢复 `edcce425`，Studio 工作台 `1d1b2106`。改动范围和仓库内回归入口由 [模型说明](../../../1-api-reference/aliyun-happywan-2026-12-08.md) 及 [F11/F30 测试矩阵](TEST-MATRIX.md) 导航。

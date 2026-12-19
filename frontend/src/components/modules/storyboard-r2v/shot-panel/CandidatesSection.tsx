@@ -84,6 +84,9 @@ function groupIntoBatches(tasks: VideoTask[]): BatchSummary[] {
         const sameCluster =
             (next.created_at - prev.created_at) * 1000 < BATCH_GAP_MS &&
             next.model === prev.model &&
+            // Don't reuse an SDR recipe for an HDR comparison (or vice versa).
+            (next.resolution !== "4K" && prev.resolution !== "4K"
+                || next.resolution === prev.resolution && next.dynamic_range === prev.dynamic_range && next.ratio === prev.ratio) &&
             next.prompt === prev.prompt &&
             (next.negative_prompt ?? "") === (prev.negative_prompt ?? "");
         if (sameCluster) {
@@ -99,6 +102,7 @@ function groupIntoBatches(tasks: VideoTask[]): BatchSummary[] {
         const parts: string[] = [];
         if (first.negative_prompt) parts.push(`neg="${first.negative_prompt.slice(0, 24)}"`);
         if (first.resolution) parts.push(first.resolution);
+        if (first.dynamic_range) parts.push(first.dynamic_range.toUpperCase());
         if (first.ratio) parts.push(first.ratio);
         const summary = parts.length ? parts.join(" · ") : "default params";
         return {

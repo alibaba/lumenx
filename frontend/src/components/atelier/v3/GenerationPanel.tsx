@@ -11,7 +11,7 @@ import { getCatalogVideoModelConfig, type DurationConfig } from "@/lib/modelCata
 import { getRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { AtelierProjectApiError } from "@/lib/atelierApi";
 import { getAtelierReferenceMediaUrls, resolveAtelierReferenceMedia } from "@/lib/atelierCanvas";
-import { isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
+import { happyWanRatioAllowed, isHappyWan4K, isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
 import { generationModeFromComposer, buildAtelierGenerationDraft, buildAtelierGenerationRequest, canonicalReferenceMediaFromSources, composerBooleanDefault, hasMissingFirstLastSelection, isOrderedComposerModel, LEGACY_ATELIER_VIDEO_MODEL, orderedMediaFromValues, sourceKey, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
 import { useAtelierStore } from "@/store/atelierStore";
 import type { AtelierCandidateJudgment, AtelierGenerationAttempt, AtelierGenerationCandidateProjection, AtelierGenerationDraft, AtelierNode, AtelierOrderedVideoModel, AtelierProject, JsonRecord, JsonValue } from "@/lib/atelierTypes";
@@ -227,6 +227,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
     const [prompt, setPrompt] = useState("");
     const [duration, setDuration] = useState(() => durationDefault(selectedModel));
     const [resolution, setResolution] = useState(() => selectedModel?.params?.resolution?.default ?? "");
+    const [dynamicRange, setDynamicRange] = useState<AtelierComposerValues["dynamicRange"]>();
     const [ratio, setRatio] = useState(() => selectedModel?.params?.ratio?.default ?? "adaptive");
     const [seed, setSeed] = useState("");
     const [referenceTaskType, setReferenceTaskType] = useState<"auto" | "reference" | null>("reference");
@@ -312,6 +313,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         setPrompt(selectedNode?.prompt ?? "");
         setDuration(numberParam(params, "duration") ?? durationDefault(modelOption));
         setResolution(stringParam(params, "resolution") ?? modelOption?.params?.resolution?.default ?? "");
+        setDynamicRange(draft?.schema_version === 2 ? draft.params.dynamic_range : undefined);
         setRatio(stringParam(params, "ratio") ?? modelOption?.params?.ratio?.default ?? "adaptive");
         setSeed(numberParam(params, "seed")?.toString() ?? "");
         setNegativePrompt(stringParam(params, "negative_prompt") ?? "");
@@ -417,7 +419,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
 
     const referenceMedia = selectedReferenceMedia ?? canonicalReferenceMediaFromSources(mode === "extend" ? sources.filter(source => source.kind === "video") : sources);
     const values: AtelierComposerValues = {
-        modelId, mode, prompt, duration, resolution, ratio, seed, negativePrompt, promptExtend, watermark, audio, batchSize, referenceTaskType,
+        modelId, mode, prompt, duration, resolution, dynamicRange, ratio, seed, negativePrompt, promptExtend, watermark, audio, batchSize, referenceTaskType,
         firstSourceKey: selectedFrameKey || (selectedFrame ? sourceKey(selectedFrame) : ""), lastSourceKey: selectedLastFrameKey, referenceMedia, referenceMediaInitialized: selectedReferenceMedia !== null,
     };
     const ordered = isOrderedComposerModel(modelId);
@@ -441,7 +443,16 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
         if (patch.prompt !== undefined) setPrompt(patch.prompt);
         if (patch.duration !== undefined) setDuration(patch.duration);
         if (patch.resolution !== undefined) setResolution(patch.resolution);
-        if (patch.ratio !== undefined) setRatio(patch.ratio);
+        const outputModel = patch.modelId ?? modelId;
+        const outputResolution = patch.resolution ?? resolution;
+        if (patch.dynamicRange !== undefined) setDynamicRange(patch.dynamicRange);
+        else if (patch.modelId !== undefined || patch.resolution !== undefined) {
+            setDynamicRange(isHappyWan4K(outputModel, outputResolution) ? dynamicRange ?? "sdr" : undefined);
+        }
+        if (isHappyWanVideoModelId(outputModel)
+                && !happyWanRatioAllowed(outputResolution, generationModeFromComposer(patch.mode ?? mode), patch.ratio ?? ratio)) {
+            setRatio("adaptive");
+        } else if (patch.ratio !== undefined) setRatio(patch.ratio);
         if (patch.seed !== undefined) setSeed(patch.seed.replace(/[^\d-]/g, ""));
         if (patch.negativePrompt !== undefined) setNegativePrompt(patch.negativePrompt);
         if (patch.promptExtend !== undefined) setPromptExtend(patch.promptExtend);
@@ -520,6 +531,7 @@ export function GenerationPanel({ project, selectedNode, ownerKey, disabled, mod
             if (alive.current && draftKeyRef.current === requestDraftKey && editVersionRef.current === requestEditVersion) {
                 setDuration(restoredValues.duration);
                 setResolution(restoredValues.resolution);
+                setDynamicRange(undefined);
                 setRatio(restoredValues.ratio);
                 setSeed("");
                 setReferenceTaskType(null);
