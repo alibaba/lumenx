@@ -420,6 +420,7 @@ class VideoTask(BaseModel):
     movement_amplitude: Optional[str] = Field(None, description="Vidu movement amplitude: auto/small/medium/large")
     # HappyHorse params
     reference_image_urls: List[str] = Field(default_factory=list, description="Reference image URLs for HappyHorse R2V (max 9)")
+    reference_media_digests: List[str] = Field(default_factory=list, description="SHA-256 digests of reference media at admission for safe result reuse")
     ratio: Optional[str] = Field(None, description="Aspect ratio for HappyHorse T2V/R2V: 16:9, 9:16, 1:1, 4:3, 3:4")
     audio_setting: Optional[str] = Field(None, description="Audio setting for HappyHorse V2V: auto/origin")
     # Watermark toggle — supported by wan/kling/vidu/pixverse/happyhorse video models.

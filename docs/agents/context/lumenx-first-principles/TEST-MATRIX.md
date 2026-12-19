@@ -131,3 +131,9 @@ GPT Image 2 平台积分扣费：`test_studio_gpt_image_requires_pricing_reserve
 H3 48G 多实例并发：`test_formal_48g_instance_pool_configuration` 校验实例池、项目列表、个人入口排除与并发上限配置；`test_personal_formal_48g_runs_five_batches_concurrently` 与 `test_fixed_formal_48g_pool_assigns_five_instances_and_boots_in_parallel` 使用假供应商与假 ComfyUI 验证最多 5 个批次分配不同实例、同一轮调度并行开机与提交、第 6 个批次返回 409，以及状态接口返回并发上限和占用阻塞。测试不调用真实供应商、不启动 GPU，也不证明真实并发开机耗时或成本。
 
 H3 同项目多批次并发：`test_same_project_formal_48g_runs_concurrent_batches_and_rejects_overlap` 使用假供应商验证同一项目在 5 实例池下可接纳 5 个不同分镜批次、重叠分镜与容量满均返回 409，并核对 `active_batches` 与 `active_batch`；`XiangongyunBatchDuration.spec.tsx` 验证多个在途批次同时展示、重叠分镜禁用提交、改选空闲分镜后可继续提交。测试不调用真实供应商、不启动 GPU。
+
+H3 48G 生成预检：`test_formal_batch_preview_reports_plan_and_never_commits` 与 `test_formal_batch_preview_reports_overlapping_in_flight_shot` 覆盖只读计划、时长与参考图阻塞、重复分镜、在途重叠、GPU 费用单列且不提交任务/不启动实例；`XiangongyunBatchDuration.spec.tsx` 覆盖前端展示预检阻塞原因并禁用提交。测试使用假供应商和临时数据，不发起真实生成。
+
+Studio 生图费用预览与确认：`test_platform_gpt_image_preview_estimates_without_reserving_and_rechecks_price_and_guard` 覆盖无定价、余额不足、只读估价、改价拒绝、预览过期拒绝、按冻结价确认结算及幂等重放；`test_storyboard_image_preview_is_read_only_and_preserves_guard_for_confirmation` 覆盖非平台计费入口只读预览与确认守卫；`StoryboardR2VQwenImageRequests.spec.tsx` 与 `CastWorkbenchImageRequests.spec.tsx` 覆盖前端报价弹窗、确认/取消、阻塞提示和同一请求标识提交。测试使用假供应商与合成数据，不扣真实积分。
+
+H3 48G 结果复用与局部重拍：`test_formal_batch_preview_reuses_matching_results_and_marks_local_retake`、`test_formal_batch_preview_requires_media_digest_evidence_for_reuse`、`test_retaking_one_shot_preserves_other_selected_videos_and_old_candidates` 覆盖输入/素材摘要匹配、旧证据不足提示、显式重拍、只新增一次任务及其他镜头选用版本保留；`XiangongyunBatchDuration.spec.tsx` 覆盖复用/重拍提交过滤与人工选择提示；`StoryboardR2VCandidateReadback.spec.tsx` 与 `StoryboardR2VSubmit.spec.tsx` 延续候选切换不触发生成及失败保留原选用的回归。测试不调用真实供应商或启动 GPU。

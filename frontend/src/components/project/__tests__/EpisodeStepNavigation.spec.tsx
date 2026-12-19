@@ -64,6 +64,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     window.location.hash = '';
     localStorage.clear();
+    localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
     mode = 'r2v'; contentMode = 'scripted';
     projects = ['a', 'b'].map((id, i) => ({ ...project(id), workflow_mode: mode, title: `Episode ${id}`, series_id: 's', episode_number: i + 1,
         read_versions: { project: 3, series: { id: 's', revision: 0 }, library: 0 }, characters: [] }));

@@ -225,6 +225,12 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 
 普通账号提交在既有 `batch_generate` 请求中携带 `formal_mode: "personal"`、所选 `instance_id` 和 `client_request_id`。批次使用一镜 15 秒、768p（1344×768）、一张项目内已保存参考图和自动释放。供应商按实际用量计费。开关关闭后拒绝新的个人正式请求，原账号仍可查询原批次，已开始的任务按原回执和凭证收尾。批次状态和 GPU 释放分别确认。默认同一 Studio 队列同时只接纳一个在途付费正式批次；显式设置 `FORMAL_48G_MAX_CONCURRENCY`（1–5）后可按账号与不同实例并行。正式入口不设恢复报价、小时费率、余额、单批预算或每日预算门槛。
 
+### 正式批次只读预检
+
+`POST /projects/{script_id}/xiangongyun/batch_preview` 接收与正式 `batch_generate` 相近的 `items`、`model`、`auto_shutdown`、`formal_mode` 和 `instance_id`，返回只读的生成计划：`can_submit`、选中/全片镜头数与时长、逐镜 `status`/参考图/阻塞原因、全局 `blocking_reasons`、并发容量信息，以及 GPU 费用单列说明（`platform_credits: null`）。预检不扣除积分、不写入队列、不开机、不调用供应商，也不替代 `batch_generate` 接纳时的权限、素材、幂等、实例和容量复核。对个人入口还会检查账号授权、项目绑定和所选实例是否符合正式入口配置。
+
+预检还接受可选 `regenerate_frame_ids` 显式标记重拍镜头。逐镜结果包含 `reusable`、`regenerate`、`will_generate`、`reuse_task_id`、`reuse_video_url`、`reuse_evidence`（`verified`、`missing` 或 `none`）、`reuse_candidate_task_id`、`reuse_candidate_video_url` 与 `warnings`。可复用性按已保存提示词、模型、时长、分辨率、R2V 模式、参考图列表及参考素材 SHA-256 摘要核对；新接纳 H3 任务记录 `reference_media_digests`。缺少摘要证据的旧完成结果不会自动复用，而是返回 `reuse_evidence: "missing"` 和非阻塞 `reuse_evidence_missing` 提示，前端默认提示人工选择保留旧版本或重拍。全部选中镜头均可复用且未标记重拍时返回阻塞原因 `all_items_reused` 并禁止空提交；仅提交显式重拍的镜头时只新增对应任务，其他镜头既有候选和 `selected_video_id` 保持不变。预检仍是只读操作，不扣费、不排队、不开机。
+
 ### 正式批次并发与实例池（可选，默认关闭）
 
 固定正式入口除单个 `FORMAL_48G_INSTANCE` 外，可用 `FORMAL_48G_INSTANCES` 配置最多 5 个已有实例 ID（逗号分隔，单个批次仍只能绑定一个实例）。`FORMAL_48G_PROJECTS` 可配置同一授权账号下允许提交的多个项目 ID（逗号分隔；未配置时沿用 `FORMAL_48G_PROJECT`）。`FORMAL_48G_MAX_CONCURRENCY` 可设置 1–5 的并发上限；未设置时固定入口默认等于实例池大小，个人入口默认保持 1。非法、重复或超过 5 个的实例池配置会被拒绝。

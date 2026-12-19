@@ -501,6 +501,50 @@ export interface XiangongyunBatchGenerateResponse {
     status: string;
 }
 
+export interface XiangongyunBatchPreviewReason {
+    code: string;
+    message: string;
+}
+
+export interface XiangongyunBatchPreviewItem {
+    frame_id: string;
+    status: "ready" | "reused" | "blocked";
+    duration: number;
+    resolution: string;
+    prompt: string;
+    reference_count: number;
+    reference_urls: string[];
+    reasons: XiangongyunBatchPreviewReason[];
+    warnings?: XiangongyunBatchPreviewReason[];
+    reusable: boolean;
+    regenerate: boolean;
+    will_generate: boolean;
+    reuse_evidence?: "verified" | "missing" | "none";
+    reuse_task_id: string | null;
+    reuse_video_url: string | null;
+    reuse_candidate_task_id?: string | null;
+    reuse_candidate_video_url?: string | null;
+}
+
+export interface XiangongyunBatchPreviewResponse {
+    project_id: string;
+    definition: string;
+    formal_48g: boolean;
+    formal_mode: "pool" | "personal";
+    model: string;
+    can_submit: boolean;
+    selected_shot_count: number;
+    selected_generate_count: number;
+    selected_reuse_count: number;
+    all_shots_count: number;
+    selected_duration_sec: number;
+    all_shots_duration_sec: number;
+    items: XiangongyunBatchPreviewItem[];
+    blocking_reasons: XiangongyunBatchPreviewReason[];
+    capacity: { limit: number; active_batches: number };
+    billing: { platform_credits: null; gpu_billing: "separate"; note: string };
+}
+
 export interface BlockingData {
     description?: string | null;
     stage?: Array<{
@@ -746,6 +790,14 @@ export const api = {
 
     getXiangongyunServerStatus: async (projectId: string): Promise<XiangongyunServerStatusResponse> => {
         const res = await axios.get(`${API_URL}/projects/${projectId}/xiangongyun/status`);
+        return res.data;
+    },
+
+    previewXiangongyunBatch: async (
+        projectId: string,
+        data: XiangongyunBatchGenerateRequest & { regenerate_frame_ids?: string[] },
+    ): Promise<XiangongyunBatchPreviewResponse> => {
+        const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/batch_preview`, data);
         return res.data;
     },
 

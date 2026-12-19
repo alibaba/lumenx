@@ -23,10 +23,13 @@ type AssetImageFields = {
     aspect_ratio?: string | null;
     seed?: number;
     watermark?: boolean;
+    expected_pricing_version?: string;
+    preview_guard?: string;
 };
 type FrameImageFields = { asset_type: 'storyboard_frame'; generation_type: 'all'; expected_revision: number;
-    prompt: string; composition_data?: Record<string, never> | null; batch_size?: 1; reference_variant_id?: never; reference_source?: never }
-    & { [K in Exclude<keyof AssetImageFields, 'prompt' | 'batch_size'>]?: never };
+    prompt: string; composition_data?: Record<string, never> | null; batch_size?: 1; reference_variant_id?: never; reference_source?: never;
+    expected_pricing_version?: string; preview_guard?: string }
+    & { [K in Exclude<keyof AssetImageFields, 'prompt' | 'batch_size' | 'expected_pricing_version' | 'preview_guard'>]?: never };
 export type StudioAssetImageRequestInput = { asset_id: string } & (
     | StudioAssetImageCommandTarget & AssetImageFields & { expected_revision?: never; composition_data?: never }
     | FrameImageFields
@@ -48,6 +51,33 @@ export interface StoredStudioAssetImageRequest {
     createdAt: number;
     receiptIdentity: string | null;
 }
+export interface StudioAssetImagePreviewCredits {
+    provider: string;
+    model: string;
+    media_kind: 'image';
+    units: number;
+    credits_per_unit: number;
+    estimated_credits: number;
+    pricing_version: string;
+    available_credits: number | null;
+}
+export interface StudioAssetImagePreview {
+    definition: 'studio image request preview v1';
+    asset_type: string;
+    asset_id: string;
+    generation_type: string;
+    batch_size: number;
+    provider: string;
+    model: string;
+    media_kind: 'image';
+    billing_source: 'platform_credits' | 'byok' | 'not_platform_billed';
+    estimate_status: 'available' | 'pricing_unavailable' | 'account_required' | 'byok' | 'not_platform_billed';
+    platform_credits: StudioAssetImagePreviewCredits | null;
+    pricing_version: string | null;
+    can_confirm: boolean;
+    blocking_reasons: Array<{ code: string; message: string }>;
+    preview_guard: string;
+}
 type BeginOptions = StudioAssetImageRequestOwner & {
     input: StudioAssetImageRequestInput;
     idFactory?: () => string;
@@ -62,9 +92,9 @@ export type StudioAssetImageReadResult = {
 };
 const PREFIX = 'lumenx.studioAssetImageRequest.v1:';
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
-const STRINGS = new Set(['style_preset', 'reference_image_url', 'reference_variant_id', 'reference_source', 'style_prompt', 'prompt', 'negative_prompt', 'model_name', 'aspect_ratio']);
+const STRINGS = new Set(['style_preset', 'reference_image_url', 'reference_variant_id', 'reference_source', 'style_prompt', 'prompt', 'negative_prompt', 'model_name', 'aspect_ratio', 'expected_pricing_version', 'preview_guard']);
 const ALLOWED = new Set(['client_request_id', 'asset_id', 'asset_type', 'generation_type', 'apply_style', 'batch_size', 'seed', 'watermark', ...Array.from(STRINGS)]);
-const FRAME_FIELDS = new Set(['client_request_id', 'asset_id', 'asset_type', 'generation_type', 'expected_revision', 'prompt', 'composition_data', 'batch_size']);
+const FRAME_FIELDS = new Set(['client_request_id', 'asset_id', 'asset_type', 'generation_type', 'expected_revision', 'prompt', 'composition_data', 'batch_size', 'expected_pricing_version', 'preview_guard']);
 export const isStudioGptImageModel = (model: string | null | undefined): boolean =>
     model === 'gpt-image-2' || model === 'gpt-image/gpt-image-2#image';
 export const isStudioWanImageModel = (model: string | null | undefined): boolean =>
@@ -243,6 +273,8 @@ async function exchange(options: ReadOptions, method: 'POST' | 'GET'): Promise<S
                 throw new Error('平台算力积分不足，请先补充积分或切换为个人凭证');
             }
             if (failureCode === 'pricing_unavailable') throw new Error('平台图像模型尚未配置积分单价，请联系管理员');
+            if (failure?.detail === 'studio_image_pricing_changed') throw new Error('平台图像模型积分单价已变化，请重新预览');
+            if (failure?.detail === 'studio_image_preview_stale') throw new Error('生成预览已过期，请重新生成');
             if (failure?.detail === 'studio_image_byok_mulerouter_required') throw new Error('GPT Image 2 需要有效的 MuleRouter 个人凭证');
             if (failure?.detail === 'studio_image_byok_model_unsupported') throw new Error('此模型不支持在本入口使用个人凭证，请手动切换算力来源');
             if (failure?.detail === 'studio_gpt_image_runtime_not_supported' || failure?.detail === 'Invalid MuleRun profile') {
@@ -257,6 +289,54 @@ async function exchange(options: ReadOptions, method: 'POST' | 'GET'): Promise<S
     } catch (error) {
         return { status: 'unknown', journal, reason: error instanceof Error ? error.message : 'studio_image_unknown' };
     }
+}
+function validatePreview(value: unknown): StudioAssetImagePreview {
+    const record = plain(value) ? value : fail('preview_invalid');
+    if (record.definition !== 'studio image request preview v1' || !text(record.asset_id)
+        || !text(record.asset_type) || !text(record.generation_type) || !text(record.provider)
+        || !text(record.model) || record.media_kind !== 'image' || typeof record.can_confirm !== 'boolean'
+        || !text(record.preview_guard) || !['platform_credits', 'byok', 'not_platform_billed'].includes(String(record.billing_source))
+        || !Array.isArray(record.blocking_reasons)
+        || (record.pricing_version !== null && !text(record.pricing_version))) fail('preview_invalid');
+    for (const item of record.blocking_reasons as unknown[]) {
+        if (!plain(item) || !text(item.code) || !text(item.message)) fail('preview_invalid');
+    }
+    const credits = record.platform_credits;
+    if (credits !== null) {
+        if (!plain(credits) || !text(credits.provider) || !text(credits.model) || credits.media_kind !== 'image'
+            || typeof credits.units !== 'number' || typeof credits.credits_per_unit !== 'number'
+            || typeof credits.estimated_credits !== 'number' || !text(credits.pricing_version)
+            || (credits.available_credits !== null && typeof credits.available_credits !== 'number')) fail('preview_invalid');
+    }
+    return record as unknown as StudioAssetImagePreview;
+}
+export async function previewStudioAssetImageRequest(options: StudioAssetImageRequestOwner & {
+    request: StudioAssetImageRequestBody;
+}): Promise<StudioAssetImagePreview> {
+    current(options);
+    const body = validateBody(options.request);
+    const response = await appAccessFetch(`${url(options)}/preview`, {
+        method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-LumenX-Environment': options.environment.storageId },
+        body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+        const failure = response.status === 402 || response.status === 422 ? await response.json().catch(() => null) : null;
+        const failureCode = typeof failure?.detail === 'object' ? failure.detail?.code : failure?.code;
+        const failureDetail = typeof failure?.detail === 'string' ? failure.detail : failure?.detail?.message;
+        if (response.status === 402 || failureCode === 'insufficient_credits') throw new Error('平台算力积分不足，请先补充积分或切换为个人凭证');
+        if (failureCode === 'pricing_unavailable' || failureDetail === 'studio_image_pricing_changed') throw new Error('平台图像模型积分单价已变化，请重新预览');
+        if (failureDetail === 'studio_image_preview_stale') throw new Error('生成预览已过期，请重新生成');
+        if (failure?.detail === 'studio_image_byok_mulerouter_required') throw new Error('GPT Image 2 需要有效的 MuleRouter 个人凭证');
+        if (failure?.detail === 'studio_image_byok_model_unsupported') throw new Error('此模型不支持在本入口使用个人凭证，请手动切换算力来源');
+        if (failure?.detail === 'studio_gpt_image_runtime_not_supported' || failure?.detail === 'Invalid MuleRun profile') {
+            throw new Error('平台 GPT Image 2 通道尚未配置，请联系管理员或改用其他图像模型');
+        }
+        throw new Error(`studio_image_preview_http_${response.status}`);
+    }
+    const preview = validatePreview(await response.json());
+    if (preview.asset_id !== body.asset_id) fail('preview_mismatch');
+    return preview;
 }
 export async function submitStudioAssetImageRequest(options: BeginOptions & { isCurrent?: () => boolean;
     /** Bind a new derived-image journal to the author draft before its first POST. */

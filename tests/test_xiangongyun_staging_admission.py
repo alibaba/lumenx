@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from src.apps.comic_gen import api
 from src.apps.comic_gen.models import Script, StoryboardFrame
 from src.apps.comic_gen.xiangongyun_scheduler import H3Queue
-from src.models.xiangongyun_comfyui import PREFIX, batch_contract
+from src.models.xiangongyun_comfyui import PREFIX, batch_contract, reference_digest
 from src.models.xiangongyun_manager import XiangongyunClient
 
 
@@ -1315,3 +1315,310 @@ def test_same_project_formal_48g_runs_concurrent_batches_and_rejects_overlap(set
     assert len(status['active_batches']) == 5
     assert {batch['batch_id'] for batch in status['active_batches']} == set(batches)
     assert status['active_batch']['batch_id'] == batches[-1]
+
+
+def test_formal_batch_preview_reports_plan_and_never_commits(setup):
+    """Task 01/02: read-only preview validates durations and saved references."""
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCES': 'gpu-1,gpu-2'})
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', characters=[], scenes=[], props=[], video_tasks=[],
+        frames=[
+            StoryboardFrame(id='f1', scene_id='', video_prompt='Train one', rendered_image_url='ref.png', duration=5),
+            StoryboardFrame(id='f2', scene_id='', video_prompt='Train two', rendered_image_url='ref.png', duration=15),
+            StoryboardFrame(id='f3', scene_id='', video_prompt='Train three', duration=5),
+        ])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    client = TestClient(s.app)
+    url = '/projects/p/xiangongyun/batch_preview'
+    headers = {'Authorization': 'Bearer actor'}
+
+    ready = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [
+            dict(frame_id='f1', duration=5, resolution='768p', generation_mode='r2v'),
+            dict(frame_id='f2', duration=15, resolution='768p', generation_mode='r2v'),
+        ],
+    })
+    assert ready.status_code == 200, ready.text
+    data = ready.json()
+    assert data['can_submit'] is True
+    assert data['selected_duration_sec'] == 20
+    assert data['all_shots_duration_sec'] == 25
+    assert data['billing']['platform_credits'] is None
+    assert data['billing']['gpu_billing'] == 'separate'
+    assert [row['reference_urls'] for row in data['items']] == [['ref.png'], ['ref.png']]
+    assert [row['status'] for row in data['items']] == ['ready', 'ready']
+    s.pipeline.commit_h3_batch_members.assert_not_called()
+
+    invalid = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [
+            dict(frame_id='f1', duration=10, resolution='1080p', generation_mode='r2v'),
+            dict(frame_id='f2', duration=5, resolution='768p', generation_mode='r2v'),
+            dict(frame_id='f2', duration=5, resolution='768p', generation_mode='r2v'),
+            dict(frame_id='f3', duration=5, resolution='768p', generation_mode='r2v'),
+        ],
+    })
+    assert invalid.status_code == 200, invalid.text
+    body = invalid.json()
+    assert body['can_submit'] is False
+    codes = [reason['code'] for row in body['items'] for reason in row['reasons']]
+    assert 'invalid_duration' in codes
+    assert 'invalid_resolution' in codes
+    assert 'duplicate_frame' in codes
+    assert 'reference_required' in codes
+    assert any(reason['code'] == 'too_many_items' for reason in body['blocking_reasons']) is False
+    s.pipeline.commit_h3_batch_members.assert_not_called()
+
+
+def test_formal_batch_preview_reports_overlapping_in_flight_shot(setup, tmp_path):
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCES': 'gpu-1,gpu-2'})
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', characters=[], scenes=[], props=[], video_tasks=[],
+        frames=[
+            StoryboardFrame(id='f1', scene_id='', video_prompt='One', rendered_image_url='ref.png', duration=5),
+            StoryboardFrame(id='f2', scene_id='', video_prompt='Two', rendered_image_url='ref.png', duration=5),
+        ])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'formal-preview.sqlite3')
+    with queue.db() as db:
+        queue.put(db, {
+            'batch_id': 'running-batch', 'project_id': 'p', 'actor': 'actor', 'key': 'k',
+            'phase': 'running', 'status': 'running', 'frame_ids': ['f1'], 'requested_instance': 'gpu-1',
+            'formal_48g': True, 'release_status': 'pending', 'task_ids': ['t1'],
+            'total_count': 1, 'completed_count': 0, 'current_step': '推理中',
+        })
+    client = TestClient(s.app)
+    response = client.post('/projects/p/xiangongyun/batch_preview', headers={'Authorization': 'Bearer actor'}, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [
+            dict(frame_id='f1', duration=5, resolution='768p', generation_mode='r2v'),
+            dict(frame_id='f2', duration=5, resolution='768p', generation_mode='r2v'),
+        ],
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['can_submit'] is False
+    assert [row['status'] for row in body['items']] == ['blocked', 'ready']
+    assert body['items'][0]['reasons'][0]['code'] == 'frame_in_flight'
+    assert s.pipeline.commit_h3_batch_members.assert_not_called() is None
+
+
+def test_formal_batch_preview_reuses_matching_results_and_marks_local_retake(setup):
+    """Task 04: reuse matches completed inputs; explicit retake keeps old candidates."""
+    from src.apps.comic_gen.models import VideoTask
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCES': 'gpu-1,gpu-2'})
+    done_one = VideoTask(
+        id='done-1', project_id='p', frame_id='f1', image_url='', prompt='Train one',
+        status='completed', video_url='video/done-1.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    done_three = VideoTask(
+        id='done-3', project_id='p', frame_id='f3', image_url='', prompt='Train three',
+        status='completed', video_url='video/done-3.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    stale = VideoTask(
+        id='stale-2', project_id='p', frame_id='f2', image_url='', prompt='Old prompt',
+        status='completed', video_url='video/stale-2.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', characters=[], scenes=[], props=[],
+        video_tasks=[done_one, stale, done_three],
+        frames=[
+            StoryboardFrame(id='f1', scene_id='', video_prompt='Train one', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='done-1'),
+            StoryboardFrame(id='f2', scene_id='', video_prompt='Train two', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='stale-2'),
+            StoryboardFrame(id='f3', scene_id='', video_prompt='Train three', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='done-3'),
+        ])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    client = TestClient(s.app)
+    url = '/projects/p/xiangongyun/batch_preview'
+    headers = {'Authorization': 'Bearer actor'}
+    items = [dict(frame_id=fid, duration=5, resolution='768p', generation_mode='r2v')
+             for fid in ('f1', 'f2', 'f3')]
+
+    preview = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True, 'items': items,
+    })
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body['can_submit'] is True
+    assert (body['selected_generate_count'], body['selected_reuse_count']) == (1, 2)
+    rows = {row['frame_id']: row for row in body['items']}
+    assert rows['f1']['status'] == 'reused' and rows['f1']['reuse_task_id'] == 'done-1'
+    assert rows['f1']['reuse_video_url'] == 'video/done-1.mp4' and rows['f1']['will_generate'] is False
+    assert rows['f3']['status'] == 'reused' and rows['f3']['reuse_task_id'] == 'done-3'
+    assert rows['f2']['status'] == 'ready' and rows['f2']['reusable'] is False
+    assert rows['f2']['will_generate'] is True
+
+    retake = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True, 'items': items,
+        'regenerate_frame_ids': ['f1'],
+    })
+    assert retake.status_code == 200, retake.text
+    retake_body = retake.json()
+    assert retake_body['can_submit'] is True
+    assert (retake_body['selected_generate_count'], retake_body['selected_reuse_count']) == (2, 1)
+    retake_rows = {row['frame_id']: row for row in retake_body['items']}
+    assert retake_rows['f1']['regenerate'] is True and retake_rows['f1']['will_generate'] is True
+    assert retake_rows['f1']['reuse_task_id'] == 'done-1'
+    assert retake_rows['f2']['will_generate'] is True and retake_rows['f3']['will_generate'] is False
+
+    all_reused = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [items[0], items[2]],
+    })
+    assert all_reused.status_code == 200, all_reused.text
+    all_reused_body = all_reused.json()
+    assert all_reused_body['can_submit'] is False
+    assert all_reused_body['selected_generate_count'] == 0
+    assert any(reason['code'] == 'all_items_reused' for reason in all_reused_body['blocking_reasons'])
+    assert s.pipeline.commit_h3_batch_members.assert_not_called() is None
+
+    unchanged = VideoTask(
+        id='done-1', project_id='p', frame_id='f1', image_url='', prompt='Train one',
+        status='completed', video_url='video/done-1.mp4', duration=15, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    project.video_tasks[0] = unchanged
+    duration_change = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [dict(frame_id='f1', duration=15, resolution='768p', generation_mode='r2v')],
+    })
+    assert duration_change.status_code == 200, duration_change.text
+    assert duration_change.json()['items'][0]['reusable'] is True
+    project.video_tasks[0].duration = 5
+    changed = client.post(url, headers=headers, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [dict(frame_id='f1', duration=5, resolution='768p', generation_mode='r2v')],
+        'regenerate_frame_ids': ['f1'],
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['items'][0]['reusable'] is True and changed.json()['items'][0]['regenerate'] is True
+
+
+def test_formal_batch_preview_requires_media_digest_evidence_for_reuse(setup):
+    from src.apps.comic_gen.models import VideoTask
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCES': 'gpu-1'})
+    old_without_digest = VideoTask(
+        id='old-no-digest', project_id='p', frame_id='f1', image_url='', prompt='Train one',
+        status='completed', video_url='video/old-1.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+    )
+    changed_media = VideoTask(
+        id='changed-media', project_id='p', frame_id='f2', image_url='', prompt='Train two',
+        status='completed', video_url='video/changed-2.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'different-reference-bytes')],
+    )
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', characters=[], scenes=[], props=[],
+        video_tasks=[old_without_digest, changed_media],
+        frames=[
+            StoryboardFrame(id='f1', scene_id='', video_prompt='Train one', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='old-no-digest'),
+            StoryboardFrame(id='f2', scene_id='', video_prompt='Train two', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='changed-media'),
+        ])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    client = TestClient(s.app)
+    response = client.post('/projects/p/xiangongyun/batch_preview', headers={'Authorization': 'Bearer actor'}, json={
+        'model': 'xiangongyun-h3-r2v', 'auto_shutdown': True,
+        'items': [dict(frame_id='f1', duration=5, resolution='768p', generation_mode='r2v'),
+                  dict(frame_id='f2', duration=5, resolution='768p', generation_mode='r2v')],
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    rows = {row['frame_id']: row for row in body['items']}
+    assert body['can_submit'] is True
+    assert rows['f1']['reusable'] is False and rows['f1']['will_generate'] is True
+    assert rows['f1']['reuse_evidence'] == 'missing'
+    assert rows['f1']['reuse_candidate_task_id'] == 'old-no-digest'
+    assert rows['f1']['reuse_candidate_video_url'] == 'video/old-1.mp4'
+    assert any(item['code'] == 'reuse_evidence_missing' for item in rows['f1']['warnings'])
+    assert rows['f1']['status'] == 'ready'
+    assert rows['f2']['reusable'] is False and rows['f2']['reuse_evidence'] == 'none'
+    assert rows['f2']['reuse_candidate_task_id'] is None
+
+
+def test_retaking_one_shot_preserves_other_selected_videos_and_old_candidates(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen.models import VideoTask
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + 'ENABLED': '1', prefix + 'ACTOR': 'actor',
+                  prefix + 'PROJECT': 'p', prefix + 'INSTANCE': 'gpu-1'})
+    s.provider.get_balance = s.forbidden
+    s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48, data_centers=[s.center])]
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.formal_48g_stocked_datacenters = lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    s.provider.formal_48g_stock_blocker = lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    done_one = VideoTask(
+        id='done-1', project_id='p', frame_id='f1', image_url='', prompt='Train one',
+        status='completed', video_url='video/done-1.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    done_three = VideoTask(
+        id='done-3', project_id='p', frame_id='f3', image_url='', prompt='Train three',
+        status='completed', video_url='video/done-3.mp4', duration=5, resolution='768p',
+        model='xiangongyun-h3-r2v', generation_mode='r2v', reference_image_urls=['ref.png'],
+        reference_media_digests=[reference_digest(b'fixture')],
+    )
+    project = Script.model_construct(
+        id='p', owner_user_id='actor', characters=[], scenes=[], props=[],
+        video_tasks=[done_one, done_three],
+        frames=[
+            StoryboardFrame(id='f1', scene_id='', video_prompt='Train one', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='done-1'),
+            StoryboardFrame(id='f2', scene_id='', video_prompt='Train two', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='old-2'),
+            StoryboardFrame(id='f3', scene_id='', video_prompt='Train three', rendered_image_url='ref.png',
+                            duration=5, selected_video_id='done-3'),
+        ])
+    s.pipeline.get_script.return_value = s.pipeline.read_committed_script.return_value = project
+    s.pipeline.commit_h3_batch_members.side_effect = lambda pid, _revision, tasks: project.video_tasks.extend(tasks)
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'retake.sqlite3')
+    client = TestClient(s.app)
+    response = client.post('/projects/p/xiangongyun/batch_generate', headers={'Authorization': 'Bearer actor'}, json={
+        'client_request_id': 'retake-2', 'auto_shutdown': True,
+        'items': [dict(frame_id='f2', duration=5, resolution='768p')],
+    })
+    assert response.status_code == 200, response.text
+    batch = response.json()['batch_id']
+    assert queue.get(batch)['total_count'] == 1
+    assert len(queue.get(batch)['task_ids']) == 1
+    assert len(project.video_tasks) == 3
+    created = next(task for task in project.video_tasks if task.id == queue.get(batch)['task_ids'][0])
+    assert created.frame_id == 'f2' and created.reference_media_digests == [reference_digest(b'fixture')]
+    assert {frame.id: frame.selected_video_id for frame in project.frames} == {
+        'f1': 'done-1', 'f2': 'old-2', 'f3': 'done-3'}
+    assert {task.id for task in project.video_tasks[:2]} == {'done-1', 'done-3'}

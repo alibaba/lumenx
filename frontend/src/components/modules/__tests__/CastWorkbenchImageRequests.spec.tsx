@@ -316,3 +316,36 @@ describe('Cast strict Studio image requests', () => {
         expect(listStudioAssetImageRequests(options())).toHaveLength(1);
     });
 });
+
+describe('Cast platform credit confirmation', () => {
+    it('shows the batch fee quote before submitting and sends the confirmed guard and pricing version', async () => {
+        localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
+        const quote = { definition: 'studio image request preview v1', asset_type: 'character', asset_id: 'shared',
+            generation_type: 'reference_sheet', batch_size: 2, provider: 'mulerouter', model: 'wan2.7-image', media_kind: 'image',
+            billing_source: 'platform_credits', estimate_status: 'available', pricing_version: 'price-cast',
+            platform_credits: { provider: 'mulerouter', model: 'wan2.7-image', media_kind: 'image', units: 2,
+                pricing_version: 'price-cast', credits_per_unit: 30, estimated_credits: 60, available_credits: 100 },
+            can_confirm: true, blocking_reasons: [], preview_guard: 'guard-cast' };
+        const realPosts = () => vi.mocked(appAccessFetch).mock.calls.filter(([url, init]) =>
+            init?.method === 'POST' && !String(url).endsWith('/preview'));
+        vi.mocked(appAccessFetch).mockImplementation(async (url, init) => {
+            if (init?.method === 'POST' && String(url).endsWith('/preview')) return response(quote);
+            const key = init?.method === 'POST' ? JSON.parse(String(init.body)).client_request_id : 'saved-request';
+            return response(wire(key));
+        });
+        page(); fireEvent.click(screen.getByRole('button', { name: /再生成/ }));
+        const dialog = await screen.findByRole('dialog', { name: '确认生图费用' });
+        expect(dialog).toHaveTextContent('30 积分 / 张 × 2 张');
+        expect(dialog).toHaveTextContent('本次预计扣除60 积分');
+        expect(dialog).toHaveTextContent('当前可用积分100');
+        expect(dialog).toHaveTextContent('price-cast');
+        expect(realPosts()).toHaveLength(0);
+        fireEvent.click(screen.getByRole('button', { name: '确认生成（扣 60 积分）' }));
+        await waitFor(() => expect(realPosts()).toHaveLength(1));
+        const previewBody = JSON.parse(String(vi.mocked(appAccessFetch).mock.calls
+            .find(([url, init]) => init?.method === 'POST' && String(url).endsWith('/preview'))![1]?.body));
+        const submitBody = JSON.parse(String(realPosts()[0][1]?.body));
+        expect(submitBody).toMatchObject({ client_request_id: previewBody.client_request_id,
+            preview_guard: 'guard-cast', expected_pricing_version: 'price-cast', batch_size: 2 });
+    });
+});

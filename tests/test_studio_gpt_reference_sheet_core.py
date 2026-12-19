@@ -1064,3 +1064,98 @@ def test_platform_gpt_image_requires_pricing_reserves_and_settles_platform_credi
         recovered = runtime.read_committed_script("p").asset_image_requests[0].platform_billing
         assert (recovered.status, recovered.settled_units) == ("settled", 2)
         assert len(transport["calls"]) == calls_after_generation
+
+
+def test_platform_gpt_image_preview_estimates_without_reserving_and_rechecks_price_and_guard(runtime, transport, monkeypatch, tmp_path):
+    import base64
+
+    monkeypatch.setenv("LUMENX_PLATFORM_ENABLED", "true")
+    monkeypatch.setenv("LUMENX_PLATFORM_DB_URL", f"sqlite:///{tmp_path / 'preview-billing-test.db'}")
+    monkeypatch.setenv("LUMENX_PLATFORM_CREDENTIALS_KEY", base64.urlsafe_b64encode(b"z" * 32).decode())
+    monkeypatch.setenv("LUMENX_PLATFORM_REGISTRATION_INVITE_REQUIRED", "false")
+    setup(runtime)
+    app = http.real_app(runtime)
+    platform = app.state.platform_service
+    alice = platform.register("alice", "a" * 12)
+    admin = platform.register("admin", "b" * 12, role="admin")
+    runtime.scripts["p"].owner_user_id = alice["id"]
+    runtime._commit_storage("projects.json")
+    with TestClient(app) as client:
+        configure(app, "http")
+        headers = {"Authorization": "Bearer " + platform.login("alice", "a" * 12)["access_token"]}
+        preview_path = "/projects/p/asset_image_requests/preview"
+        submit_path = "/projects/p/asset_image_requests"
+        body = raw(client_request_id="gpt-preview-ok")
+
+        unpriced = client.post(preview_path, headers=headers, json=body)
+        assert unpriced.status_code == 200, unpriced.text
+        data = unpriced.json()
+        assert data["billing_source"] == "platform_credits"
+        assert data["estimate_status"] == "pricing_unavailable"
+        assert data["can_confirm"] is False
+        assert data["platform_credits"] is None
+        assert [reason["code"] for reason in data["blocking_reasons"]] == ["pricing_unavailable"]
+
+        platform.set_media_pricing(admin, "mulerouter", "gpt-image-2", "image", 30, "2026-12.1")
+        empty = client.post(preview_path, headers=headers, json=body)
+        assert empty.status_code == 200, empty.text
+        empty_data = empty.json()
+        assert empty_data["estimate_status"] == "available"
+        assert empty_data["platform_credits"] == {
+            "provider": "mulerouter", "model": "gpt-image-2", "media_kind": "image", "units": 2,
+            "credits_per_unit": 30, "estimated_credits": 60, "pricing_version": "2026-12.1",
+            "available_credits": 0,
+        }
+        assert empty_data["can_confirm"] is False
+        assert [reason["code"] for reason in empty_data["blocking_reasons"]] == ["insufficient_credits"]
+        assert platform.credit_balance(alice)["available_credits"] == 0
+
+        platform.grant_credits(admin, alice["id"], 100, "trial", "gpt-preview-grant")
+        ready = client.post(preview_path, headers=headers, json=body)
+        assert ready.status_code == 200, ready.text
+        ready_data = ready.json()
+        assert ready_data["can_confirm"] is True and ready_data["pricing_version"] == "2026-12.1"
+        assert ready_data["platform_credits"]["available_credits"] == 100
+        assert not runtime.read_committed_script("p").asset_image_requests
+        assert not transport["calls"]
+        assert platform.credit_balance(alice)["available_credits"] == 100
+
+        confirmed = raw(client_request_id="gpt-preview-ok",
+                        expected_pricing_version=ready_data["pricing_version"],
+                        preview_guard=ready_data["preview_guard"])
+        platform.set_media_pricing(admin, "mulerouter", "gpt-image-2", "image", 40, "2026-12.2")
+        changed_price = client.post(submit_path, headers=headers, json=confirmed)
+        assert changed_price.status_code == 422, changed_price.text
+        assert changed_price.json()["detail"] == "studio_image_pricing_changed"
+        assert not runtime.read_committed_script("p").asset_image_requests
+        assert platform.credit_balance(alice)["available_credits"] == 100
+        assert not transport["calls"]
+
+        repriced = client.post(preview_path, headers=headers, json=body)
+        assert repriced.status_code == 200, repriced.text
+        repriced_data = repriced.json()
+        assert repriced_data["pricing_version"] == "2026-12.2"
+        assert repriced_data["platform_credits"]["estimated_credits"] == 80
+        confirmed = raw(client_request_id="gpt-preview-ok",
+                        expected_pricing_version=repriced_data["pricing_version"],
+                        preview_guard=repriced_data["preview_guard"])
+        stale = client.post(submit_path, headers=headers, json=raw(
+            client_request_id="gpt-preview-ok", prompt="Different prompt",
+            expected_pricing_version=repriced_data["pricing_version"],
+            preview_guard=repriced_data["preview_guard"]))
+        assert stale.status_code == 422, stale.text
+        assert stale.json()["detail"] == "studio_image_preview_stale"
+
+        queue_images(transport, "http", count=2)
+        accepted = client.post(submit_path, headers=headers, json=confirmed)
+        assert accepted.status_code == 200, accepted.text
+        saved = runtime.read_committed_script("p").asset_image_requests[0]
+        assert saved.platform_billing is not None
+        assert saved.platform_billing.status == "settled"
+        assert saved.platform_billing.reserved_units == 2
+        assert platform.credit_balance(alice)["available_credits"] == 20
+        calls_after_generation = len(transport["calls"])
+        replayed = client.post(submit_path, headers=headers, json=confirmed)
+        assert replayed.status_code == 200
+        assert len(transport["calls"]) == calls_after_generation
+        assert platform.credit_balance(alice)["available_credits"] == 20

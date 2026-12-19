@@ -48,6 +48,7 @@ vi.mock('@/lib/api', async importOriginal => {
 beforeEach(() => {
     vi.clearAllMocks();
     window.location.hash = '#/workspace';
+    localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
     useProjectStore.setState({ projects: [], seriesList: [], currentProject: null, currentSeries: null, readWatermarks: {}, runningOps: {} });
     vi.mocked(api.getProjects).mockResolvedValue([]);
     vi.mocked(api.listSeries).mockResolvedValue([]);

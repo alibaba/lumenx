@@ -3,13 +3,15 @@
 import { useTranslations } from 'next-intl';
 import type { useStudioAssetImageRequests } from '@/lib/useStudioAssetImageRequests';
 import PreviewImage from './preview/PreviewImage';
+import StudioImageFeeConfirmation from './StudioImageFeeConfirmation';
 
 /** Read-only presentation; the existing hook retains all request and journal ownership. */
 export default function StudioImageRequestResults({ requests }: { requests: ReturnType<typeof useStudioAssetImageRequests> }) {
     const t = useTranslations('castWorkbench');
     const recovery = useTranslations('assetRecovery');
-    if (!requests.results.length && !requests.readFailed && !requests.submitFailed) return null;
-    return <section aria-label={t('requestResults')} className="rounded-lg border border-glass-border bg-glass p-3 text-xs space-y-2">
+    const feeConfirmation = <StudioImageFeeConfirmation requests={requests} />;
+    if (!requests.results.length && !requests.readFailed && !requests.submitFailed) return feeConfirmation;
+    return <>{feeConfirmation}<section aria-label={t('requestResults')} className="rounded-lg border border-glass-border bg-glass p-3 text-xs space-y-2">
         <div className="flex justify-between items-center gap-2">
             <span>{t('requestResults')}</span>
             <button onClick={() => { void requests.refresh(); }} disabled={requests.reading} className="text-primary disabled:opacity-40">{t('requestRead')}</button>
@@ -41,5 +43,5 @@ export default function StudioImageRequestResults({ requests }: { requests: Retu
         {requests.readFailed && <p role="status">{recovery('readFailed')}</p>}
         {requests.submitFailed && <p role="status">{t('requestNotSubmitted')}</p>}
         {requests.readbackFailed && <p role="status">{t('requestReadbackFailed')}</p>}
-    </section>;
+    </section></>;
 }

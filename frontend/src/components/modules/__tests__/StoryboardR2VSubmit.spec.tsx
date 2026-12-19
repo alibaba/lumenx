@@ -455,17 +455,32 @@ describe('StoryboardR2V video submit readback', () => {
             capability: { formal_48g: true, personal_formal_48g: true, contract_configured: true,
                 admission_open: true, reservation_blocked: false },
         } : enriched(ack([savedFrame], initial.id, initial.revision)) }));
-        vi.mocked(axios.post).mockResolvedValue({ data: { batch_id: 'formal-batch', task_ids: [], total_count: 1 } });
+        vi.mocked(axios.post).mockImplementation(async (url) => ({
+            data: String(url).endsWith('/batch_preview') ? {
+                project_id: initial.id, definition: 'H3 48G formal batch preview v1', formal_48g: true,
+                formal_mode: 'personal', model: 'xiangongyun-h3-r2v', can_submit: true,
+                selected_shot_count: 1, selected_generate_count: 1, selected_reuse_count: 0,
+                all_shots_count: 1, selected_duration_sec: 15, all_shots_duration_sec: 15,
+                items: [{ frame_id: 'f1', status: 'ready', duration: 15, resolution: '768p', prompt: 'Toy train',
+                    reference_count: 1, reference_urls: ['uploads/storyboard.png'], reasons: [], warnings: [],
+                    reusable: false, regenerate: false, will_generate: true, reuse_evidence: 'none',
+                    reuse_task_id: null, reuse_video_url: null, reuse_candidate_task_id: null, reuse_candidate_video_url: null }],
+                blocking_reasons: [], capacity: { limit: 2, active_batches: 0 },
+                billing: { platform_credits: null, gpu_billing: 'separate', note: 'GPU 费用单列' },
+            } : { batch_id: 'formal-batch', task_ids: [], total_count: 1 },
+        }));
+        const batchPosts = () => vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/batch_generate'));
         renderPage({ ...initial, workflow_mode: 'r2v', frames: [savedFrame] });
         fireEvent.click(await screen.findByRole('button', { name: 'open H3 batch' }));
-        expect(axios.post).not.toHaveBeenCalled();
+        expect(batchPosts()).toHaveLength(0);
         const submit = screen.getByRole('button', { name: /提交 H3 48G 批次/ });
         await waitFor(() => expect(submit).toBeEnabled());
         fireEvent.click(submit);
-        expect(axios.post).toHaveBeenCalledExactlyOnceWith(`${base}/batch_generate`, expect.objectContaining({
+        await waitFor(() => expect(batchPosts()).toHaveLength(1));
+        expect(batchPosts()[0]).toEqual([`${base}/batch_generate`, expect.objectContaining({
             formal_mode: 'personal', instance_id: 'my-gpu', auto_shutdown: true,
-            items: [expect.objectContaining({ duration: 15, resolution: '768p', generation_mode: 'r2v' })],
-        }));
+            items: [expect.objectContaining({ duration: 5, resolution: '768p', generation_mode: 'r2v' })],
+        })]);
     });
     it.each([false, true])('follows the original staging receipt through release (ambiguous POST: %s)', async (ambiguous) => {
         localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');

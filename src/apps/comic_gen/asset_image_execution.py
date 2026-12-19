@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import json
 import time
 import logging
 from pathlib import Path
@@ -28,6 +29,7 @@ from ...models.wan27_image_http import _POLL_ATTEMPTS, _POLL_INTERVAL_SECONDS
 from ...models.mulerouter import POLL_INTERVAL, MAX_WAIT
 from ...models.provider_media_runtime import bind_media_runtime_authority, resolve_media_runtime_authority, mulerun_routes_from_snapshot
 from ...core.compute_billing import current_compute_billing
+from ..platform.service import PlatformError
 from ...core.provider_credentials import current_provider_credential
 from ...utils import media_versions
 from ...utils.private_media_directory import OwnedPrivateMediaDirectory
@@ -100,6 +102,8 @@ class AssetImageRequestCommand(BaseModel):
     watermark: bool = False
     expected_revision: int | None = Field(default=None, ge=0)
     composition_data: dict | None = None
+    expected_pricing_version: str | None = None
+    preview_guard: str | None = None
 
     @model_validator(mode='after')
     def _channel(self):
@@ -416,6 +420,145 @@ class StudioAssetImageService:
             for parent in owner.asset_image_requests
         ))
 
+    def _runtime_binding(self, context, image_contract_version):
+        pipeline = self.pipeline
+        if pipeline.runtime_environment is None:
+            raise ValueError('studio_image_runtime_environment_required')
+        contract_options = ({'image_contract_version': image_contract_version}
+                            if image_contract_version is not None else {})
+        runtime = pipeline.runtime_environment
+        binding_options = {}
+        byok_identity = None
+        billing = current_compute_billing() or {}
+        if billing.get('mode') == 'byok':
+            if context['options']['model_name'] not in STUDIO_GPT_IMAGE_MODELS:
+                raise ValueError('studio_image_byok_model_unsupported')
+            personal = current_provider_credential('mulerouter')
+            actor = billing.get('actor') or {}
+            if not personal or not actor.get('id') or not personal.get('credential_ref') or not personal.get('secret', '').strip():
+                raise ValueError('studio_image_byok_mulerouter_required')
+            byok_identity = [actor['id'], personal['credential_ref']]
+            runtime = self._personal_image_runtime(runtime, personal['secret'])
+        if image_contract_version in (None, *GPT_IMAGE2_EDIT_CONTRACT_VERSIONS):
+            snapshot = dict(runtime.snapshot())
+            routes = mulerun_routes_from_snapshot(snapshot)
+            if (routes.studio_site != 'mulerouter'
+                    or (snapshot.get('MULEROUTER_SITE') or 'mulerouter').strip().lower() != 'mulerouter'
+                    or (snapshot.get('MULEROUTER_API_KEY', '').strip()
+                        and routes.studio_base_url != 'https://api.mulerouter.ai')):
+                raise ValueError('studio_gpt_image_runtime_not_supported')
+            runtime = RuntimeEnvironment(snapshot)
+            binding_options = {'mulerun_routes': routes, 'mulerun_profile_home': snapshot.get('LUMENX_MULERUN_HOME') or None}
+        return runtime, contract_options, binding_options, byok_identity, billing
+
+    @staticmethod
+    def _preview_guard(root_kind, root_id, command, context):
+        root = context.get('root_identity')
+        payload = {
+            'root_kind': root_kind, 'root_id': root_id,
+            'command': command.model_dump(exclude={'client_request_id', 'preview_guard', 'expected_pricing_version'}),
+            'expected': context.get('expected'),
+            'options': context.get('options'),
+            'dependency': context.get('dependency'),
+            'root_revision': getattr(root, 'revision', None),
+            'root_updated_at': getattr(root, 'updated_at', None),
+        }
+        payload = json.loads(json.dumps(payload, default=lambda value: getattr(value, 'value', str(value))))
+        return fingerprint_request(payload, entrypoint='studio.image.preview.v1')
+
+    def preview(self, root_kind: str, root_id: str, command: AssetImageRequestCommand) -> dict:
+        """Read-only estimate and guard for one Studio image request; never writes or reserves."""
+        self._validate_root(root_kind, root_id)
+        command = AssetImageRequestCommand.model_validate(command.model_dump(exclude_unset=True))
+        pipeline = self.pipeline
+        with pipeline._save_lock:
+            pipeline.assert_storage_available()
+            context, intent, image_contract_version = self._prepare(root_kind, root_id, command)
+            runtime, contract_options, binding_options, _, billing = self._runtime_binding(
+                context, image_contract_version)
+            guard = self._preview_guard(root_kind, root_id, command, context)
+            with bind_media_runtime_authority(
+                runtime, pipeline._provider_credential_store,
+                image_intent=intent, **contract_options, **binding_options,
+            ) as authority:
+                provider = authority.scope.provider
+                provider_model = authority.provider_model_id
+        billed_providers = billing.get('media_billing_providers')
+        if billed_providers is None:
+            billed_providers = frozenset({'mulerouter'})
+        blocking_reasons = []
+        platform_credits = None
+        pricing_version = None
+        estimate_status = 'not_platform_billed'
+        billing_source = 'not_platform_billed'
+        can_confirm = True
+        if billing.get('mode') == 'byok':
+            billing_source = estimate_status = 'byok'
+        elif billing.get('mode') == 'platform_credits' and provider in billed_providers:
+            billing_source = 'platform_credits'
+            if not (billing.get('actor') or {}).get('id'):
+                estimate_status = 'account_required'
+                can_confirm = False
+                blocking_reasons.append({
+                    'code': 'platform_account_required',
+                    'message': '预览平台积分费用需要登录平台账号',
+                })
+            else:
+                estimator = billing.get('media_estimate')
+                estimate = None
+                if callable(estimator):
+                    try:
+                        estimate = estimator(provider, provider_model, 'image', command.batch_size)
+                    except PlatformError as exc:
+                        if exc.code != 'pricing_unavailable':
+                            raise
+                if estimate is None:
+                    estimate_status = 'pricing_unavailable'
+                    can_confirm = False
+                    blocking_reasons.append({
+                        'code': 'pricing_unavailable',
+                        'message': '平台图像模型尚未配置积分单价，请联系管理员',
+                    })
+                if estimate is not None:
+                    balance_cb = billing.get('credit_balance')
+                    available_credits = balance_cb() if callable(balance_cb) else None
+                    pricing_version = estimate.get('pricing_version')
+                    platform_credits = {
+                        'provider': provider,
+                        'model': provider_model,
+                        'media_kind': 'image',
+                        'units': estimate.get('units', command.batch_size),
+                        'credits_per_unit': estimate.get('credits_per_unit'),
+                        'estimated_credits': estimate.get('estimated_credits'),
+                        'pricing_version': pricing_version,
+                        'available_credits': available_credits,
+                    }
+                    estimate_status = 'available'
+                    if (available_credits is not None and estimate.get('estimated_credits') is not None
+                            and available_credits < estimate['estimated_credits']):
+                        can_confirm = False
+                        blocking_reasons.append({
+                            'code': 'insufficient_credits',
+                            'message': '平台算力积分不足，请先补充积分或切换为个人凭证',
+                        })
+        return {
+            'definition': 'studio image request preview v1',
+            'asset_type': command.asset_type,
+            'asset_id': command.asset_id,
+            'generation_type': command.generation_type,
+            'batch_size': command.batch_size,
+            'provider': provider,
+            'model': provider_model,
+            'media_kind': 'image',
+            'billing_source': billing_source,
+            'estimate_status': estimate_status,
+            'platform_credits': platform_credits,
+            'pricing_version': pricing_version,
+            'can_confirm': can_confirm,
+            'blocking_reasons': blocking_reasons,
+            'preview_guard': guard,
+        }
+
     def _admit(self, root_kind, root_id, command, *, prepared_context=None, character_all_context=None) -> AssetImageAdmission:
         self._validate_root(root_kind, root_id)
         # Revalidate mutable caller objects; retain raw field presence for replay.
@@ -456,38 +599,16 @@ class StudioAssetImageService:
                 if command.asset_type != 'storyboard_frame':
                     pipeline._check_asset_image(context)
                 intent, image_contract_version = self._intent_from_context(context, command)
+            if (command.preview_guard is not None
+                    and command.preview_guard != self._preview_guard(root_kind, root_id, command, context)):
+                raise ValueError('studio_image_preview_stale')
             root, target, owner_object, live_owner = self._acceptance_target(context)
             if context['key'] in getattr(pipeline, '_asset_image_runs', {}):
                 raise StorageConflictError('studio_image_target_busy')
             if command.asset_type == 'storyboard_frame' and (root_id, command.asset_id) in getattr(pipeline, '_storyboard_image_runs', {}):
                 raise StorageConflictError('studio_image_target_busy')
-            if pipeline.runtime_environment is None:
-                raise ValueError('studio_image_runtime_environment_required')
-            contract_options = ({'image_contract_version': image_contract_version}
-                                if image_contract_version is not None else {})
-            runtime = pipeline.runtime_environment
-            binding_options = {}
-            byok_identity = None
-            billing = current_compute_billing() or {}
-            if billing.get('mode') == 'byok':
-                if context['options']['model_name'] not in STUDIO_GPT_IMAGE_MODELS:
-                    raise ValueError('studio_image_byok_model_unsupported')
-                personal = current_provider_credential('mulerouter')
-                actor = billing.get('actor') or {}
-                if not personal or not actor.get('id') or not personal.get('credential_ref') or not personal.get('secret', '').strip():
-                    raise ValueError('studio_image_byok_mulerouter_required')
-                byok_identity = [actor['id'], personal['credential_ref']]
-                runtime = self._personal_image_runtime(runtime, personal['secret'])
-            if image_contract_version in (None, *GPT_IMAGE2_EDIT_CONTRACT_VERSIONS):
-                snapshot = dict(runtime.snapshot())
-                routes = mulerun_routes_from_snapshot(snapshot)
-                if (routes.studio_site != 'mulerouter'
-                        or (snapshot.get('MULEROUTER_SITE') or 'mulerouter').strip().lower() != 'mulerouter'
-                        or (snapshot.get('MULEROUTER_API_KEY', '').strip()
-                            and routes.studio_base_url != 'https://api.mulerouter.ai')):
-                    raise ValueError('studio_gpt_image_runtime_not_supported')
-                runtime = RuntimeEnvironment(snapshot)
-                binding_options = {'mulerun_routes': routes, 'mulerun_profile_home': snapshot.get('LUMENX_MULERUN_HOME') or None}
+            runtime, contract_options, binding_options, byok_identity, billing = self._runtime_binding(
+                context, image_contract_version)
             media = []
             if image_contract_version in (*GPT_IMAGE2_EDIT_CONTRACT_VERSIONS, WAN27_IMAGE_EDIT_CONTRACT_VERSION, QWEN20_IMAGE_EDIT_CONTRACT_VERSION):
                 reference_image_url = context['reference_image_url']
@@ -542,6 +663,17 @@ class StudioAssetImageService:
             billed_providers = billing.get('media_billing_providers')
             if billed_providers is None:
                 billed_providers = frozenset({'mulerouter'})
+            if command.expected_pricing_version is not None:
+                if not (billing.get('mode') == 'platform_credits' and media_reserve
+                        and authority.scope.provider in billed_providers):
+                    raise ValueError('studio_image_preview_stale')
+                estimator = billing.get('media_estimate')
+                if not callable(estimator):
+                    raise ValueError('studio_image_pricing_changed')
+                estimate = estimator(authority.scope.provider, authority.provider_model_id,
+                                     'image', command.batch_size)
+                if estimate.get('pricing_version') != command.expected_pricing_version:
+                    raise ValueError('studio_image_pricing_changed')
             if (billing.get('mode') == 'platform_credits' and media_reserve
                     and authority.scope.provider in billed_providers):
                 reservation_key = 'studio-image-' + hashlib.sha256(

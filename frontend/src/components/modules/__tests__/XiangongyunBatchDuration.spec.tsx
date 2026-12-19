@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
-import { api, type XiangongyunBatchStatus, type XiangongyunServerStatusResponse } from '@/lib/api';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api, type XiangongyunBatchPreviewResponse, type XiangongyunBatchStatus, type XiangongyunServerStatusResponse } from '@/lib/api';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import XiangongyunBatchBar from '../storyboard-r2v/XiangongyunBatchBar';
 
@@ -20,6 +20,19 @@ const formalStatus = {
 const formalResponse = {
     batch_id: 'formal-batch', instance_id: null, total_count: 1, task_ids: ['t1'], tasks: [], status: 'queued',
 };
+const formalPreview: XiangongyunBatchPreviewResponse = {
+    project_id: 'formal-p', definition: 'H3 48G formal batch preview v1', formal_48g: true, formal_mode: 'pool',
+    model: 'xiangongyun-h3-r2v', can_submit: true, selected_shot_count: 1,
+    selected_generate_count: 1, selected_reuse_count: 0, all_shots_count: 2,
+    selected_duration_sec: 5, all_shots_duration_sec: 10,
+    items: [{
+        frame_id: 'a', status: 'ready', duration: 5, resolution: '768p', prompt: 'Toy train',
+        reference_count: 1, reference_urls: ['uploads/selected.png'], reasons: [],
+        reusable: false, regenerate: false, will_generate: true, reuse_task_id: null, reuse_video_url: null,
+    }],
+    blocking_reasons: [], capacity: { limit: 1, active_batches: 0 },
+    billing: { platform_credits: null, gpu_billing: 'separate', note: 'H3 48G 由仙宫云按实例实际使用计费；本预览不将平台积分或 GPU 费用估算为确定金额。' },
+};
 const formalButton = () => screen.getByRole('button', { name: /提交 H3 48G 批次/ });
 const refreshStatus = () => fireEvent.click(screen.getByTitle('刷新服务器状态'));
 const formalStorageKey = `h3-formal-48g-pending:${JSON.stringify(['local', 'formal-p'])}`;
@@ -31,6 +44,10 @@ function formalBatch(overrides: Partial<XiangongyunBatchStatus> = {}): Xiangongy
         current_step: '完成', release_status: 'released', completed_count: 1, total_count: 1, ...overrides,
     };
 }
+
+beforeEach(() => {
+    vi.spyOn(api, 'previewXiangongyunBatch').mockResolvedValue(formalPreview);
+});
 
 afterEach(() => {
     sessionStorage.removeItem(formalStorageKey);
@@ -378,4 +395,127 @@ it('tracks multiple concurrent formal batches in one project and allows a disjoi
     })));
     expect(screen.getByText('镜头 1 生成中')).toBeVisible();
     expect(screen.getAllByText(/等待兼容的 H3 算力/)).toHaveLength(2);
+});
+
+
+it('shows the formal preview plan and blocks submission when preview finds a problem', async () => {
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue(formalStatus);
+    const preview = vi.spyOn(api, 'previewXiangongyunBatch').mockResolvedValue({
+        ...formalPreview,
+        can_submit: false,
+        items: [{
+            ...formalPreview.items[0],
+            status: 'blocked',
+            reference_count: 0,
+            reference_urls: [],
+            reasons: [{ code: 'reference_required', message: 'H3 48G 需要为每个镜头保存一张参考图' }],
+        }],
+        blocking_reasons: [{ code: 'capacity_blocked', message: 'H3 原批次尚未终结并确认释放' }],
+    });
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} />);
+    expect(await screen.findByText('存在阻塞项')).toBeVisible();
+    expect(screen.getByText(/本次 5 秒/)).toBeVisible();
+    expect(screen.getByText(/全片 2 镜 · 10 秒/)).toBeVisible();
+    expect(screen.getAllByText(/需要为每个镜头保存一张参考图/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/H3 原批次尚未终结并确认释放/)).toBeVisible();
+    expect(screen.getByText(/不将平台积分或 GPU 费用估算为确定金额/)).toBeVisible();
+    expect(formalButton()).toBeDisabled();
+    expect(preview).toHaveBeenCalledWith('formal-p', expect.objectContaining({
+        model: 'xiangongyun-h3-r2v', auto_shutdown: true,
+        items: [expect.objectContaining({ frame_id: 'a', duration: 5, resolution: '768p' })],
+    }));
+});
+
+
+it('reuses matching completed shots and submits only an explicitly retaken shot', async () => {
+    const status = vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
+        ...formalStatus, capability: { ...formalStatus.capability, concurrency_limit: 5 },
+    });
+    const shots = [
+        { id: 'a', prompt: 'Toy train', t2iImageUrl: 'uploads/selected.png' },
+        { id: 'b', prompt: 'Snow day', t2iImageUrl: 'uploads/second.png' },
+    ];
+    const preview = vi.spyOn(api, 'previewXiangongyunBatch').mockImplementation(async (_projectId, payload) => {
+        const regenerate = payload.regenerate_frame_ids ?? [];
+        const items = shots.map(shot => {
+            const reused = shot.id === 'a' && !regenerate.includes('a');
+            return {
+                frame_id: shot.id, status: reused ? 'reused' as const : 'ready' as const,
+                duration: 5, resolution: '768p', prompt: shot.prompt, reference_count: 1,
+                reference_urls: [shot.t2iImageUrl], reasons: [], reusable: shot.id === 'a',
+                regenerate: regenerate.includes(shot.id), will_generate: !reused,
+                reuse_task_id: shot.id === 'a' ? 'done-a' : null,
+                reuse_video_url: shot.id === 'a' ? 'video/done-a.mp4' : null,
+            };
+        });
+        const generateCount = items.filter(item => item.will_generate).length;
+        return {
+            ...formalPreview,
+            selected_shot_count: 2, selected_generate_count: generateCount,
+            selected_reuse_count: 2 - generateCount, can_submit: generateCount > 0,
+            items,
+        };
+    });
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue({
+        ...formalResponse, total_count: 2, task_ids: ['t1', 't2'],
+    });
+    const first = renderWithIntl(<XiangongyunBatchBar {...formalProps} selectedShotIds={['a', 'b']} shots={shots}
+        resolveShotSettings={() => ({ duration: 5, resolution: '1080p' })} />);
+    expect(await screen.findByText('复用已完成结果')).toBeVisible();
+    expect(screen.getByText(/本次生成 1 镜，复用 1 镜/)).toBeVisible();
+    expect(screen.getByText(/原任务 done-a/)).toBeVisible();
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        items: [expect.objectContaining({ frame_id: 'b', reference_image_urls: ['uploads/second.png'] })],
+    })));
+    expect(submit.mock.calls[0][1].items.map(item => item.frame_id)).toEqual(['b']);
+    expect(preview).toHaveBeenLastCalledWith('formal-p', expect.objectContaining({ regenerate_frame_ids: [] }));
+    first.unmount();
+
+    submit.mockClear();
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} selectedShotIds={['a', 'b']} shots={shots}
+        resolveShotSettings={() => ({ duration: 5, resolution: '1080p' })} />);
+    await screen.findByText('复用已完成结果');
+    fireEvent.click(screen.getByRole('button', { name: '重拍' }));
+    await waitFor(() => expect(preview).toHaveBeenLastCalledWith('formal-p', expect.objectContaining({ regenerate_frame_ids: ['a'] })));
+    expect(await screen.findByText('重拍（保留旧候选）')).toBeVisible();
+    await waitFor(() => expect(formalButton()).toBeEnabled());
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0][1].items.map(item => item.frame_id)).toEqual(['a', 'b']);
+    status.mockRestore();
+});
+
+it('asks for a manual choice when an old result lacks media version evidence', async () => {
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue(formalStatus);
+    vi.spyOn(api, 'previewXiangongyunBatch').mockResolvedValue({
+        ...formalPreview,
+        can_submit: true,
+        selected_generate_count: 1,
+        selected_reuse_count: 0,
+        items: [{
+            ...formalPreview.items[0],
+            status: 'ready',
+            reusable: false,
+            will_generate: true,
+            reuse_evidence: 'missing',
+            reuse_task_id: null,
+            reuse_video_url: null,
+            reuse_candidate_task_id: 'old-a',
+            reuse_candidate_video_url: 'video/old-a.mp4',
+            warnings: [{
+                code: 'reuse_evidence_missing',
+                message: '旧结果缺少素材版本证据，未自动复用；保留旧版本请取消选择该镜头，重拍请保持选中',
+            }],
+        }],
+    });
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue(formalResponse);
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} />);
+    expect(await screen.findByText('待人工选择（保留旧版或重拍）')).toBeVisible();
+    expect(screen.getByText(/旧结果缺少素材版本证据/)).toBeVisible();
+    await waitFor(() => expect(formalButton()).toBeEnabled());
+    fireEvent.click(formalButton());
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        items: [expect.objectContaining({ frame_id: 'a' })],
+    })));
 });

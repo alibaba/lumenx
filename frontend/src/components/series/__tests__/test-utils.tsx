@@ -14,7 +14,6 @@ function IntlTestProvider({ children }: { children: ReactNode }) {
 }
 
 export function renderWithIntl(ui: ReactElement, options?: Omit<RenderOptions, "wrapper">) {
-    window.localStorage.setItem("lumenx_platform_token", "ui-test-platform-session");
     vi.spyOn(platformApi, "me").mockResolvedValue({
         id: "ui-test-user",
         username: "ui-test-user",

@@ -5,8 +5,8 @@ import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, subscribeRuntimeEnv
 import { readProjectOnce } from '@/lib/projectReadback';
 import type { ImageVariant, Project } from '@/store/projectStore';
 import type { StudioAssetImageRequest } from '@/lib/studioAssetImageContract';
-import { listStudioAssetImageRequests, readStudioAssetImageRequestReceipt, resolveStudioAssetImageRequest, dismissStudioAssetImageRequest,
-    isStudioFullBodyEditRequest, isStudioGptImageModel, isStudioWanImageModel, isStudioQwenImageModel, storyboardImageRetentionProof, submitStudioAssetImageRequest, type StoredStudioAssetImageRequest, type StudioAssetImageReadResult, type StudioAssetImageRequestInput } from '@/lib/studioAssetImageRequest';
+import { listStudioAssetImageRequests, previewStudioAssetImageRequest, readStudioAssetImageRequestReceipt, resolveStudioAssetImageRequest, dismissStudioAssetImageRequest,
+    isStudioFullBodyEditRequest, isStudioGptImageModel, isStudioWanImageModel, isStudioQwenImageModel, storyboardImageRetentionProof, submitStudioAssetImageRequest, type StoredStudioAssetImageRequest, type StudioAssetImagePreview, type StudioAssetImageReadResult, type StudioAssetImageRequestBody, type StudioAssetImageRequestInput } from '@/lib/studioAssetImageRequest';
 
 type AssetKind = 'character' | 'scene' | 'prop' | 'storyboard_frame';
 type ImageChannel = 'reference_sheet' | 'full_body' | 'three_view' | 'headshot' | 'image';
@@ -60,8 +60,9 @@ type Options = { kind: AssetKind | null; channel?: ImageChannel; open: boolean; 
     /** Derived-image draft edits must invalidate readback even if their values later return. */
     isDerivedImageReadbackCurrent?: (result: StudioAssetImageReadResult, snapshot?: Project) => boolean;
 };
-type View = { token: object; results: StudioAssetImageReadResult[]; reading: boolean; submitting: boolean; readFailed: boolean; readbackFailed: boolean; submitFailed: boolean };
-const initial = (token: object): View => ({ token, results: [], reading: false, submitting: false, readFailed: false, readbackFailed: false, submitFailed: false });
+type View = { token: object; results: StudioAssetImageReadResult[]; reading: boolean; submitting: boolean; readFailed: boolean; readbackFailed: boolean; submitFailed: boolean; previewNotice: string | null };
+type FeeConfirmation = { token: object; lease: object; preview: StudioAssetImagePreview; input: StudioAssetImageRequestInput; requestId: string; resolve: (confirmed: boolean) => void };
+const initial = (token: object): View => ({ token, results: [], reading: false, submitting: false, readFailed: false, readbackFailed: false, submitFailed: false, previewNotice: null });
 const terminal = (result: StudioAssetImageReadResult) => result.status === 'confirmed' && (result.receipt?.request.members.every(m => m.status === 'completed' || m.status === 'cancelled') ?? false);
 const pending = (result: StudioAssetImageReadResult) => result.status === 'confirmed' && (result.receipt?.request.members.some(m => m.status === 'pending' || m.status === 'processing') ?? false);
 // Known recovery work remains unconfirmed in the UI while its original receipt is observed.
@@ -138,6 +139,14 @@ export function useStudioAssetImageRequests({ kind, channel = kind === 'characte
     const exchanges = useRef({ next: 0, accepted: new Map<string, { lease: object; order: number }>() });
     const frameRecovery = useRef({ lease: null as object | null, blocked: new Set<string>(), kept: new Map<string, string>() });
     const [view, setView] = useState<View>(() => initial(token));
+    const [feeConfirmation, setFeeConfirmation] = useState<FeeConfirmation | null>(null);
+    const feeConfirmationRef = useRef<FeeConfirmation | null>(null);
+    const settleFeeConfirmation = useCallback((confirmed: boolean) => {
+        const pending = feeConfirmationRef.current;
+        feeConfirmationRef.current = null;
+        setFeeConfirmation(null);
+        pending?.resolve(confirmed);
+    }, []);
     const current = view.token === token ? view : initial(token);
     const visible = useRef(current.results);
     visible.current = current.results;
@@ -370,8 +379,11 @@ export function useStudioAssetImageRequests({ kind, channel = kind === 'characte
         lifecycle.current = lease;
         frameRecovery.current = { lease, blocked: new Set(), kept: new Map() };
         void refresh(false);
-        return () => { if (lifecycle.current === lease) lifecycle.current = null; };
-    }, [refresh]);
+        return () => {
+            if (feeConfirmationRef.current?.lease === lease) settleFeeConfirmation(false);
+            if (lifecycle.current === lease) lifecycle.current = null;
+        };
+    }, [refresh, settleFeeConfirmation]);
     useEffect(() => {
         if (current.reading || current.submitting || !current.results.some(shouldObserve)) return;
         const timer = setTimeout(() => { void refresh(false); }, 2500);
@@ -392,7 +404,7 @@ export function useStudioAssetImageRequests({ kind, channel = kind === 'characte
         } finally { if (reading.current === lease) reading.current = null; patch({ reading: false }, lease); }
     }, [live, environment, projectId, canKeepResult, frameProof, patch, consume]);
     const submit = useCallback(async (input: StudioAssetImageRequestInput, isCurrent?: () => boolean,
-        onCreated?: (journal: StoredStudioAssetImageRequest) => void) => {
+        onCreated?: (journal: StoredStudioAssetImageRequest) => void, options?: { idFactory?: () => string }) => {
         const lease = lifecycle.current;
         if (!lease || !live(lease) || !environment || !projectId || submitting.current === lease) return;
         if (!matchesTarget(input)) { patch({ submitFailed: true }, lease); return; }
@@ -402,12 +414,54 @@ export function useStudioAssetImageRequests({ kind, channel = kind === 'characte
         }
         submitting.current = lease;
         const order = ++exchanges.current.next;
-        patch({ submitting: true, submitFailed: false }, lease);
-        try { await consume([await submitStudioAssetImageRequest({ environment, rootKind: 'project', rootId: projectId, input,
-            isCurrent: () => live(lease) && (!isCurrent || isCurrent()), onCreated })], lease, order); }
-        catch { patch({ submitFailed: true }, lease); }
+        const requestId = options?.idFactory ? options.idFactory() : `studio-${crypto.randomUUID()}`;
+        let confirmedQuote = false;
+        patch({ submitting: true, submitFailed: false, previewNotice: null }, lease);
+        try {
+            let submissionInput = input;
+            // Platform credits always carry the platform bearer token appended by appAccessFetch.
+            // Without it this browser cannot submit a platform-paid request; admission remains authoritative.
+            const platformBilling = typeof window !== 'undefined' && Boolean(window.localStorage.getItem('lumenx_platform_token'));
+            if (platformBilling) {
+                let preview: StudioAssetImagePreview;
+                try {
+                    preview = await previewStudioAssetImageRequest({
+                        environment, rootKind: 'project', rootId: projectId,
+                        request: { ...input, client_request_id: requestId } as StudioAssetImageRequestBody,
+                    });
+                } catch (error) {
+                    if (live(lease)) patch({ previewNotice: error instanceof Error ? error.message : '平台积分生图预检失败，未提交生成请求。' }, lease);
+                    return;
+                }
+                if (!live(lease) || (isCurrent && !isCurrent())) return;
+                if (preview.billing_source === 'platform_credits') {
+                    const reason = preview.blocking_reasons.map(item => item.message).filter(Boolean).join('；');
+                    if (!preview.can_confirm || !preview.pricing_version) {
+                        patch({ previewNotice: reason || '平台积分生图预检未通过，未提交生成请求。' }, lease);
+                        return;
+                    }
+                    const confirmed = await new Promise<boolean>(resolve => {
+                        const pending: FeeConfirmation = { token, lease, preview, input, requestId, resolve };
+                        feeConfirmationRef.current = pending;
+                        setFeeConfirmation(pending);
+                    });
+                    if (!confirmed || !live(lease) || (isCurrent && !isCurrent())) return;
+                    confirmedQuote = true;
+                    submissionInput = { ...input, preview_guard: preview.preview_guard,
+                        expected_pricing_version: preview.pricing_version } as StudioAssetImageRequestInput;
+                }
+            }
+            await consume([await submitStudioAssetImageRequest({ environment, rootKind: 'project', rootId: projectId, input: submissionInput,
+                isCurrent: () => live(lease) && (!isCurrent || isCurrent()), onCreated,
+                idFactory: () => requestId })], lease, order);
+        }
+        catch (error) {
+            patch({ submitFailed: true,
+                ...(confirmedQuote && error instanceof Error && error.message
+                    ? { previewNotice: error.message } : {}) }, lease);
+        }
         finally { if (submitting.current === lease) submitting.current = null; patch({ submitting: false }, lease); }
-    }, [live, environment, projectId, patch, consume, matchesTarget, kind, blockedResult]);
+    }, [live, environment, projectId, token, patch, consume, matchesTarget, kind, blockedResult]);
     const dismiss = useCallback((result: StudioAssetImageReadResult) => {
         const lease = lifecycle.current;
         if (!lease || !live(lease) || !environment || !projectId) return;
@@ -424,7 +478,11 @@ export function useStudioAssetImageRequests({ kind, channel = kind === 'characte
         }
         void refresh(false);
     }, [live, environment, projectId, current.results, refresh]);
+    const confirmFee = useCallback(() => settleFeeConfirmation(true), [settleFeeConfirmation]);
+    const cancelFee = useCallback(() => settleFeeConfirmation(false), [settleFeeConfirmation]);
     return { ...current, refresh, submit, dismiss, dismissAllUnknown, canKeepResult, keepResult, keptResult,
+        confirmation: feeConfirmation && feeConfirmation.token === token && feeConfirmation.lease === lifecycle.current ? feeConfirmation : null,
+        confirmFee, cancelFee,
         readbackFailed: kind === 'storyboard_frame' ? current.results.some(blockedResult) : current.readbackFailed,
         busy: current.submitting || current.results.some(pending),
         unknown: current.results.some(result => result.status === 'unknown' || result.receipt?.request.members.some(m => m.status === 'needs_confirmation')) };

@@ -61,6 +61,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     window.location.hash = '#/workspace';
     localStorage.clear();
+    localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
 });
 
 describe('workspace create series readback', () => {

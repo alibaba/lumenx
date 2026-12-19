@@ -734,3 +734,19 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 并发上限大于 1 的正式入口现在允许同一项目同时接纳多个批次，每批仍独占一个不同实例；同项目在途批次若选择相同分镜（按 `frame_ids` 交集）在接纳前返回 409，避免重复付费生成与写回冲突。并发上限为 1 的项目占用规则保持不变。批次提交提交任务时容忍同项目并发 H3 批次只追加 `video_tasks` 造成的修订号前进，其他项目改动仍按存储冲突处理。
 - `/status` 新增 `active_batches` 列表（在途、未结算、保温及最新回执），保留 `active_batch` 最新回执；个人实例返回 `available`。分镜页批次栏改为同时展示和轮询多个在途批次，并按 `capability.concurrency_limit` 在容量未满且所选分镜不重叠时继续允许提交。
 - 验证：隔离 H3 候选回归 156 项通过（新增同项目 5 批并发、重叠分镜 409、容量满 409 与 `active_batches` 状态测试，使用假供应商）；`XiangongyunBatchDuration.spec.tsx` 17 项通过，TypeScript 检查通过。未连接真实供应商、未开机、未提交真实生成、未部署生产。
+
+## 2026-12-19 Studio H3 48G 生成预检（第一阶段 01/02 切片）
+
+- 分支和基线为 `feature/skill-runtime-production` / `cf18213` 工作树。责任文件：`src/apps/comic_gen/api.py`、`tests/test_xiangongyun_staging_admission.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx` 及 H3 API 文档与测试矩阵。
+- 新增只读 `POST /projects/{script_id}/xiangongyun/batch_preview`。固定与个人正式入口均按当前保存的分镜解析提示词、显式/标签/已选参考图，检查 5/15 秒、768p、R2V、自动释放、参考图数量与本地保存、重复分镜和在途重叠；返回并发阻塞与费用来源说明。GPU 费用保持单列，不将不确定金额显示为平台积分。预检不接纳、不持久化、不启动实例。
+- 分镜页正式 H3 批次栏在所选镜头、时长或参考变化时自动刷新预检，显示本次与全片时长、逐镜状态和阻塞项；预检返回阻塞时禁用提交。预检请求失败时保留原提交路径并以服务端接纳校验为准。
+- 验证：隔离 H3 回归 62 项通过（`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_scheduler.py`，含新增 2 项预检测试）；前端 `XiangongyunBatchDuration.spec.tsx` 18 项通过，TypeScript 检查通过。使用假供应商/合成素材；未连接真实供应商、未开机、未扣费、未部署生产。第一阶段剩余：结果复用与局部重拍、任务中心与完整回归（复用/版本能力仍需按 01 盘点确认）。
+
+## 2026-12-19 Studio 生图费用确认与 H3 结果复用/局部重拍（第一阶段 03/04 切片）
+
+- 分支和基线为 `feature/skill-runtime-production` / `cf18213` 工作树。责任文件：`src/apps/comic_gen/api.py`、`src/apps/comic_gen/asset_image_execution.py`、`src/apps/comic_gen/models.py`、`frontend/src/lib/studioAssetImageRequest.ts`、`frontend/src/lib/useStudioAssetImageRequests.ts`、`frontend/src/components/shared/StudioImageFeeConfirmation.tsx`、`frontend/src/components/shared/StudioImageRequestResults.tsx`、`frontend/src/components/modules/StoryboardR2V.tsx`、`frontend/src/components/modules/cast/CastWorkbenchModal.tsx`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`frontend/src/lib/api.ts`、对应后端/前端回归及产品契约、测试矩阵、H3 API 文档。
+- 新增只读 `POST /projects/{script_id}/asset_image_requests/preview` 与 `/series/{series_id}/asset_image_requests/preview`。预览解析运行时供应商、模型、张数和平台媒体估价，返回报价版本、单元单价、预计积分、可用积分、预览校验值、阻塞原因与计费来源；不创建请求、不预扣、不调用供应商。无定价或余额不足返回不可确认原因；BYOK 与非平台计费入口不显示平台报价。接纳时复核 `preview_guard`（项目/根版本、资产/镜头范围、素材版本和有效参数）与 `expected_pricing_version`，改价或改参数返回 422 要求重新预览；已确认请求按冻结报价预扣并在完成时结算，重放使用同一客户端请求标识幂等。
+- 生图提交在 `useStudioAssetImageRequests` 统一先预览；平台积分报价通过共享确认弹窗展示供应商、模型、单价、张数、预计扣除、当前可用积分（未知显示未知）与报价版本，确认后携带同一请求标识、预览校验值和报价版本提交，取消或预检阻塞不提交，双击受现有提交锁保护。分镜、Cast、角色/场景/道具等工作台的持久化生图入口共用该门禁。
+- H3 正式预检支持 `regenerate_frame_ids`：按已保存提示词、模型、时长、分辨率、R2V、参考图列表和 `reference_media_digests`（SHA-256）匹配完成且非导入的视频任务；新接纳任务写入参考素材摘要，缺摘要的旧结果返回 `reuse_evidence: "missing"` 与非阻塞提示而不自动复用。逐镜返回 `reusable`/`regenerate`/`will_generate`/`reuse_task_id`/`reuse_video_url` 及选中生成/复用计数，全部可复用且未标记重拍时阻塞空提交；显式重拍只提交标记镜头，新增一次任务并保留旧候选及其他镜头 `selected_video_id`。失败不覆盖原选用，切回旧候选只更新选用、未知提交只查原任务。
+- 验证：隔离后端 240 项通过（`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_scheduler.py`、`tests/test_studio_gpt_reference_sheet_core.py`、`tests/test_storyboard_qwen_reference_core.py`、`tests/test_studio_core_image_admission.py`，含新增预览估价/改价/过期/重放、复用匹配、旧证据提示与单镜重拍测试）；关键前端用例 120 项通过（`StoryboardR2VQwenImageRequests.spec.tsx`、`CastWorkbenchImageRequests.spec.tsx`、`XiangongyunBatchDuration.spec.tsx`），`StoryboardR2VSubmit.spec.tsx` 56 项通过；前端完整组件界面回归 116 文件 1915 项通过（3 个项目页测试补充显式平台令牌后复跑），TypeScript 检查通过，文档结构检查通过。全部使用假供应商/合成素材；未调用真实付费生成、未扣真实积分、未开机、未部署生产。
+- 已知边界：首版不对历史缺少素材摘要的结果自动复用，需要人工选择保留旧版或重拍；H3 仍为独立镜头，未新增自动剪辑或下游镜头串联视图。第一阶段剩余任务 05 项目任务视图与 06 联调灰度准备。

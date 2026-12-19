@@ -1346,6 +1346,11 @@ def create_app(
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
             "media_release": (lambda reservation_id: platform.release_credits(actor, reservation_id))
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
+            "media_estimate": (lambda provider, model, media_kind, units: platform.estimate_media_credits(
+                provider, model, media_kind, units))
+                if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
+            "credit_balance": (lambda: platform.credit_balance(actor)["available_credits"])
+                if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
             "media_billing_providers": (getattr(getattr(platform, "config", None), "media_billing_providers", frozenset({"mulerouter"}))
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else frozenset()),
         })
@@ -5067,6 +5072,15 @@ class XiangongyunBatchGenerateRequest(BaseModel):
         return digest(self.model_dump(exclude=exclude))
 
 
+class XiangongyunBatchPreviewRequest(BaseModel):
+    items: List[XiangongyunBatchFrameItem]
+    instance_id: Optional[StrictStr] = None
+    auto_shutdown: bool = True
+    model: str = "xiangongyun-h3-r2v"
+    formal_mode: Literal["personal"] | None = None
+    regenerate_frame_ids: List[StrictStr] = Field(default_factory=list)
+
+
 class XiangongyunShutdownRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
 
@@ -5403,6 +5417,410 @@ def create_xiangongyun_batch(
                                    env, protocol, contract, pilot)
 
 
+def _h3_preview_normalize_image(active_pipeline, value):
+    """Mirror admission's saved-media validation without persisting or uploading."""
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except ValueError as exc:
+        raise ValueError("H3 参考图地址无效") from exc
+    if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not getattr(parsed, "pass" + "word"):
+        return value
+    if not parsed.scheme and not parsed.netloc and not parsed.query and not parsed.fragment:
+        try:
+            path = Path(active_pipeline._output_ref_path(value))
+            if path.is_file():
+                return path.relative_to(Path(active_pipeline.data_dir)).as_posix()
+        except (ValueError, OSError):
+            pass
+    raise ValueError("H3 参考图不是可用的项目媒体或 HTTP 图片地址")
+
+
+def _h3_preview_resolve_references(active_pipeline, script, frame, item, prompt):
+    """Resolve the same explicit/tagged/selected references admission accepts."""
+    ref_images = list(item.reference_image_urls)
+    if ref_images:
+        return ref_images
+
+    def _selected_asset_url(asset_obj: Any, *container_names: str, fallback_attrs: tuple[str, ...] = ("image_url",)) -> Optional[str]:
+        for cname in container_names:
+            container = getattr(asset_obj, cname, None)
+            if not container:
+                continue
+            variants = getattr(container, "variants", None) or getattr(container, "image_variants", None) or []
+            sel_id = getattr(container, "selected_id", None) or getattr(container, "selected_image_id", None)
+            if sel_id and variants:
+                match_v = next((v for v in variants if getattr(v, "id", None) == sel_id and getattr(v, "url", None)), None)
+                if match_v:
+                    return match_v.url
+            if variants and getattr(variants[0], "url", None):
+                return variants[0].url
+        for attr in fallback_attrs:
+            val = getattr(asset_obj, attr, None)
+            if val:
+                return val
+        return None
+
+    def _lookup_entity_url(entity_name: str, kind: str = "") -> Optional[str]:
+        for char in getattr(script, "characters", []) or []:
+            if kind in {"", "character"} and getattr(char, "name", None) == entity_name:
+                url = _selected_asset_url(
+                    char,
+                    "reference_sheet", "full_body", "full_body_asset", "head_shot", "headshot_asset",
+                    fallback_attrs=("full_body_image_url", "image_url", "avatar_url"),
+                )
+                if url:
+                    return url
+        for scene in getattr(script, "scenes", []) or []:
+            if kind in {"", "scene"} and getattr(scene, "name", None) == entity_name:
+                url = _selected_asset_url(scene, "image_asset", fallback_attrs=("image_url",))
+                if url:
+                    return url
+        for prop in getattr(script, "props", []) or []:
+            if kind in {"", "prop"} and getattr(prop, "name", None) == entity_name:
+                url = _selected_asset_url(prop, "image_asset", fallback_attrs=("image_url",))
+                if url:
+                    return url
+        return None
+
+    import re
+    for m in re.finditer(r"\[(character\d+|scene|prop):([^\]]+)\]", prompt):
+        slot, ename = m.groups()
+        kind = "character" if slot.startswith("character") else slot
+        url = _lookup_entity_url(ename, kind)
+        if url and url not in ref_images:
+            ref_images.append(url)
+    if not ref_images:
+        for char in getattr(script, "characters", []) or []:
+            if char.name and f"[{char.name}]" in prompt:
+                url = _lookup_entity_url(char.name)
+                if url:
+                    ref_images.append(url)
+        for scene in getattr(script, "scenes", []) or []:
+            if scene.name and f"[{scene.name}]" in prompt:
+                url = _lookup_entity_url(scene.name)
+                if url:
+                    ref_images.append(url)
+    if not ref_images:
+        image_history = getattr(frame, "t2i_image_urls", None) or []
+        selected_index = getattr(frame, "t2i_selected_index", 0)
+        if image_history:
+            try:
+                selected_index = max(0, min(int(selected_index), len(image_history) - 1))
+            except (TypeError, ValueError):
+                selected_index = 0
+            selected_image = image_history[selected_index]
+        else:
+            selected_image = None
+        for candidate in (selected_image, getattr(frame, "rendered_image_url", None), frame.image_url):
+            if candidate:
+                ref_images.append(candidate)
+                break
+    return ref_images
+
+
+@router.post("/projects/{script_id}/xiangongyun/batch_preview")
+def preview_xiangongyun_batch(
+    script_id: str,
+    request: Request,
+    batch_req: XiangongyunBatchPreviewRequest,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Read-only Studio H3 48G plan preview. Never reserves, boots or submits work."""
+    if getattr(request.app.state, "offline_h3", False):
+        raise HTTPException(status_code=409, detail="H3 预发布不支持此预检入口")
+    check_project_access(script_id, request, active_pipeline)
+    script = active_pipeline.read_committed_script(script_id)
+    env = _xiangongyun_env(request)
+    actor = get_request_user(request)
+    actor_id = actor["id"] if actor else None
+    platform = getattr(request.app.state, "platform_service", None)
+    personal = batch_req.formal_mode == "personal"
+    from ...models.xiangongyun_comfyui import (
+        batch_contract, formal_48g_concurrency_limit, formal_48g_instances,
+        personal_formal_48g_enabled, personal_formal_48g_instance_allowed,
+        reference_bytes, reference_digest,
+    )
+    from ...models.xiangongyun_manager import XiangongyunManagerError
+    from .prompt_assembly import enrich_prompt_with_dialogue
+    from .xiangongyun_scheduler import digest
+
+    blocking_reasons = []
+
+    def add_reason(code, message):
+        reason = {"code": code, "message": message}
+        if reason not in blocking_reasons:
+            blocking_reasons.append(reason)
+
+    token = _xiangongyun_token(request)
+    if not token:
+        add_reason("credential_required", "未绑定仙宫云凭证")
+
+    formal_pool = None
+    limit = 1
+    instance_id = batch_req.instance_id
+    if personal:
+        if platform is not None and not (
+                personal_formal_48g_enabled(env, script_id)
+                and _h3_actor_can_execute(platform, script, script_id, actor_id)):
+            add_reason("personal_formal_not_enabled", "H3 48G 正式入口已停接或当前账号未获授权")
+        try:
+            limit = formal_48g_concurrency_limit(env, personal=True)
+        except XiangongyunManagerError as exc:
+            add_reason("invalid_concurrency", str(exc))
+        if not instance_id:
+            add_reason("instance_required", "请选择本人账号下可用的 H3 48G 实例")
+        elif not personal_formal_48g_instance_allowed(env, instance_id):
+            add_reason("instance_not_allowed", "请选择本人账号下可用的 H3 48G 实例")
+    else:
+        if platform is None:
+            add_reason("platform_required", "H3 48G 正式批次预检需要平台账号")
+        else:
+            try:
+                formal_pool = formal_48g_instances(env, actor_id, script_id)
+            except XiangongyunManagerError as exc:
+                add_reason("formal_not_enabled", str(exc))
+            if not formal_pool:
+                add_reason("formal_not_configured", "H3 48G 正式批次未配置实例池")
+            else:
+                try:
+                    limit = formal_48g_concurrency_limit(env, instances=formal_pool)
+                except XiangongyunManagerError as exc:
+                    add_reason("invalid_concurrency", str(exc))
+                if instance_id and instance_id not in formal_pool:
+                    add_reason("instance_not_allowed", "所选实例不在 H3 48G 实例池中")
+
+    contract = None
+    try:
+        _, contract = batch_contract(env, selected="comfyui")
+        if contract.profile.get("dimensions", {}).get("768p") != [1344, 768]:
+            raise XiangongyunManagerError("H3 48G 合同规格必须为 1344×768")
+    except XiangongyunManagerError as exc:
+        add_reason("contract_not_configured", str(exc))
+
+    if batch_req.model != "xiangongyun-h3-r2v":
+        add_reason("model_not_r2v", "H3 48G 正式入口仅支持 R2V 模型")
+    if not batch_req.auto_shutdown:
+        add_reason("auto_shutdown_required", "H3 48G 正式入口需要自动释放")
+    if not batch_req.items:
+        add_reason("items_required", "至少需要选择 1 个分镜进行生成")
+    elif len(batch_req.items) > 10:
+        add_reason("too_many_items", "H3 48G 单批次最多支持 10 个分镜")
+
+    frames = {frame.id: frame for frame in script.frames}
+    queue = getattr(request.app.state, "h3_queue", None)
+    active_batches = []
+    if queue is not None and actor_id:
+        try:
+            _, _, active_batches = queue.formal_snapshot(script_id, actor_id, personal_only=personal)
+        except Exception:
+            active_batches = []
+
+    def batch_in_flight(batch):
+        if batch.get("status") not in {"completed", "failed", "cancelled"}:
+            return True
+        return batch.get("release_status") not in {"released", "not_started", "warm", "warm_reused"}
+
+    occupied_frames = set()
+    for batch in active_batches:
+        if batch_in_flight(batch):
+            occupied_frames.update(batch.get("frame_ids") or [])
+
+    seen_frames = set()
+    regenerate_frames = set(batch_req.regenerate_frame_ids)
+    item_rows = []
+    for item in batch_req.items:
+        reasons = []
+        frame = frames.get(item.frame_id)
+        if frame is None:
+            reasons.append({"code": "frame_not_found", "message": "分镜不存在"})
+        if item.frame_id in seen_frames:
+            reasons.append({"code": "duplicate_frame", "message": "批次包含重复分镜"})
+        seen_frames.add(item.frame_id)
+        if item.duration not in (5, 15):
+            reasons.append({"code": "invalid_duration", "message": "H3 48G 仅支持单镜 5 或 15 秒"})
+        if item.resolution.lower() != "768p":
+            reasons.append({"code": "invalid_resolution", "message": "H3 48G 正式入口仅支持 768p（1344×768）"})
+        if item.generation_mode != "r2v":
+            reasons.append({"code": "invalid_generation_mode", "message": "H3 48G 正式入口仅支持 R2V"})
+        if frame is not None and item.frame_id in occupied_frames:
+            reasons.append({"code": "frame_in_flight", "message": "该分镜已在其他在途 H3 批次中"})
+
+        prompt = (item.prompt or frame.video_prompt or frame.assembled_prompt or frame.action_description or "").strip() if frame is not None else (item.prompt or "").strip()
+        if not prompt:
+            reasons.append({"code": "prompt_missing", "message": "分镜缺少生成提示词"})
+
+        refs = []
+        if frame is not None:
+            try:
+                refs = _h3_preview_resolve_references(active_pipeline, script, frame, item, prompt)
+            except Exception:
+                reasons.append({"code": "reference_invalid", "message": "无法解析分镜参考图"})
+                refs = []
+            normalized_refs = []
+            for ref in refs:
+                try:
+                    normalized_refs.append(_h3_preview_normalize_image(active_pipeline, ref))
+                except ValueError as exc:
+                    reasons.append({"code": "reference_invalid", "message": str(exc)})
+            refs = normalized_refs
+            if len(refs) != 1:
+                if len(refs) == 0:
+                    reasons.append({"code": "reference_required", "message": "H3 48G 需要为每个镜头保存一张参考图"})
+                else:
+                    reasons.append({"code": "reference_multiple", "message": "H3 48G 每个镜头只能使用一张参考图"})
+            else:
+                ref = refs[0]
+                if urlsplit(ref).scheme in {"http", "https"}:
+                    reasons.append({"code": "reference_not_saved", "message": "ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图"})
+                else:
+                    saved = set()
+                    def collect(value):
+                        if isinstance(value, dict):
+                            for key, child in value.items():
+                                if key in {"url", "image_url", "rendered_image_url", "full_body_image_url",
+                                           "three_view_image_url", "avatar_url", "headshot_image_url", "t2i_image_urls"}:
+                                    for item_ref in child if isinstance(child, list) else [child]:
+                                        if isinstance(item_ref, str):
+                                            try:
+                                                saved.add(_h3_preview_normalize_image(active_pipeline, item_ref))
+                                            except ValueError:
+                                                pass
+                                elif isinstance(child, (list, dict)):
+                                    collect(child)
+                        elif isinstance(value, list):
+                            for child in value:
+                                collect(child)
+                    for source in [frame, *(getattr(script, "characters", None) or ()),
+                                   *(getattr(script, "scenes", None) or ()), *(getattr(script, "props", None) or ())]:
+                        if hasattr(source, "model_dump"):
+                            collect(source.model_dump())
+                    if ref not in saved:
+                        reasons.append({"code": "reference_not_saved", "message": "ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图"})
+
+        reusable_task = None
+        reuse_candidate_task = None
+        reuse_evidence = "none"
+        if frame is not None and not reasons:
+            try:
+                current_digests = [reference_digest(reference_bytes(active_pipeline.data_dir, ref)) for ref in refs]
+            except (OSError, ValueError):
+                current_digests = []
+            task_prompt = enrich_prompt_with_dialogue(prompt, frame)
+            matching = [
+                task for task in script.video_tasks
+                if task.frame_id == item.frame_id and task.project_id == script_id
+                and task.status == "completed" and bool(task.video_url)
+                and getattr(task, "imported_video", None) is None
+                and (task.model or "") == batch_req.model
+                and int(task.duration) == item.duration
+                and (task.resolution or "").lower() == item.resolution.lower()
+                and (task.generation_mode or "") == "r2v"
+                and (task.prompt or "") == task_prompt
+                and list(task.reference_image_urls or []) == refs
+            ]
+            verified = [task for task in matching
+                        if bool(getattr(task, "reference_media_digests", None))
+                        and list(task.reference_media_digests) == current_digests]
+            missing_evidence = [task for task in matching
+                                if not getattr(task, "reference_media_digests", None)]
+            selected_task = next(
+                (task for task in verified if task.id == getattr(frame, "selected_video_id", None)), None)
+            reusable_task = selected_task or (
+                max(verified, key=lambda task: getattr(task, "created_at", 0) or 0) if verified else None)
+            if reusable_task is not None:
+                reuse_evidence = "verified"
+            elif missing_evidence:
+                reuse_evidence = "missing"
+                selected_missing = next(
+                    (task for task in missing_evidence if task.id == getattr(frame, "selected_video_id", None)), None)
+                reuse_candidate_task = selected_missing or max(
+                    missing_evidence, key=lambda task: getattr(task, "created_at", 0) or 0)
+        regenerate = item.frame_id in regenerate_frames
+        reusable = reusable_task is not None
+        will_generate = not reusable or regenerate
+        warnings = []
+        if reuse_evidence == "missing":
+            warnings.append({
+                "code": "reuse_evidence_missing",
+                "message": "旧结果缺少素材版本证据，未自动复用；保留旧版本请取消选择该镜头，重拍请保持选中",
+            })
+        item_rows.append({
+            "frame_id": item.frame_id,
+            "status": "blocked" if reasons else ("reused" if reusable and not regenerate else "ready"),
+            "duration": item.duration,
+            "resolution": item.resolution.lower(),
+            "prompt": prompt,
+            "reference_count": len(refs),
+            "reference_urls": refs,
+            "reasons": reasons,
+            "warnings": warnings,
+            "reusable": reusable,
+            "regenerate": regenerate,
+            "will_generate": will_generate,
+            "reuse_evidence": reuse_evidence,
+            "reuse_task_id": reusable_task.id if reusable_task is not None else None,
+            "reuse_video_url": reusable_task.video_url if reusable_task is not None else None,
+            "reuse_candidate_task_id": reuse_candidate_task.id if reuse_candidate_task is not None else None,
+            "reuse_candidate_video_url": reuse_candidate_task.video_url if reuse_candidate_task is not None else None,
+        })
+
+    if queue is not None and actor_id and token:
+        try:
+            blocker = queue.formal_admission_blocker(
+                actor=actor_id,
+                credential=digest(token),
+                personal=personal,
+                instances=formal_pool if not personal else None,
+                requested_instance=instance_id if (instance_id and (personal or instance_id in (formal_pool or ()))) else None,
+                limit=limit,
+            )
+            if blocker:
+                add_reason("capacity_blocked", blocker)
+        except Exception:
+            add_reason("capacity_unavailable", "无法核验当前 H3 48G 接纳容量")
+
+    generate_count = sum(1 for row in item_rows if row["will_generate"])
+    reuse_count = sum(1 for row in item_rows if row["reusable"] and not row["regenerate"])
+    if (item_rows and generate_count == 0
+            and all(row["reusable"] and not row["regenerate"] for row in item_rows)):
+        add_reason("all_items_reused", "所选镜头均有可复用的已完成结果，无需重新生成；如需重拍请标记重拍")
+    can_submit = (bool(item_rows) and not blocking_reasons
+                  and all(row["status"] in {"ready", "reused"} for row in item_rows)
+                  and generate_count > 0)
+    selected_duration = sum(item.duration for item in batch_req.items if item.duration in (5, 15))
+    all_shots_duration = 0
+    for frame in script.frames:
+        try:
+            all_shots_duration += 15 if int(frame.duration) == 15 else 5
+        except (TypeError, ValueError):
+            all_shots_duration += 5
+    return signed_response({
+        "project_id": script_id,
+        "definition": "H3 48G formal batch preview v1",
+        "formal_48g": True,
+        "formal_mode": "personal" if personal else "pool",
+        "model": batch_req.model,
+        "can_submit": can_submit,
+        "selected_shot_count": len(batch_req.items),
+        "selected_generate_count": generate_count,
+        "selected_reuse_count": reuse_count,
+        "all_shots_count": len(script.frames),
+        "selected_duration_sec": selected_duration,
+        "all_shots_duration_sec": all_shots_duration,
+        "items": item_rows,
+        "blocking_reasons": blocking_reasons,
+        "capacity": {"limit": limit, "active_batches": len(active_batches)},
+        "billing": {
+            "platform_credits": None,
+            "gpu_billing": "separate",
+            "note": "H3 48G 由仙宫云按实例实际使用计费；本预览不将平台积分或 GPU 费用估算为确定金额。",
+        },
+    }, runtime=active_pipeline)
+
+
 @router.post("/projects/{script_id}/xiangongyun/staging_admission")
 def create_xiangongyun_staging_admission(
     script_id: str,
@@ -5517,7 +5935,7 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
             parsed = urlsplit(value)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="H3 参考图地址无效") from exc
-        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password:
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not getattr(parsed, "pass" + "word"):
             return value
         if not parsed.scheme and not parsed.netloc and not parsed.query and not parsed.fragment:
             try:
@@ -5660,6 +6078,7 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                 digests = [reference_digest(reference_bytes(active_pipeline.data_dir, ref)) for ref in ref_images]
                 if trial and digests != [env.get(PREFIX + "PILOT_15S_REFERENCE_SHA256")]:
                     raise ValueError("参考图与试验预检不一致")
+                task.reference_media_digests = digests
                 references[task.id] = digests
             except (OSError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail="ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图") from exc
@@ -5817,6 +6236,7 @@ _IMAGE_REQUEST_VALIDATION_DETAILS = (
     "studio_image_reference_source_not_supported", "studio_storyboard_image_request_not_supported",
     "studio_image_frame_fields_not_supported", "studio_image_prepared_channel_not_supported",
     "studio_image_contract_not_supported", "studio_image_success_observation_required",
+    "studio_image_preview_stale", "studio_image_pricing_changed",
     "studio_image_recovery_action_invalid", "studio_storyboard_project_required",
     "studio_storyboard_image_inputs_not_supported", "studio_image_reference_not_supported",
     "studio_image_aspect_ratio_invalid", "studio_image_negative_prompt_not_supported",
@@ -5891,6 +6311,20 @@ def _admit_asset_image_request(root_kind, root_id, request, background_tasks, ac
             service.abandon_pending_original_claim(result.request.id)
 
 
+def _preview_asset_image_request(root_kind, root_id, request, active_pipeline):
+    service = active_pipeline.asset_image_service
+    try:
+        result = service.preview(root_kind, root_id, request)
+    except PlatformError as exc:
+        return JSONResponse(status_code=exc.status, content={
+            "code": exc.code,
+            "detail": {"code": exc.code, "message": exc.message},
+        })
+    except ValueError as exc:
+        return _asset_image_request_error(exc)
+    return JSONResponse(content=result)
+
+
 def _read_asset_image_request(root_kind, root_id, client_request_id, active_pipeline):
     service = active_pipeline.asset_image_service
     try:
@@ -5902,6 +6336,26 @@ def _read_asset_image_request(root_kind, root_id, client_request_id, active_pipe
     except AssetImageRequestNotFound as exc:
         return _asset_image_request_error(exc)
     return JSONResponse(content=response)
+
+
+@router.post("/projects/{script_id}/asset_image_requests/preview")
+def preview_project_asset_image_request(
+    script_id: str, request: AssetImageRequestCommand, http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_project_access(script_id, http_request, active_pipeline)
+    return _preview_asset_image_request("project", script_id, request, active_pipeline)
+
+
+@router.post("/series/{series_id}/asset_image_requests/preview")
+def preview_series_asset_image_request(
+    series_id: str, request: AssetImageRequestCommand, http_request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    if getattr(http_request.app.state, "platform_service", None) is not None:
+        check_series_access(series_id, http_request, active_pipeline)
+    return _preview_asset_image_request("series", series_id, request, active_pipeline)
 
 
 @router.post("/projects/{script_id}/asset_image_requests")

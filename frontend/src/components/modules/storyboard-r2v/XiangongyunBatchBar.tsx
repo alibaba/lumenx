@@ -6,7 +6,9 @@ import {
     api,
     type XiangongyunServerStatusResponse,
     type XiangongyunBatchStatus,
+    type XiangongyunBatchGenerateItem,
     type XiangongyunBatchGenerateRequest,
+    type XiangongyunBatchPreviewResponse,
 } from "@/lib/api";
 import { toast } from "@/store/toastStore";
 import { SINGLE_SHOT_PROMPT } from "@/lib/singleShotPrompt";
@@ -111,6 +113,9 @@ export default function XiangongyunBatchBar({
     const [formalPending, setFormalPending] = useState(false);
     const [activeBatches, setActiveBatches] = useState<XiangongyunBatchStatus[]>([]);
     const [shuttingDown, setShuttingDown] = useState(false);
+    const [formalPreview, setFormalPreview] = useState<XiangongyunBatchPreviewResponse | null>(null);
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [regenerateFrameIds, setRegenerateFrameIds] = useState<Set<string>>(new Set());
 
     const statusSequence = useRef(0);
     const submissionLock = useRef(false);
@@ -160,8 +165,10 @@ export default function XiangongyunBatchBar({
     const selectedInstance = instances?.find(instance => instance.id === formalInstanceId);
     const selectedActiveOverlap = formalConcurrent && selectedShotIds.some(id =>
         activeBatches.some(batch => batchInProgress(batch, false, true) && (batch.frame_ids ?? []).includes(id)));
+    const previewBlocked = Boolean(formal && formalPreview && !formalPreview.can_submit);
     const canSubmit = Boolean(serverStatus?.verified && capability?.contract_configured && !blockedReason
         && !submitting && !(formalConcurrent ? false : isBatchActive) && !formalPending && uncertainProject !== projectId
+        && !previewBlocked
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
         && (!personalFormal || (Boolean(accountId && formalInstanceId) && selectedInstance?.available !== false))
         && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
@@ -283,6 +290,51 @@ export default function XiangongyunBatchBar({
         return () => { current = false; clearTimeout(pollTimer); };
     }, [activeBatches, projectId, refreshServerStatus, staging, formal]);
 
+    const buildBatchItems = (): XiangongyunBatchGenerateItem[] => selectedShots.map(s => {
+        const genMode = currentModel.endsWith("-r2v") ? "r2v" as const : "i2v" as const;
+        const refs = formal ? (selectedFormalRefs.get(s.id) ?? []) : referenceUrls(s, genMode === "r2v");
+        const settings = resolveShotSettings(s.id);
+        return {
+            frame_id: s.id,
+            prompt: s.prompt + (settings?.singleShot ? SINGLE_SHOT_PROMPT : ""),
+            image_url: formal ? "" : s.imageUrl || s.image_url || "",
+            duration: formal ? selectedFormalDurations.get(s.id) ?? 5 : settings?.duration ?? 5,
+            resolution: formal ? "768p" : settings?.resolution ?? "768p",
+            generation_mode: genMode,
+            // Staging resolves the saved media from the committed frame and prompt tags.
+            ...(!staging && refs.length > 0 ? { reference_image_urls: refs } : {}),
+        };
+    });
+
+    const formalPreviewPayload: (XiangongyunBatchGenerateRequest & { regenerate_frame_ids?: string[] }) | null =
+        formal && selectedShots.length > 0
+            ? {
+                items: buildBatchItems(),
+                model: currentModel,
+                auto_shutdown: true,
+                regenerate_frame_ids: selectedShots.filter(shot => regenerateFrameIds.has(shot.id)).map(shot => shot.id),
+                ...(personalFormal ? { formal_mode: "personal" as const, instance_id: formalInstanceId || undefined } : {}),
+            }
+            : null;
+    const formalPreviewKey = formalPreviewPayload ? JSON.stringify(formalPreviewPayload) : "";
+
+    useEffect(() => {
+        if (!formal || !formalPreviewPayload) {
+            setFormalPreview(null);
+            setPreviewLoading(false);
+            return;
+        }
+        let current = true;
+        setPreviewLoading(true);
+        api.previewXiangongyunBatch(projectId, formalPreviewPayload)
+            .then(data => { if (current) setFormalPreview(data); })
+            .catch(() => { if (current) setFormalPreview(null); })
+            .finally(() => { if (current) setPreviewLoading(false); });
+        return () => { current = false; };
+    // The serialized payload changes only when the previewed plan changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId, formal, formalPreviewKey]);
+
     const handleBatchGenerate = async () => {
         if (!canSubmit || submissionLock.current) return;
         if (pendingFormalRequest.current ?? formalRequestKey(formalScope)) {
@@ -295,22 +347,18 @@ export default function XiangongyunBatchBar({
             return;
         }
 
-        const items = selectedShots.map(s => {
-            const genMode = currentModel.endsWith("-r2v") ? "r2v" as const : "i2v" as const;
-            const refs = formal ? (selectedFormalRefs.get(s.id) ?? []) : referenceUrls(s, genMode === "r2v");
-            const settings = resolveShotSettings(s.id);
-            return {
-                frame_id: s.id,
-                prompt: s.prompt + (settings?.singleShot ? SINGLE_SHOT_PROMPT : ""),
-                image_url: formal ? "" : s.imageUrl || s.image_url || "",
-                duration: formal ? selectedFormalDurations.get(s.id) ?? 5 : settings?.duration ?? 5,
-                resolution: formal ? "768p" : settings?.resolution ?? "768p",
-                generation_mode: genMode,
-                // Staging resolves the saved media from the committed frame and prompt tags.
-                ...(!staging && refs.length > 0 ? { reference_image_urls: refs } : {}),
-            };
-        });
+        const items = buildBatchItems();
+        const submitItems = formal && formalPreview
+            ? items.filter(item => {
+                const previewItem = formalPreview.items.find(row => row.frame_id === item.frame_id);
+                return previewItem ? previewItem.will_generate : true;
+            })
+            : items;
 
+        if (formal && submitItems.length === 0) {
+            toast.warning("所选镜头均可复用已完成结果，无需重新生成；如需重拍请标记重拍。");
+            return;
+        }
         if (staging && (items.length !== 1 || items[0].duration !== 5 || items[0].resolution !== "768p")) {
             toast.warning("H3 预发布仅支持单镜 5 秒、768p 和一张已保存参考图。");
             return;
@@ -318,7 +366,7 @@ export default function XiangongyunBatchBar({
         const requestId = globalThis.crypto.randomUUID();
         const release = restricted || autoShutdown;
         const payload: IdentifiedBatchRequest = {
-            items,
+            items: submitItems,
             client_request_id: requestId,
             auto_shutdown: release,
             model: currentModel,
@@ -357,7 +405,7 @@ export default function XiangongyunBatchBar({
                 batch_id: resp.batch_id,
                 project_id: projectId,
                 instance_id: resp.instance_id,
-                frame_ids: selectedShotIds,
+                frame_ids: submitItems.map(item => item.frame_id),
                 task_ids: resp.task_ids,
                 auto_shutdown: release,
                 status: staging ? "admission_held" : resp.status === "queued" ? "queued" : "booting",
@@ -544,6 +592,73 @@ export default function XiangongyunBatchBar({
                         </span>
                     )}
                 </div>
+            )}
+
+            {formal && selectedShots.length > 0 && (
+                <section aria-label="H3 48G 生成预检" data-testid="formal-preview" className="my-2 rounded-lg border border-slate-700/60 bg-slate-950/40 p-2.5 text-xs text-slate-300">
+                    {previewLoading && <p role="status">正在核验生成计划…</p>}
+                    {!previewLoading && formalPreview && (
+                        <>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <strong className="text-slate-100">生成计划</strong>
+                                <span>{formalPreview.selected_shot_count} 镜 · 本次 {formalPreview.selected_duration_sec} 秒</span>
+                                <span>本次生成 {formalPreview.selected_generate_count} 镜，复用 {formalPreview.selected_reuse_count} 镜</span>
+                                <span>全片 {formalPreview.all_shots_count} 镜 · {formalPreview.all_shots_duration_sec} 秒</span>
+                                <span className={formalPreview.can_submit ? "text-emerald-300" : "text-rose-300"}>
+                                    {formalPreview.can_submit ? "可提交" : "存在阻塞项"}
+                                </span>
+                            </div>
+                            <ul className="mt-1.5 space-y-1">
+                                {formalPreview.items.map(item => (
+                                    <li key={item.frame_id} className="flex flex-wrap items-center gap-2">
+                                        <span className="font-mono text-slate-400">{item.frame_id}</span>
+                                        <span>{item.duration} 秒 · {item.resolution}</span>
+                                        <span>参考图 {item.reference_count} 张</span>
+                                        <span className={item.status === "blocked" ? "text-rose-300" : "text-emerald-300"}>
+                                            {item.status === "blocked" ? "待处理"
+                                                : item.status === "reused" ? "复用已完成结果"
+                                                : item.reuse_evidence === "missing" ? "待人工选择（保留旧版或重拍）"
+                                                : item.reusable && item.regenerate ? "重拍（保留旧候选）" : "可生成"}
+                                        </span>
+                                        {item.reusable && item.reuse_task_id && item.status !== "blocked" && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setRegenerateFrameIds(previous => {
+                                                    const next = new Set(previous);
+                                                    if (next.has(item.frame_id)) next.delete(item.frame_id);
+                                                    else next.add(item.frame_id);
+                                                    return next;
+                                                })}
+                                                disabled={submitting || formalPending}
+                                                className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                                            >
+                                                {item.regenerate ? "取消重拍" : "重拍"}
+                                            </button>
+                                        )}
+                                        {item.status === "reused" && item.reuse_task_id && (
+                                            <span className="text-slate-500">原任务 {item.reuse_task_id}</span>
+                                        )}
+                                        {item.reasons.map(reason => (
+                                            <span key={reason.code} className="text-amber-300">{reason.message}</span>
+                                        ))}
+                                        {(item.warnings ?? []).map(warning => (
+                                            <span key={warning.code} className="text-amber-300">{warning.message}</span>
+                                        ))}
+                                    </li>
+                                ))}
+                            </ul>
+                            {formalPreview.blocking_reasons.length > 0 && (
+                                <p className="mt-1.5 text-rose-300" role="alert">
+                                    {formalPreview.blocking_reasons.map(reason => reason.message).join("；")}
+                                </p>
+                            )}
+                            <p className="mt-1.5 text-slate-400">{formalPreview.billing.note}</p>
+                        </>
+                    )}
+                    {!previewLoading && !formalPreview && (
+                        <p role="status">生成预检暂不可用，提交时仍会校验。</p>
+                    )}
+                </section>
             )}
 
             {/* Active Batch Progress Cards (one per in-flight batch) */}

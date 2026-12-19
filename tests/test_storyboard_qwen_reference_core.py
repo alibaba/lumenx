@@ -72,3 +72,26 @@ def test_frame_keeps_its_selected_local_character_reference_in_qwen_core(runtime
         assert result.request.model_dump(mode='json') == record.model_dump(mode='json')
         assert other.asset_image_service.run_original_request(record.id) is None
         assert frames.persisted(other) == before and len(transport['calls']) == 2
+
+
+def test_storyboard_image_preview_is_read_only_and_preserves_guard_for_confirmation(runtime, transport):
+    raw = frames.command(runtime)
+    before = frames.persisted(runtime)
+    with TestClient(http.real_app(runtime)) as client:
+        http.enable_fake_key(client.app)
+        preview = client.post('/projects/p/asset_image_requests/preview', json=raw)
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data['billing_source'] == 'not_platform_billed'
+        assert data['platform_credits'] is None
+        assert data['can_confirm'] is True
+        assert data['preview_guard'] and data['pricing_version'] is None
+        assert frames.persisted(runtime) == before and transport['calls'] == []
+        assert not runtime.read_committed_script('p').asset_image_requests
+
+        confirmed = {**raw, 'preview_guard': data['preview_guard']}
+        frames.queue_image(transport)
+        accepted = client.post('/projects/p/asset_image_requests', json=confirmed)
+        assert accepted.status_code == 200, accepted.text
+        assert len(runtime.read_committed_script('p').asset_image_requests) == 1
+        assert len(transport['calls']) == 2

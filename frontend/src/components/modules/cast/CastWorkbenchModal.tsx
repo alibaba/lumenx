@@ -34,6 +34,7 @@ import { useProjectStore, IMAGE_MODELS } from "@/store/projectStore";
 import { toast } from "@/store/toastStore";
 import { getAssetUrl } from "@/lib/utils";
 import { publicAssetPath } from "@/lib/publicAsset";
+import StudioImageFeeConfirmation from "@/components/shared/StudioImageFeeConfirmation";
 import PreviewImage from "@/components/shared/preview/PreviewImage";
 import GroupedModelGrid from "@/components/common/GroupedModelGrid";
 
@@ -966,6 +967,7 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
 
                         {/* RIGHT — variants gallery */}
                         <div className="flex flex-col p-5 overflow-y-auto custom-scrollbar bg-surface">
+                            <StudioImageFeeConfirmation requests={studioRequests} />
                             {(studioRequests.results.length > 0 || studioRequests.readFailed || studioRequests.submitFailed) && <section aria-label={t('requestResults')} className="mb-4 rounded-lg border border-glass-border bg-glass p-3 text-xs space-y-2">
                                 <div className="flex justify-between items-center gap-2">
                                     <span>{t('requestResults')}</span>

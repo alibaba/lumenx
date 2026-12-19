@@ -47,6 +47,7 @@ import { selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlFor
 import { confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from '@/lib/projectReadback';
 import { sameReadVersion } from '@/lib/frameCommandSnapshot';
 import { useStudioAssetImageRequests, usesStudioQwenImageCore } from '@/lib/useStudioAssetImageRequests';
+import type { StudioAssetImageRequestInput } from '@/lib/studioAssetImageRequest';
 import StudioImageRequestResults from '@/components/shared/StudioImageRequestResults';
 import { RefineBatchAbortedError, type RefineBatchComplete } from '@/lib/refineSse';
 import { beginProviderVideoRequest, readProviderVideoRequest, resolveProviderVideoRequest, withProviderVideoRequestLock, ProviderVideoRequestError, type ProviderVideoRequestOwner, type ProviderVideoRequestResult } from "@/lib/providerVideoRequest";
@@ -1315,28 +1316,34 @@ function StoryboardR2VSession() {
             imagePreparingRef.current.set(frameId, lease);
             const active = () => isCurrent() && imagePreparingRef.current.get(frameId) === lease
                 && (imageDraftEpochRef.current.get(frameId) ?? 0) === epoch;
+            const cleanup = () => {
+                if (!authorDraft) releaseFrameEditRevision(version);
+                if (imagePreparingRef.current.get(frameId) === lease) imagePreparingRef.current.delete(frameId);
+                if (isCurrent()) setShots(previous => previous.map(candidate => candidate.id === frameId && candidate.t2iStatus === 'pending'
+                    ? { ...candidate, t2iStatus: undefined } : candidate));
+            };
             setShots(previous => previous.map(candidate => candidate.id === frameId ? { ...candidate, t2iStatus: 'pending' } : candidate));
             try {
                 const ownerMatches = (snapshot: Project) => snapshot.model_settings?.i2i_model === imageModel && isCoreStoryboardFrame(snapshot, frameId);
                 // This GET proves current eligibility only. It must never replace the author's version.
                 const fresh = await readProjectOnce(projectId, undefined, { isCurrent: snapshot => active() && ownerMatches(snapshot) });
-                if (!active()) return;
+                if (!active()) { cleanup(); return; }
                 const expectedRevision = version.revision;
                 imageRequestDraftEpochRef.current.set(frameId, epoch);
-                await requests.submit({ asset_type: 'storyboard_frame', generation_type: 'all', asset_id: frameId,
-                    expected_revision: expectedRevision, prompt: cleanPrompt(shot.prompt), composition_data: {}, batch_size: 1 }, () => {
+                const input: StudioAssetImageRequestInput = {
+                    asset_type: 'storyboard_frame', generation_type: 'all', asset_id: frameId,
+                    expected_revision: expectedRevision, prompt: cleanPrompt(shot.prompt), composition_data: {}, batch_size: 1,
+                };
+                const stillCurrent = () => {
                     const current = useProjectStore.getState().currentProject;
                     return active() && version.revision === expectedRevision && !!current && sameReadVersion(current, fresh)
                         && !current.sharedAssetsNeedRefresh && ownerMatches(current)
                         && current.model_settings?.storyboard_aspect_ratio === fresh.model_settings?.storyboard_aspect_ratio;
-                });
+                };
+                const requestId = `studio-${globalThis.crypto.randomUUID()}`;
+                await requests.submit(input, stillCurrent, undefined, { idFactory: () => requestId });
             } catch { if (active()) setCommandError('unconfirmed'); }
-            finally {
-                if (!authorDraft) releaseFrameEditRevision(version);
-                if (imagePreparingRef.current.get(frameId) === lease) imagePreparingRef.current.delete(frameId);
-                if (isCurrent()) setShots(previous => previous.map(candidate => candidate.id === frameId && candidate.t2iStatus === 'pending'
-                    ? { ...candidate, t2iStatus: undefined } : candidate));
-            }
+            finally { cleanup(); }
             return;
         }
         store.setRunningOp(operation, true);

@@ -32,8 +32,15 @@ function receipt(key: string, status = 'pending', reason: string | null = null) 
         members: base.request.members.map(member => ({ ...member, status })) } };
 }
 const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
-const posts = () => vi.mocked(appAccessFetch).mock.calls.filter(([, init]) => init?.method === 'POST');
+const isPreview = (url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' && String(url).endsWith('/preview');
+const posts = () => vi.mocked(appAccessFetch).mock.calls.filter(([url, init]) => init?.method === 'POST' && !isPreview(url, init));
 const reads = () => vi.mocked(appAccessFetch).mock.calls.filter(([, init]) => init?.method === 'GET');
+const preview = {
+    definition: 'studio image request preview v1', asset_type: 'storyboard_frame', asset_id: 'f1',
+    generation_type: 'all', batch_size: 1, provider: 'dashscope', model: 'qwen-image-2.0', media_kind: 'image',
+    billing_source: 'not_platform_billed', estimate_status: 'not_platform_billed', platform_credits: null,
+    pricing_version: null, can_confirm: true, blocking_reasons: [], preview_guard: 'preview-guard-1',
+};
 const generate = () => screen.getByRole('button', { name: '由提示词生成' });
 const read = () => screen.findByRole('button', { name: '查看生成结果' });
 const prompt = () => screen.getByPlaceholderText('描述此镜头... 使用 @ 引用资产');
@@ -59,7 +66,8 @@ beforeEach(() => {
     Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async (_name: string, _options: unknown, cb: (lock: object) => unknown) => cb({}) } });
     vi.mocked(axios.get).mockImplementation(async url => ({ data: String(url).endsWith('/projects/a') ? server : [] }));
     vi.mocked(axios.post).mockImplementation(async () => ({ data: server }));
-    vi.mocked(appAccessFetch).mockImplementation(async (url, init) => reply(receipt(init?.method === 'POST' ? JSON.parse(String(init.body)).client_request_id : String(url).split('/').at(-1)!)));
+    vi.mocked(appAccessFetch).mockImplementation(async (url, init) => isPreview(url, init) ? reply(preview)
+        : reply(receipt(init?.method === 'POST' ? JSON.parse(String(init.body)).client_request_id : String(url).split('/').at(-1)!)));
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -265,7 +273,7 @@ describe('real R2V single-frame Qwen image request route', () => {
         expect(posts()).toHaveLength(1); expect(listStudioAssetImageRequests(owner())).toHaveLength(1);
     });
     it('ignores an old pending response after leaving and returning to the same project', async () => {
-        const late = deferred<Response>(); vi.mocked(appAccessFetch).mockImplementationOnce(() => late.promise);
+        const late = deferred<Response>(); vi.mocked(appAccessFetch).mockImplementation((url, init) => isPreview(url, init) ? Promise.resolve(reply(preview)) : late.promise);
         page(); fireEvent.click(generate()); await waitFor(() => expect(posts()).toHaveLength(1));
         const original = listStudioAssetImageRequests(owner())[0];
         act(() => useProjectStore.getState().applyProjectReadSnapshot('b', enriched(ack([], 'b', 3), 8), true));
@@ -407,7 +415,7 @@ describe('explicit retention of known storyboard results', () => {
     });
     it.each(['project ABA', 'environment ABA', 'remount'])('does not apply a delayed retain decision across %s', async change => {
         const { view } = await blocked('studio_image_request_inputs_changed');
-        const late = deferred<Response>(); vi.mocked(appAccessFetch).mockImplementationOnce(() => late.promise);
+        const late = deferred<Response>(); vi.mocked(appAccessFetch).mockImplementation((url, init) => isPreview(url, init) ? Promise.resolve(reply(preview)) : late.promise);
         fireEvent.click(keep()); await waitFor(() => expect(reads()).toHaveLength(2));
         if (change === 'project ABA') {
             act(() => useProjectStore.getState().applyProjectReadSnapshot('b', enriched(ack([{ ...frame('f1'), workbench_tab_mode: 't2i_i2v' }], 'b', 3), 8), true));
@@ -535,5 +543,59 @@ describe('explicit retention of known storyboard results', () => {
         fireEvent.click(keep()); await waitFor(() => expect(reads()).toHaveLength(6));
         await waitFor(() => expect(generate()).not.toBeDisabled());
         expect(posts()).toHaveLength(1); expect(JSON.stringify(listStudioAssetImageRequests(owner()))).toBe(original);
+    });
+});
+
+describe('platform credit preview confirmation', () => {
+    const creditPreview = (overrides: Record<string, unknown> = {}) => ({
+        ...preview, billing_source: 'platform_credits', estimate_status: 'available',
+        pricing_version: 'price-v1', preview_guard: 'guard-abc',
+        platform_credits: { provider: 'dashscope', model: 'qwen-image-2.0', media_kind: 'image', units: 1,
+            pricing_version: 'price-v1', credits_per_unit: 30, estimated_credits: 30, available_credits: 100 },
+        ...overrides,
+    });
+    it('shows the frozen quote and submits the confirmed request with guard, price version and the same key', async () => {
+        localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
+        const quoted = creditPreview();
+        vi.mocked(appAccessFetch).mockImplementation(async (url, init) => isPreview(url, init) ? reply(quoted)
+            : reply(receipt(JSON.parse(String(init?.body)).client_request_id)));
+        page(); await waitFor(() => expect(generate()).not.toBeDisabled()); fireEvent.click(generate());
+        const dialog = await screen.findByRole('dialog', { name: '确认生图费用' });
+        expect(dialog).toHaveTextContent('30 积分 / 张 × 1 张');
+        expect(dialog).toHaveTextContent('本次预计扣除30 积分');
+        expect(dialog).toHaveTextContent('当前可用积分100');
+        expect(dialog).toHaveTextContent('price-v1');
+        expect(dialog).toHaveTextContent('dashscope · qwen-image-2.0 · 镜头 f1');
+        expect(posts()).toHaveLength(0);
+        fireEvent.click(screen.getByRole('button', { name: '确认生成（扣 30 积分）' }));
+        await waitFor(() => expect(posts()).toHaveLength(1));
+        const previewCall = vi.mocked(appAccessFetch).mock.calls.find(([url, init]) => isPreview(url, init))!;
+        const previewBody = JSON.parse(String(previewCall[1]?.body));
+        const submitBody = JSON.parse(String(posts()[0][1]?.body));
+        expect(submitBody).toMatchObject({ client_request_id: previewBody.client_request_id, preview_guard: 'guard-abc', expected_pricing_version: 'price-v1' });
+        expect(screen.queryByRole('dialog', { name: '确认生图费用' })).not.toBeInTheDocument();
+    });
+    it('blocks submission when pricing or credits fail preflight', async () => {
+        localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
+        vi.mocked(appAccessFetch).mockImplementation(async (url, init) => isPreview(url, init)
+            ? reply(creditPreview({ can_confirm: false, estimate_status: 'pricing_unavailable', pricing_version: null, platform_credits: null,
+                blocking_reasons: [{ code: 'pricing_unavailable', message: '当前模型尚未配置平台积分价格' }] }))
+            : reply(receipt('should-not-submit')));
+        page(); await waitFor(() => expect(generate()).not.toBeDisabled()); fireEvent.click(generate());
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('当前模型尚未配置平台积分价格'));
+        expect(posts()).toHaveLength(0);
+        expect(screen.queryByRole('dialog', { name: '确认生图费用' })).not.toBeInTheDocument();
+        expect(listStudioAssetImageRequests(owner())).toHaveLength(0);
+    });
+    it('cancelling the fee dialog submits nothing and leaves the shot idle', async () => {
+        localStorage.setItem('lumenx_platform_token', 'ui-test-platform-session');
+        vi.mocked(appAccessFetch).mockImplementation(async (url, init) => isPreview(url, init) ? reply(creditPreview())
+            : reply(receipt('should-not-submit')));
+        page(); await waitFor(() => expect(generate()).not.toBeDisabled()); fireEvent.click(generate());
+        await screen.findByRole('dialog', { name: '确认生图费用' });
+        fireEvent.click(screen.getByRole('button', { name: '取消' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认生图费用' })).not.toBeInTheDocument());
+        expect(posts()).toHaveLength(0);
+        expect(listStudioAssetImageRequests(owner())).toHaveLength(0);
     });
 });
