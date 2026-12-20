@@ -874,3 +874,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 实现：`LLMAdapter` 将 `DeepSeek-Flash` 及别名 `deepseek-flash` / `deepseek-v4.1-flash-1214` 归入 MiniMax 托管模型路由，规范化模型 ID 为 `DeepSeek-Flash`；继续使用 `MINIMAX_API_KEY` 或匹配的 MiniMax BYOK 凭证，请求不附带 DashScope `enable_thinking`，计费与用量记录 `provider=minimax`。DeepSeek-Flash 优先尝试官方 OpenAI 兼容端点 `api.minimaxi.com` / `api.minimax.io`，再回退 `api.minimaxi.chat`。剧本改写下拉框新增 `DeepSeek-Flash · DeepSeek V4.1 Flash 1214（1M 上下文 · MiniMax）`，平台/设置文案与提示同步补充该模型。
 - 定价：新增迁移 `032_deepseek_flash_minimax_pricing.sql`，为 `minimax/DeepSeek-Flash` 写入默认定价版本 `2026-12-20.2`（输入 1 积分/1k、输出 3 积分/1k）。迁移尚未部署到生产。
 - 验证：后端相关隔离回归 107 项通过（新增 DeepSeek-Flash 路由/端点/规范化、改写接口凭证校验、迁移 032 与积分估算用例）；前端 `ScriptRewriteModal.spec.tsx` 7 项与 `minimax-key-settings.test.tsx` 2 项通过，TypeScript 检查通过。测试使用 LLM 替身，不调用真实 MiniMax 接口、不产生扣费。本次未提交、未部署生产。
+
+## 2026-12-20 DeepSeek-Flash 生产部署
+
+- 部署提交：`5045cd4`（`feature/skill-runtime-production`，`feat: 支持 MiniMax 托管 DeepSeek-Flash`）。发布目录 `/www/server/yingban-deepseek-release-20261220T092114Z`，包含 `backend-before/llm_adapter.py`、`candidate/`、`static-before.tar.gz`、在线 SQLite 备份 `platform.db.before`（956K）与 `h3-scheduler.sqlite3.before`（28K），以及迁移预演副本。
+- 迁移：先在发布目录以 `platform.db.before` 副本预演 `032_deepseek_flash_minimax_pricing.sql`，成功写入 `minimax/DeepSeek-Flash`（输入 1、输出 3 积分/1k）；随后备份生产库并正式应用，线上 `schema_migrations` 最新为 `032_deepseek_flash_minimax_pricing.sql`。
+- 后端：仅原子替换 `src/apps/comic_gen/llm_adapter.py` 并新增迁移文件，保留原属主/权限；线上 SHA-256 分别为 `545cff88…` 与 `77013809…`，与 `5045cd4` 候选一致。`api.py` 未改动，继续保持 `0292c469…`。
+- 前端：在 `5045cd4` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`；`index.html`（11,613 字节）SHA-256 `cedbc687…`，含 `DeepSeek-Flash` 标记的 chunk `/_next/static/chunks/5575.9d2e932283f764df.js`（835,671 字节）SHA-256 `a01e3465…`，均经公网 `/static/` 返回 200。
+- 重启与读回：`lumenx.service` MainPID `871807`→`872175`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径与两条改写路由正常，重启后 journal 无 traceback/exception/error；H3 `batches` 保持 12 行。
+- 验证仅做健康、OpenAPI、静态哈希/200、SQLite 只读查询与日志检查；未登录写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
+- 回滚方式：恢复 `backend-before/llm_adapter.py`、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；迁移 032 为附加定价行，旧代码可忽略，如需完全还原可使用 `platform.db.before` 并先确认无新增业务写入。本次未触发回滚。
