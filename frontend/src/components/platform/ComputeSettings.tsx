@@ -106,10 +106,12 @@ export default function ComputeSettings() {
     }
   };
 
-  const selectedCredential = credentials.find(item => item.id === credentialRef && item.status === "active");
+  const unifiedCredentials = credentials.filter(item => item.provider !== "xiangongyun");
+  const hasXiangongyunBinding = credentials.some(item => item.provider === "xiangongyun" && item.status === "active");
+  const selectedCredential = unifiedCredentials.find(item => item.id === credentialRef && item.status === "active");
 
   const save = () => {
-    saveComputePreference(mode, credentialRef || null, mode === "byok" ? selectedCredential?.provider : null);
+    saveComputePreference(mode, selectedCredential?.id || null, mode === "byok" ? selectedCredential?.provider : null);
     setMessage("算力来源已保存；下一次生成请求开始生效。");
   };
 
@@ -254,6 +256,11 @@ export default function ComputeSettings() {
                 {selectedCredential ? `${selectedCredential.label}（${selectedCredential.provider}）` : "未选择"}
               </span>
             </p>
+            {mode === "byok" && !selectedCredential && credentialRef && (
+              <p className="text-xs text-status-processing-fg mt-1 leading-relaxed">
+                当前保存的是仙宫云 H3 独立绑定或已失效凭证，请在下方重新选择统一 BYOK 凭证并保存。
+              </p>
+            )}
           </button>
         </div>
 
@@ -262,11 +269,11 @@ export default function ComputeSettings() {
             <label className="text-xs text-text-muted font-medium">选择当前使用的个人凭证（选择后请点击下方保存）</label>
             <select
               className="glass-input w-full"
-              value={credentialRef}
+              value={selectedCredential ? credentialRef : ""}
               onChange={event => setCredentialRef(event.target.value)}
             >
               <option value="">选择已保存的 API-Key 凭证</option>
-              {credentials
+              {unifiedCredentials
                 .filter(item => item.status === "active")
                 .map(item => (
                   <option key={item.id} value={item.id}>
@@ -282,7 +289,7 @@ export default function ComputeSettings() {
             type="button"
             className="bg-primary text-white text-xs px-5 py-2.5 rounded-xl font-semibold hover:bg-primary/90 transition-all shadow-md disabled:opacity-50"
             onClick={save}
-            disabled={mode === "byok" && !credentialRef}
+            disabled={mode === "byok" && !selectedCredential}
           >
             保存算力来源偏好
           </button>
@@ -463,7 +470,7 @@ export default function ComputeSettings() {
         {credentials.length > 0 && (
           <div className="mt-5 space-y-2 border-t border-glass-border pt-4">
             <h4 className="text-xs font-semibold text-text-secondary">已保存的自备凭证列表</h4>
-            {credentials.map(item => (
+            {unifiedCredentials.map(item => (
               <div
                 key={item.id}
                 className="flex items-center justify-between border border-glass-border rounded-xl px-4 py-2.5 text-xs bg-surface/40"
@@ -496,6 +503,11 @@ export default function ComputeSettings() {
                 {item.status !== "active" && <span>已撤销</span>}
               </div>
             ))}
+            {hasXiangongyunBinding && (
+              <p className="text-xs text-text-muted leading-relaxed pt-1">
+                仙宫云 H3 账号由「仙宫云 H3 GPU 算力」标签独立绑定和管理，不占用当前 BYOK 凭证；将 MiniMax 设为当前凭证不会影响仙宫云 H3 生成视频。
+              </p>
+            )}
           </div>
         )}
       </div>

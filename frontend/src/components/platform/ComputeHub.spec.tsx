@@ -122,6 +122,8 @@ it('activates a saved MiniMax credential as the current BYOK credential', async 
   vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
   render(<ComputeHub />);
   const activateButtons = await screen.findAllByRole('button', { name: '设为当前' });
+  expect(activateButtons).toHaveLength(1);
+  expect(screen.getByText(/不占用当前 BYOK 凭证/)).toBeInTheDocument();
   fireEvent.click(activateButtons[0]);
   expect(getBillingMode()).toBe('byok');
   expect(getCredentialRef()).toBe(minimax.id);

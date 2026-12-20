@@ -967,3 +967,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
 - 验证仅做静态哈希/公网 200、健康与日志检查；未登录生产写入，未调用真实 MiniMax 接口或产生扣费。
 - 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
+
+## 2026-12-20 BYOK 与仙宫云 H3 独立绑定边界澄清
+
+- 分支和基线为 `feature/skill-runtime-production` / `ea23d5a` 工作树。责任文件：`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/components/platform/ComputeHub.spec.tsx`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 背景：统一 BYOK 入口一次只保存一条当前凭证，但仙宫云 H3 视频通过 `platform_xiangongyun_bindings` 与 `resolve_xiangongyun_token` 独立解析，不依赖 `X-LumenX-Credential-Ref`。此前仙宫云 H3 绑定凭证也显示在统一 BYOK 列表并可选为「当前」，容易让用户误以为 MiniMax 与仙宫云 H3 互斥。
+- 实现：前端将 `provider=xiangongyun` 从统一 BYOK 下拉与凭证列表中分离，不再提供「设为当前」；当检测到当前保存的是仙宫云独立绑定或失效凭证时提示重新选择；列表底部明确说明将 MiniMax 设为当前凭证不影响仙宫云 H3 生成视频。后端未改动，继续按原契约以独立绑定解析 H3 凭证。
+- 验证：`ComputeHub.spec.tsx` 5 项与 `ScriptRewriteModal.spec.tsx` 9 项通过（断言仙宫云 H3 无「设为当前」按钮、提示文案存在及 MiniMax 可激活），TypeScript 检查通过。本次为前端澄清修复，待部署静态资源。
