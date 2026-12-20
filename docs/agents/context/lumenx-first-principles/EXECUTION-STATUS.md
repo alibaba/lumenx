@@ -1024,3 +1024,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 后端：`PromptConfig` 新增 `analysis_model`（空 = 系统默认），`UpdatePromptConfigRequest` 与 `Pipeline.update_prompt_config` 持久化该字段；提取预览与保存解析将项目 `analysis_model` 传入 `ScriptProcessor.parse_novel(..., model=...)`，并纳入提取缓存 key；`parse_novel` 按所选模型检查供应商配置，缺失凭证时返回可操作说明，BYOK 仍不回退平台 Key。
 - 前端：项目「提示词配置」新增「剧本分析模型」下拉，支持系统默认、`DeepSeek-Flash`、`MiniMax-M4`/`MiniMax-M4-Highspeed`/`MiniMax-M3.1-Flash` 与通义模型；保存后经既有确认回读流程生效。
 - 验证：后端隔离回归 323 项通过；前端 `SettingsModalReadback.spec.tsx` 14 项通过，TypeScript 检查通过。测试使用假 OpenAI 客户端、临时存储与 API 替身，不调用真实供应商、不产生扣费。本次功能待部署生产。
+
+## 2026-12-20 剧本分析模型可配置（支持 MiniMax DeepSeek-Flash）生产部署
+
+- 部署提交：`0c95e77`（`feature/skill-runtime-production`，`feat: 支持项目级配置剧本分析模型（含 DeepSeek-Flash）`）。发布目录 `/www/server/yingban-analysis-model-release-20261220T110051Z`，包含 `backend-before/` 四个后端文件、`candidate/` 候选包、`static-before.tar.gz` 全量静态备份与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。未执行数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/apps/comic_gen/{models.py,api.py,llm.py,pipeline.py}` 基线哈希与 `b69bccd` 父提交一致后原子替换，保留原属主/权限（`501:20 644`、`root:root 600`、`501:20 644`、`root:root 600`）；部署后 SHA-256 分别为 `77e4bbef…`、`1cac6471…`、`39627aad…`、`bdfa1a13…`，与候选一致；`llm_adapter.py` 保持 `b7437e26…` 未变更。
+- 前端：在 `0c95e77` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `39b1409e…`，含「剧本分析模型」下拉的 chunk `/_next/static/chunks/5575.1edb869539440611.js`（838,392 字节）SHA-256 `29dce5ce…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 生产离线验证：使用生产 `.venv`、已部署模块与假 OpenAI 客户端离线执行 `ScriptProcessor.parse_novel(..., model="DeepSeek-Flash")`；BYOK 绑定 `minimax` 个人凭证时提取角色 `项羽` 成功，调用使用个人 Key `user-minimax-key`、端点走 MiniMax `https://api.minimaxi.com/v1` 且模型为 `DeepSeek-Flash`，未调用真实供应商或产生扣费。
+- 重启与读回：`lumenx.service` MainPID `874288`→`874643`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径且 `PromptConfig`/`UpdatePromptConfigRequest` 均包含 `analysis_model`，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
+- 验证仅做静态哈希、离线假客户端检查、健康、OpenAPI、SQLite 只读查询与日志检查；未登录生产写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
+- 回滚方式：恢复 `backend-before/` 四个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
