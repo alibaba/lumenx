@@ -838,3 +838,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 剧本智能改写弹窗新增“本次任务模型”下拉框，默认“系统默认（自动选择）”，可按本次调用选择 `qwen3.7-plus`、`qwen3.6-plus`、`qwen3.6-flash` 或 `kimi-k2.6`，仅随当前请求的 `model` 字段提交，不写入项目或全局配置；结果区展示后端返回的实际选用模型。后端对模型名去空白并限制长度 128，空白模型回退到 `LLMAdapter` 默认模型。
 - 验证：隔离后端 `tests/test_script_rewrite_api.py` 6 项与 `tests/test_llm_environment.py` 11 项通过；前端 `ScriptRewriteModal.spec.tsx` 5 项通过，TypeScript 检查通过。未部署生产，未调用真实 LLM 或付费接口。
 - 已知边界：模型选择只改变调用模型名，不补齐缺失的 LLM API Key；当前线上出现“LLM 服务未配置或 API Key 缺失”时，仍需配置平台 LLM 凭证或启用匹配的个人 BYOK 凭证。`kimi-k2.6` 等非 DashScope 官方模型是否可用取决于实际配置的兼容端点。
+
+## 2026-12-20 剧本改写按任务选择模型生产部署
+
+- 部署提交：`b100530`（`feature/skill-runtime-production`）。发布目录 `/www/server/yingban-rewrite-model-release-20261220T083716Z`，包含 `backend-before/api.py`、`candidate/`、`static-before/` 全量静态备份，以及只读备份的 `platform.db` 与 `.h3-scheduler.sqlite3`。未执行数据库迁移，未改写项目数据与队列。
+- 后端仅原子替换 `src/apps/comic_gen/api.py`（保留 `root:root 600`），线上 SHA-256 `beffe79a…` 与候选一致。前端在当前 `b100530` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件，校验无 AppleDouble/DS_Store 后以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，并清理 Web 目录遗留的 AppleDouble 文件；站点文件数为 93。关键静态文件 `index.html` 与含模型选择标记的 chunk `/_next/static/chunks/5575.4d0adf3c4868f1d9.js`（835,263 字节）本地与线上 SHA-256 一致，经 `/static/` 访问均返回 200。
+- 重启与读回：`lumenx.service` MainPID `870669`→`871267`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`，重启后 5 分钟日志匹配 traceback/exception/error 的行数为 0。本机 `/health` 正常（`studio_projects=26`）；OpenAPI 共 334 条路径，两条改写路由均存在，`RewriteScriptRequest.model` 为 `maxLength=128` 可空字符串；对不存在项目提交带 `model` 的改写请求返回 404，129 字符模型名返回 422。部署前后 H3 批次均为 `completed=10`、`failed=2`。
+- 验证仅做健康、OpenAPI、静态哈希、只读队列计数与无副作用错误请求探测；未登录生产工作区写入，未调用真实 LLM、供应商、GPU 或付费接口。
+- 回滚方式：恢复 `backend-before/api.py`、将 `static-before/` 同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
