@@ -40,7 +40,7 @@ import { GenerationBanner, type BannerState } from "./storyboard-r2v/GenerationB
 import { FrameReadbackError, clearFrameEditFailures, frameEditFailure, frameEditsPending, frameRefiningKey, trackFrameEdit, useFrameCommand } from '@/lib/useFrameCommand';
 import { captureFrameEditRevision, enqueueFrameEdit, releaseFrameEditRevision, sendFrameRevisionEdit, type FrameEditRevision } from '@/lib/frameEditQueue';
 import { dialogueAudioOperationKey } from '@/lib/dialogueAudioState';
-import { selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlForTask } from '@/lib/dubSource';
+import { isExtensionVideoTask, selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlForTask } from '@/lib/dubSource';
 import { confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from '@/lib/projectReadback';
 import { sameReadVersion } from '@/lib/frameCommandSnapshot';
 import { useStudioAssetImageRequests, usesStudioQwenImageCore } from '@/lib/useStudioAssetImageRequests';
@@ -1986,6 +1986,7 @@ function StoryboardR2VSession() {
         const autoSelectTargets = shots.flatMap(s => {
             const task = s.videoTaskId ? tasksById.get(s.videoTaskId) : undefined;
             if (!currentProject?.id || !s.videoTaskId || task?.frame_id !== s.id || task.status !== "completed" || s.videoStatus === "completed") return [];
+            if (isExtensionVideoTask(task)) return [];
             const key = `${currentProject.id}:${s.id}:${s.videoTaskId}`;
             return autoSelectInFlightRef.current.has(key) || autoSelectAttemptedRef.current.has(key) ? [] : [{ frameId: s.id, key }];
         });
@@ -1995,6 +1996,15 @@ function StoryboardR2VSession() {
                 if (!s.videoTaskId) return s;
                 const task = tasksById.get(s.videoTaskId);
                 if (!task || task.frame_id !== s.id) return s;
+                if (isExtensionVideoTask(task) && (task.status === "completed" || task.status === "needs_confirmation")) {
+                    // This result is a candidate. Restore the saved take even when the task completed during recovery.
+                    const frame = currentProject?.frames.find(f => f.id === s.id);
+                    if (!frame) return s;
+                    const { videoTaskId, videoStatus, videoUrl } = frameToShotNode(frame, allVideoTasks, s.tabMode);
+                    if (videoTaskId === s.videoTaskId && videoStatus === s.videoStatus && videoUrl === s.videoUrl) return s;
+                    changed = true;
+                    return { ...s, videoTaskId, videoStatus, videoUrl };
+                }
                 if (task.status === "completed" && s.videoStatus !== "completed") {
                     changed = true;
                     return { ...s, videoStatus: "completed" as const, videoUrl: task.video_url };
@@ -2053,7 +2063,7 @@ function StoryboardR2VSession() {
                 }
             })();
         }
-    }, [allVideoTasks, currentProject?.id, currentProjectReadGuard, setCommandError, shots]);
+    }, [allVideoTasks, currentProject?.id, currentProject?.frames, currentProjectReadGuard, setCommandError, shots]);
 
     // Compare modal needs the actual VideoTask objects for the
     // currently-selected ids (in whatever order they were selected).

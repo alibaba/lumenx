@@ -300,6 +300,7 @@ export interface VideoTask {
     model?: string;
     frame_id?: string;
     generation_mode?: string;
+    reference_task_type?: string | null;
     last_frame_url?: string | null;
     reference_video_urls?: string[];
     reference_image_urls?: string[];

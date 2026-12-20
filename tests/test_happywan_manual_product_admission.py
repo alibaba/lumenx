@@ -1,4 +1,5 @@
 """HappyWan manual product admission uses frozen media, exact intent, and replayable receipts."""
+import json
 import subprocess
 
 import pytest
@@ -8,10 +9,13 @@ from src.apps.atelier.generation_commands import ManualOrderedVideoCandidateBatc
 from src.apps.atelier.generation_draft import OrderedGenerationDraftCommand
 from src.apps.atelier.models import AtelierProject
 from src.apps.comic_gen.models import Script
+from src.models.provider_tasks import ProviderTaskStatus
 from tests.test_atelier_ordered_generation_admission import command, image, owner
+from tests.test_provider_upload import install_success_transport
 from tests.test_provider_video_entry import URL
 from tests.test_studio_legacy_wan3_video_guard import _legacy_payload
 from tests.test_studio_ordered_provider_entry import entry, payload
+from tests.test_studio_provider_recovery_dispatcher import _dispatcher
 
 
 @pytest.mark.parametrize("model", ["happywan", "happywan-prime"])
@@ -42,13 +46,17 @@ def test_studio_tail_only_receipt_replay_and_omitted_extension(entry, model):
     assert client.post(url, json=identity).status_code == 409 and len(provider.submits) == 1
 
 
+def _video_operation(runtime, task_type, duration):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=240x240:d=2:r=24",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(runtime.data_dir / "uploads/base.mp4")], check=True)
+    return payload(model="happywan", generation_mode="v2v", reference_video_urls=["uploads/base.mp4"],
+                   reference_task_type=task_type, ratio="adaptive", duration=duration)
+
+
 @pytest.mark.parametrize("task_type,duration", [("edit", -1), ("extend", 4)])
 def test_studio_video_operation_receipt_and_same_id_conflict(entry, task_type, duration):
     runtime, client, scheduled, _, _ = entry
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=240x240:d=2:r=24",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(runtime.data_dir / "uploads/base.mp4")], check=True)
-    body = payload(model="happywan", generation_mode="v2v", reference_video_urls=["uploads/base.mp4"],
-                   reference_task_type=task_type, ratio="adaptive", duration=duration)
+    body = _video_operation(runtime, task_type, duration)
     response = client.post(URL, json=body)
     assert response.status_code == 200, response.text
     task, = runtime.read_committed_script("p").video_tasks
@@ -57,6 +65,37 @@ def test_studio_video_operation_receipt_and_same_id_conflict(entry, task_type, d
     assert task.provider_execution.media[0]["role"] == "reference_video"
     assert client.post(URL, json={**body, "seed": 1}).status_code == 409
     assert len(scheduled) == 1
+
+
+def test_recovered_studio_extension_only_becomes_a_take_after_manual_selection(entry, monkeypatch):
+    install_success_transport(monkeypatch)
+    runtime, client, scheduled, provider, _ = entry
+    response = client.post(URL, json=_video_operation(runtime, "extend", 2))
+    assert response.status_code == 200, response.text
+    task_id, = response.json()["task_ids"]
+    (submit, args), = scheduled
+    submit(*args)
+    provider.query_status = ProviderTaskStatus.SUCCEEDED
+    provider.query_raw_status = "SUCCEEDED"
+    provider.query_video_url = "https://media.example.invalid/extension.mp4"
+    provider.fetch_bytes = (runtime.data_dir / "uploads/base.mp4").read_bytes()
+    dispatcher = _dispatcher(runtime)
+    assert dispatcher.run_once() == ("queried", "p", task_id)
+    assert dispatcher.run_once() == ("fetched", "p", task_id)
+
+    auto = client.post("/projects/p/frames/frame/auto_select_latest_video")
+    assert auto.status_code == 200, auto.text
+    assert auto.json()["video_tasks"][0]["reference_task_type"] == "extend"
+    assert auto.json()["frames"][0]["selected_video_id"] is None
+    saved = Script.model_validate(json.loads((runtime.data_dir / "projects.json").read_text())["p"])
+    with pytest.raises(ValueError, match="no completed video selected"):
+        runtime._merge_input_paths(saved)
+    manual = client.post("/projects/p/frames/frame/select_video", json={"video_id": task_id})
+    assert manual.status_code == 200, manual.text
+    assert runtime._merge_input_paths(runtime.read_committed_script("p")) == [
+        str(runtime.data_dir / saved.video_tasks[0].video_url),
+    ]
+    assert len(provider.submits) == 1
 
 
 @pytest.mark.parametrize("model", ["happywan", "happywan/happywan-prime#video"])

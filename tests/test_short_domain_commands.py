@@ -165,6 +165,24 @@ def _pause_first_iteration(values, paused, release):
     return ObservedList(values)
 
 
+def test_extension_never_becomes_implicit_fallback_and_regular_edit_still_auto_selects(pipeline):
+    script = pipeline.scripts["p"]
+    extension, edit = script.video_tasks
+    extension.model, extension.generation_mode, extension.reference_task_type = "happywan", "v2v", "extend"
+    edit.model, edit.generation_mode, edit.reference_task_type = "happywan", "v2v", "edit"
+    extension.created_at = 3
+    pipeline._save_data()
+
+    assert pipeline.resolve_frame_video_for_render(script.frames[0], script.video_tasks) == "new.mp4"
+    assert pipeline.auto_select_latest_video("p", "f1").frames[0].selected_video_id == edit.id
+    pipeline.select_video_for_frame("p", "f1", extension.id)
+    pipeline.unpin_video("p", "f1")
+    assert pipeline.auto_select_latest_video("p", "f1").frames[0].selected_video_id == extension.id
+    script.video_tasks.append(edit.model_copy(update={"id": "latest", "created_at": 4, "video_url": "latest.mp4"}))
+    pipeline._save_data()
+    assert pipeline.auto_select_latest_video("p", "f1").frames[0].selected_video_id == "latest"
+
+
 def test_manual_pick_wins_against_an_inflight_automatic_pick(pipeline):
     script = pipeline.scripts["p"]
     paused, release = Event(), Event()

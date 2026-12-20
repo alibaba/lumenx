@@ -3887,14 +3887,19 @@ class ComicGenPipeline:
             self._save_data()
             return script.model_copy(deep=True)
 
-    def auto_select_latest_video(self, script_id: str, frame_id: str) -> Script:
-        """Auto select: pick the latest completed video task for this frame.
+    @staticmethod
+    def _eligible_frame_videos(frame: StoryboardFrame, tasks: List[VideoTask]) -> List[VideoTask]:
+        """An extension may contain just the new segment. Only an existing choice can make it a whole take."""
+        return [
+            task for task in tasks
+            if task.frame_id == frame.id
+            and task.status == GenerationStatus.COMPLETED
+            and task.video_url
+            and (task.reference_task_type != "extend" or task.id == frame.selected_video_id)
+        ]
 
-        Idempotent. Skips the update entirely if the frame is pinned by the
-        user (is_video_pinned=True). Called by the frontend on every task
-        completion poll — the pin check is what makes latest-wins respect
-        user intent.
-        """
+    def auto_select_latest_video(self, script_id: str, frame_id: str) -> Script:
+        """Pick the newest eligible take on completion polls unless the user pinned one."""
         with self._save_lock:
             self.assert_storage_available()
             script = self.scripts.get(script_id)
@@ -3908,18 +3913,7 @@ class ComicGenPipeline:
             if frame.is_video_pinned:
                 return self.read_committed_script(script_id)  # user has manually pinned — don't overwrite
 
-            # Latest completed task wins. VideoTask carries created_at
-            # (default_factory=time.time); we use it as the "completion order"
-            # proxy. Backend doesn't track per-task completion time, but tasks
-            # in the same batch are queued at roughly the same created_at and
-            # complete in arrival order — close enough for "show me what just
-            # came out" UX.
-            frame_tasks = [
-                t for t in script.video_tasks
-                if t.frame_id == frame_id
-                and t.status == GenerationStatus.COMPLETED
-                and t.video_url
-            ]
+            frame_tasks = self._eligible_frame_videos(frame, script.video_tasks)
             if not frame_tasks:
                 return self.read_committed_script(script_id)  # nothing to select yet
 
@@ -4134,7 +4128,7 @@ class ComicGenPipeline:
         return task
 
     def _effective_video_task_for_frame(self, frame: StoryboardFrame, tasks: List[VideoTask]) -> Optional[VideoTask]:
-        frame_tasks = [task for task in tasks if task.frame_id == frame.id and task.video_url and task.status == "completed"]
+        frame_tasks = self._eligible_frame_videos(frame, tasks)
         if frame.selected_video_id:
             return next((task for task in frame_tasks if task.id == frame.selected_video_id), None)
         return frame_tasks[0] if frame_tasks else None

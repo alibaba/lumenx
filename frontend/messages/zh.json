@@ -13,6 +13,7 @@
     "remove": "移除",
     "uploading": "上传中…",
     "uploadError": "素材上传失败，请重新选择文件。",
+    "extensionTake": "延长片段，选用后替换整镜，不会自动拼接。",
     "extendHint": "单向延长返回新增片段。请在提示词中指定延长方向。",
     "audio": "生成声音",
     "default": "由模型决定"

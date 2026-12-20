@@ -59,6 +59,27 @@ describe('dub source-safe display components', () => {
         useProjectStore.setState({ currentProject: null, projects: [] });
     });
 
+    it('labels extension candidates and allows the user to choose them explicitly', () => {
+        const onSetActive = vi.fn();
+        const extension = { ...task, model: 'happywan', reference_task_type: 'extend' };
+        renderWithIntl(<CandidateThumb task={extension} isCompareSelected={false} onClick={noop}
+            onToggleStar={noop} onSetLabel={noop} onSetActive={onSetActive} />);
+        expect(screen.getByText(/延长片段.*整镜/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Set as active take/i }));
+        expect(onSetActive).toHaveBeenCalledWith(extension);
+    });
+
+    it('asks for a take when the only available variant is an extension', () => {
+        const currentProject = project({ image_prompt: 'Shot to extend' });
+        currentProject.video_tasks = [{ ...task, model: 'happywan', reference_task_type: 'extend' }];
+        useProjectStore.setState({ currentProject });
+        const { container } = renderWithIntl(<VideoAssembly />);
+        expect(container.querySelector('video')).toBeNull();
+        fireEvent.click(screen.getByText('Shot to extend'));
+        expect(screen.getByText(/延长片段.*整镜/)).toBeInTheDocument();
+        expect(container.querySelector('video')?.getAttribute('src')).toContain('raw/a.mp4');
+    });
+
     it('CandidateThumb ignores legacy dubbed URL unless caller supplies a verified display URL', () => {
         renderWithIntl(<CandidateThumb
             task={task}

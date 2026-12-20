@@ -126,6 +126,37 @@ def _install_script(item: pipeline_module.ComicGenPipeline, frames: list[Storybo
     item._save_data()
 
 
+def test_real_merge_keeps_original_until_extension_is_explicitly_selected(real_pipeline, ffmpeg_tools, tmp_path):
+    ffmpeg, ffprobe = ffmpeg_tools
+    item = real_pipeline
+    _make_clip(ffmpeg, item.data_dir / "video/original.mp4", color="red", freq=440, duration=8)
+    _make_clip(ffmpeg, item.data_dir / "video/extension.mp4", color="blue", freq=880, duration=2)
+    _install_script(
+        item,
+        frames=[StoryboardFrame(id="f1", scene_id="", selected_video_id="A", video_url="video/original.mp4")],
+        tasks=[
+            VideoTask(id="A", project_id="p", frame_id="f1", image_url="", prompt="", created_at=1,
+                      status="completed", duration=8, video_url="video/original.mp4"),
+            VideoTask(id="B", project_id="p", frame_id="f1", image_url="", prompt="", created_at=2,
+                      status="completed", duration=2, video_url="video/extension.mp4", model="happywan",
+                      generation_mode="v2v", reference_task_type="extend", reference_video_urls=["video/original.mp4"]),
+        ],
+    )
+
+    assert item.auto_select_latest_video("p", "f1").frames[0].selected_video_id == "A"
+    original = Path(item._output_ref_path(item.merge_videos("p").merged_video_url))
+    assert float(_probe_json(ffprobe, original)["format"]["duration"]) == pytest.approx(8, abs=0.2)
+    red, _, blue = _sample_rgb(ffmpeg, original, 0.5, tmp_path)
+    assert red > blue + 40
+
+    item.select_video_for_frame("p", "f1", "B")
+    assert item.auto_select_latest_video("p", "f1").frames[0].selected_video_id == "B"
+    replacement = Path(item._output_ref_path(item.merge_videos("p").merged_video_url))
+    assert float(_probe_json(ffprobe, replacement)["format"]["duration"]) == pytest.approx(2, abs=0.2)
+    red, _, blue = _sample_rgb(ffmpeg, replacement, 0.5, tmp_path)
+    assert blue > red + 40
+
+
 def test_real_merge_preserves_story_order_duration_and_streams(real_pipeline, ffmpeg_tools, tmp_path):
     ffmpeg, ffprobe = ffmpeg_tools
     item = real_pipeline

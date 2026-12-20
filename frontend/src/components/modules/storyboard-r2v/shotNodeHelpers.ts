@@ -7,7 +7,7 @@
  * Kept free of React / state so unit tests can exercise the migration
  * + history bookkeeping independently of the UI layer.
  */
-import { selectFrameAssemblyVideo, type FrameDubLike, type VideoTaskLike } from "@/lib/dubSource";
+import { isExtensionVideoTask, selectFrameAssemblyVideo, type FrameDubLike, type VideoTaskLike } from "@/lib/dubSource";
 import { T2I_HISTORY_LIMIT, type ShotNode } from "./ShotCard";
 
 type FrameToShotInput = FrameDubLike & {
@@ -205,7 +205,7 @@ export function frameToShotNode(
         t.status === "pending" || t.status === "processing"
     );
     const latestCompleted = frameTasks.find((t: VideoTaskLike) =>
-        t.status === "completed" && t.video_url
+        t.status === "completed" && t.video_url && !isExtensionVideoTask(t)
     );
     const needsConfirmationTask = frameTasks.find((t: VideoTaskLike) =>
         t.status === "needs_confirmation"
@@ -214,10 +214,11 @@ export function frameToShotNode(
     let videoStatus: "pending" | "processing" | "completed" | "failed" | "needs_confirmation" | undefined;
     const selectedSource = selectFrameAssemblyVideo(frame, videoTasks ?? []);
     const selectedMismatch = selectedSource.kind === "none" && selectedSource.reason === "selected-mismatch";
+    const legacyExtension = frame.video_url && frameTasks.some(t => t.video_url === frame.video_url && isExtensionVideoTask(t));
     let videoUrl: string | undefined =
         selectedSource.kind === "preview" || selectedSource.kind === "applied" || selectedSource.kind === "original"
             ? selectedSource.url
-            : selectedMismatch ? undefined : frame.video_url || undefined;
+            : selectedMismatch || legacyExtension ? undefined : frame.video_url || undefined;
     const hasSelectedTaskVideo =
         selectedSource.kind === "preview" || selectedSource.kind === "applied" || selectedSource.kind === "original";
     let videoTaskId: string | undefined = hasSelectedTaskVideo ? selectedSource.taskId : undefined;
@@ -232,7 +233,7 @@ export function frameToShotNode(
     } else if (needsConfirmationTask) {
         videoStatus = "needs_confirmation";
         videoTaskId = needsConfirmationTask.id || undefined;
-        videoUrl = needsConfirmationTask.video_url || videoUrl;
+        if (!isExtensionVideoTask(needsConfirmationTask)) videoUrl = needsConfirmationTask.video_url || videoUrl;
     } else if (frameTasks.some((t: VideoTaskLike) => t.status === "failed")) {
         videoStatus = "failed";
     }

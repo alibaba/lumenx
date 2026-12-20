@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl";
 import { PendingTaskAffordance } from "@/components/shared/PendingTaskAffordance";
 import PreviewVideo from "@/components/shared/preview/PreviewVideo";
 import type { VideoTask } from "@/lib/api";
+import { isExtensionVideoTask } from "@/lib/dubSource";
 
 interface CandidateThumbProps {
     task: VideoTask;
@@ -57,6 +58,7 @@ export default function CandidateThumb({
     onRetry,
 }: CandidateThumbProps) {
     const t = useTranslations("storyboardR2V");
+    const th = useTranslations("happywanStudio");
     const status = task.status;
     const isProcessing = status === "pending" || status === "processing";
     const isFailed = status === "failed";
@@ -262,6 +264,10 @@ export default function CandidateThumb({
                     </span>
                 ) : null}
             </div>
+
+            {isCompleted && isExtensionVideoTask(task) && (
+                <span className="text-chrome text-text-secondary">{th("extensionTake")}</span>
+            )}
 
             {/* Label row — always visible per design grill ("不覆盖在视频上") */}
             {editingLabel ? (

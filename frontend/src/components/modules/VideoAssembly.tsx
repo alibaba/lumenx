@@ -8,7 +8,7 @@ import { useProjectStore } from "@/store/projectStore";
 import { API_URL, api, type BgmPreset } from "@/lib/api";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { getAssetUrl, extractErrorDetail } from "@/lib/utils";
-import { selectFrameAssemblyVideo, selectVerifiedAppliedDubUrlForTask } from "@/lib/dubSource";
+import { isExtensionVideoTask, selectFrameAssemblyVideo, selectVerifiedAppliedDubUrlForTask } from "@/lib/dubSource";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
 import SidePanelHeader from "@/components/shared/SidePanelHeader";
 import { confirmRawProjectAck, ProjectReadbackError } from "@/lib/projectReadback";
@@ -39,6 +39,7 @@ function isCurrentProject(projectId: string, environment: string | undefined, ge
 
 export default function VideoAssembly() {
     const ta = useTranslations("assembly");
+    const th = useTranslations("happywanStudio");
     const tc = useTranslations("frameCommands");
     const tStep = useTranslations("stepHeader");
     const currentProject = useProjectStore((state) => state.currentProject);
@@ -420,6 +421,9 @@ export default function VideoAssembly() {
                                                         </div>
                                                     </div>
 
+                                                    {isExtensionVideoTask(video) && (
+                                                        <p className="mb-2 text-xs text-text-secondary">{th("extensionTake")}</p>
+                                                    )}
                                                     {isSelected ? (
                                                         <div className="w-full py-2 bg-green-500/10 text-green-500 rounded-lg text-xs font-bold flex items-center justify-center gap-2 border border-green-500/20">
                                                             <Check size={14} /> {ta("selected")}

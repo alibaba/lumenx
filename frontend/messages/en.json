@@ -13,6 +13,7 @@
     "remove": "Remove",
     "uploading": "Uploading…",
     "uploadError": "Upload failed. Select the files again.",
+    "extensionTake": "Extension clip. Selecting it replaces the full shot without joining the clips.",
     "extendHint": "One-way extension returns the new segment. Specify the direction in your prompt.",
     "audio": "Generate audio",
     "default": "Model default"
