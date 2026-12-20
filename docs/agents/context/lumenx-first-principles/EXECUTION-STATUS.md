@@ -1268,3 +1268,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 根因：`XiangongyunClient.deploy_instance` 仍使用旧字段 `gpu_used: 1` 与 `image_id`，仙宫云当前 `/open/instance/deploy` 参数表要求 `gpu_count: 1`、`image`，并要求 `storage`、`storage_mount_path`、`system_disk_expand`、`system_disk_expand_size`；服务端未读到 GPU 数量，因此报至少部署 1 张 GPU。
 - 修复：按仙宫云官方 API Playground 当前部署参数表重写请求体：`gpu_model`、`gpu_count: 1`、`data_center_id`、`image`（映射原 `image_id`）、`image_type: "community"`、`storage: false`、`storage_mount_path: "/root/cloud"`、`system_disk_expand: false`、`system_disk_expand_size: 0`、`name`。方法签名、实例名确定性、幂等与不确定结果处理不变。
 - 验证：后端隔离回归 `tests/test_xiangongyun_manager.py` 与 `tests/test_xiangongyun_staging_admission.py` 共 130 项通过（部署请求测试改为校验完整官方字段）；使用假 HTTP 回执与临时队列，不调用真实供应商、不创建实例、不产生扣费。本次改动随后已生产部署，见下节。
+
+## 2026-12-20 H3 个人入口创建实例部署请求字段修复生产部署
+
+- 部署提交：`cff5fb5`（`feature/skill-runtime-production`，`fix: 修正仙宫云 H3 实例部署请求字段`；基线 `1a1ad26`）。发布目录 `/www/server/yingban-h3-deploy-fields-release-20261220T152950Z`，包含 `backend-before/xiangongyun_manager.py`、`candidate/xiangongyun_manager.py`，以及 SQLite 在线备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。本次仅后端单文件与文档变更，无前端静态变更、无数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/models/xiangongyun_manager.py` 基线 SHA-256 `b37230f4…`（33,809 字节）与 `1a1ad26` 一致后备份并原子替换，保持 `root:root 600`；部署后 SHA-256 `1447fa36…`（33,969 字节）与本地候选一致。
+- 重启与读回：`lumenx.service` MainPID `881394`→`881890`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 与 `https://yingban.dajilin.net/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
+- 验证边界：已确认部署文件哈希、权限、服务健康、公开读回与数据计数；未代替用户调用真实供应商部署接口，未创建真实实例、未开机、未产生扣费。部署后用户重新点击提交即可验证真实创建实例链路。
+- 回滚方式：将 `backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend/src/models/xiangongyun_manager.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
