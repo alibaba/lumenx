@@ -50,6 +50,7 @@ vi.mock('../storyboard-r2v/ShotCard', () => ({
         <button onClick={() => p.onSetGenerateCount?.(2)}>set count two</button>
         <button data-busy={p.generationBlockedBusy ? 'true' : 'false'} disabled={!!p.generationBlockedMessage} onClick={() => p.onGenerateBatch?.(2)}>{p.generationBlockedMessage ?? 'generate two'}</button>
         {p.onCancelVideo ? <button onClick={p.onCancelVideo}>cancel video</button> : null}
+        {p.referenceImageSlot}
         {p.children}
     </section>,
 }));
@@ -547,8 +548,9 @@ describe('StoryboardR2V video submit readback', () => {
         vi.mocked(axios.post).mockResolvedValue({ data: ack([savedFrame], initial.id, initial.revision + 1) });
         const { container } = renderPage({ ...initial, workflow_mode: 'r2v', frames: [{ ...initial.frames[0], reference_image_urls: [] }] });
         fireEvent.click(within(firstShot()).getByRole('button', { name: 'toggle shot' }));
-        await screen.findByText('H3 参考图');
-        const input = Array.from(container.querySelectorAll('input[type="file"]')).at(-1)!;
+        await within(firstShot()).findByText('H3 参考图');
+        const addReference = within(firstShot()).getByRole('button', { name: '添加参考图' });
+        const input = addReference.parentElement!.querySelector('input[type="file"]')!;
         const file = new File([new Uint8Array([1, 2, 3])], 'reference.png', { type: 'image/png' });
         fireEvent.change(input, { target: { files: [file] } });
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith(`${API_URL}/projects/a/frames/update`, {

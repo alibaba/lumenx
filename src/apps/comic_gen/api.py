@@ -3389,9 +3389,20 @@ def test_api_key(payload: TestKeyRequest, request: Request):
                 "message": f"网络连接超时或无法连接到端点 ({endpoint})。请检查网络连接或确认 Base URL 是否可达。\n详情: {str(e)}",
             }
         except Exception as e:
+            detail = str(e)
+            lowered = detail.lower()
+            if "overdue-payment" in lowered or "access denied" in lowered:
+                return {
+                    "success": False,
+                    "message": (
+                        "DashScope 账户欠费或余额不足（Access denied / overdue-payment）："
+                        "请为平台阿里云百炼账户充值，或更换有余额且已开通通义千问模型的 DASHSCOPE_API_KEY 后重试。\n"
+                        f"详情: {detail}"
+                    ),
+                }
             return {
                 "success": False,
-                "message": f"验证异常：{str(e)}",
+                "message": f"验证异常：{detail}",
             }
 
     elif provider == "minimax":

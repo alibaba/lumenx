@@ -66,6 +66,15 @@ describe('ShotCard generation pending feedback', () => {
         expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     });
 
+    it('renders the direct R2V reference slot inside the editor body', () => {
+        renderShotCard({
+            expanded: true,
+            shot: { ...shot, tabMode: 'direct_r2v' },
+            referenceImageSlot: <div>H3 参考图</div>,
+        });
+        expect(screen.getByText('H3 参考图')).toBeVisible();
+    });
+
     it('navigates to the formal H3 batch without starting standalone generation', () => {
         const openBatch = vi.fn();
         const { onGenerateBatch } = renderShotCard({

@@ -1244,3 +1244,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `880047`→`880716`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 与 `https://yingban.dajilin.net/health` 返回 200，OpenAPI 334 条路径；`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、OpenAPI 与数据计数及两域名公开读回；未登录生产写入，未调用真实上传、供应商或生成接口，未创建实例、未开机、未产生扣费。用户刷新页面后可在直接 R2V 镜头展开面板上传并保存参考图。
 - 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 H3 参考图入口可见性与 DashScope 欠费提示修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `1fabb81` 工作树。责任文件：`frontend/src/components/modules/storyboard-r2v/ShotCard.tsx`、`frontend/src/components/modules/StoryboardR2V.tsx`、`frontend/src/components/modules/__tests__/StoryboardR2VSubmit.spec.tsx`、`frontend/src/components/modules/__tests__/ShotCardGenerationFeedback.spec.tsx`、`src/apps/comic_gen/api.py`、`tests/test_api_key_verification.py` 与 H3 API 文档/测试矩阵。
+- 线上诊断：截图中的用户浏览器仍在使用部署前的旧前端包。生产访问日志显示该浏览器最后一次加载页面与旧 `layout-efb7d2f670c6041c.js` 在 21:00/22:16，本分支 22:32 部署后只出现 `wait` 状态轮询及 23:04 的 `batch_preview` 请求（后端新提示已生效），未加载新 `layout-57b97847afbe5d1d.js`；截图右下角「验证异常：Error code: 400 ... overdue-payment」来自 19:11 设置页 `POST /config/test-key` 的粘性错误 Toast，不是参考图上传或 H3 接口报错。
+- 修复：把直接 R2V 的参考图上传/移除控件从折叠工作台下移到 `ShotCard` 编辑区（提示词与资产标签下方、操作栏上方），展开镜头即可直接看到「H3 参考图」和「添加参考图」；`POST /config/test-key` 对 DashScope `Access denied`／`overdue-payment` 返回账户欠费或余额不足的可操作说明，不再只显示原始英文报错。
+- 验证：后端 `tests/test_api_key_verification.py` 11 项通过；前端 `StoryboardR2VSubmit.spec.tsx` 58 项、`ShotCardGenerationFeedback.spec.tsx` 6 项、`T2IReferenceImages.spec.tsx` 2 项、`XiangongyunBatchDuration.spec.tsx` 21 项共 87 项通过；`tsc --noEmit`、文档检查与 `git diff --check` 通过。使用假 OpenAI 客户端、假上传与临时数据，未调用真实供应商或产生扣费。本次改动尚未提交或部署生产。

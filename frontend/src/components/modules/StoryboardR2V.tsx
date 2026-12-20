@@ -3066,6 +3066,16 @@ function StoryboardR2VSession() {
                                 try { await updateInlineDialogue(shot.id, text); }
                                 catch (e) { debugLog.error("Studio", "update dialogue failed", e); }
                             }}
+                            referenceImageSlot={expandedShots.has(shot.id) && !isI2vTab ? (
+                                <ShotReferenceImages
+                                    urls={shot.referenceUrls ?? []}
+                                    max={maxShotReferences}
+                                    uploadingDisabled={requests.busy || requiresReadback}
+                                    onAdd={addShotReference}
+                                    onRemove={removeShotReference}
+                                    {...(isXiangongyunModel ? { label: t("h3ReferenceLabel"), hint: t("h3ReferenceHint") } : {})}
+                                />
+                            ) : undefined}
                         />
                         {isXiangongyunModel && projectId && <XiangongyunWebUI
                             key={`${projectId}:${shot.id}`}
@@ -3319,18 +3329,7 @@ function StoryboardR2VSession() {
                                         resolveUrl={resolveAssetUrl}
                                     />
                                 </div>
-                            ) : (
-                                <div className="border-t border-glass-border">
-                                    <ShotReferenceImages
-                                        urls={shot.referenceUrls ?? []}
-                                        max={maxShotReferences}
-                                        uploadingDisabled={requests.busy || requiresReadback}
-                                        onAdd={addShotReference}
-                                        onRemove={removeShotReference}
-                                        {...(isXiangongyunModel ? { label: t("h3ReferenceLabel"), hint: t("h3ReferenceHint") } : {})}
-                                    />
-                                </div>
-                            )}
+                            ) : null}
                             {/* Step 2 · 生成视频 (ParamsSection) — always shown
                                 when shot expanded; renders below Step 1 in
                                 t2i_i2v mode, and is the only section above

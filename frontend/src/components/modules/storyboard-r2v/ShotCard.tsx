@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useCallback, useEffect, useState, useMemo } from "react";
+import { useRef, useCallback, useEffect, useState, useMemo, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
     Trash2,
@@ -182,6 +182,8 @@ interface ShotCardProps {
     showBatchCheckbox?: boolean;
     isSelectedForBatch?: boolean;
     onToggleSelectForBatch?: () => void;
+    /** Optional inline reference-image uploader rendered in the editor body. */
+    referenceImageSlot?: ReactNode;
 }
 
 export default function ShotCard({
@@ -223,6 +225,7 @@ export default function ShotCard({
     showBatchCheckbox,
     isSelectedForBatch,
     onToggleSelectForBatch,
+    referenceImageSlot,
 }: ShotCardProps) {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const cardRef = useRef<HTMLDivElement>(null);
@@ -1017,6 +1020,10 @@ export default function ShotCard({
                             props={props}
                             onInsertAsset={handleInsertAssetFromChip}
                         />
+
+                        {referenceImageSlot ? (
+                            <div className="-mx-2">{referenceImageSlot}</div>
+                        ) : null}
                     </div>
                 </div>
 

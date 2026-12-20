@@ -201,3 +201,24 @@ def test_minimax_missing_key(api_client):
     data = resp.json()
     assert data["success"] is False
     assert "未检测到 MiniMax API Key" in data["message"]
+
+def test_dashscope_overdue_payment_returns_actionable_message(api_client):
+    mock_openai = Mock()
+    mock_client = Mock()
+    mock_openai.return_value = mock_client
+    mock_client.chat.completions.create.side_effect = Exception(
+        "Error code: 400 - Access denied, please make sure your account is in good standing. "
+        "For details, see: https://help.aliyun.com/zh/model-studio/error-code#overdue-payment"
+    )
+
+    with patch("openai.OpenAI", mock_openai):
+        resp = api_client.post("/config/test-key", json={
+            "provider": "dashscope",
+            "api_key": "{{SECRET_dashscope_overdue}}",
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is False
+        assert "账户欠费或余额不足" in data["message"]
+        assert "DASHSCOPE_API_KEY" in data["message"]
+        assert "{{SECRET_dashscope_overdue}}" not in data["message"]
