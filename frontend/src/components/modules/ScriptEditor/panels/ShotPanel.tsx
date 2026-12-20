@@ -1,28 +1,18 @@
 'use client';
 
-import { useMemo, useCallback } from 'react';
+import { useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import { motion } from 'framer-motion';
 import { Film, Camera, Plus, Eye } from 'lucide-react';
 import type { Editor } from '@tiptap/react';
-import { useEditorStore } from '@/store/editorStore';
+import type { PipelineStatus } from '../extensions/ShotBlock';
+import { useShotBlocks, type DocumentShot } from '../hooks/useShotBlocks';
 
 export interface ShotPanelProps {
   editor: Editor | null;
 }
 
-type ShotStatus = 'suggested' | 'reviewing' | 'confirmed' | 'queued' | 'generating' | 'done' | 'failed';
-
-interface ShotBlockData {
-  id: string;
-  shotNumber: number;
-  shotType: string;
-  status: ShotStatus;
-  description?: string;
-  pos: number;
-}
-
-const STATUS_CLASSNAMES: Record<ShotStatus, string> = {
+const STATUS_CLASSNAMES: Record<PipelineStatus, string> = {
   suggested: 'bg-zinc-600/50 text-zinc-300',
   reviewing: 'bg-blue-600/30 text-blue-300',
   confirmed: 'bg-green-600/30 text-green-300',
@@ -36,12 +26,12 @@ function ShotCard({
   shot,
   onClick,
 }: {
-  shot: ShotBlockData;
+  shot: DocumentShot;
   onClick: () => void;
 }) {
   const t = useTranslations('scriptEditor');
 
-  const STATUS_LABELS: Record<ShotStatus, string> = {
+  const STATUS_LABELS: Record<PipelineStatus, string> = {
     suggested: t('panels.shotStatusSuggested'),
     reviewing: t('panels.shotStatusReviewing'),
     confirmed: t('panels.shotStatusConfirmed'),
@@ -70,14 +60,14 @@ function ShotCard({
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-foreground">#{shot.shotNumber}</span>
-          {shot.shotType && (
+          {shot.node.attrs.shotType && (
             <span className="text-xs px-1.5 py-0.5 rounded bg-zinc-700/60 text-zinc-300">
-              {shot.shotType}
+              {shot.node.attrs.shotType}
             </span>
           )}
         </div>
         {shot.description && (
-          <p className="text-xs text-text-muted mt-0.5 truncate">{shot.description}</p>
+          <p className="text-xs text-text-muted mt-0.5 truncate">{shot.description.slice(0, 60)}</p>
         )}
       </div>
 
@@ -91,34 +81,10 @@ function ShotCard({
 
 export default function ShotPanel({ editor }: ShotPanelProps) {
   const t = useTranslations('scriptEditor');
-  const derivedScenes = useEditorStore((s) => s.derivedScenes);
-
-  // Extract ShotBlock nodes from editor JSON
-  const shotBlocks = useMemo<ShotBlockData[]>(() => {
-    if (!editor) return [];
-
-    const shots: ShotBlockData[] = [];
-    let shotNumber = 1;
-
-    editor.state.doc.descendants((node, pos) => {
-      if (node.type.name === 'shotBlock') {
-        shots.push({
-          id: node.attrs.id || `shot-${pos}`,
-          shotNumber: node.attrs.shotNumber ?? shotNumber,
-          shotType: node.attrs.shotType || '',
-          status: (node.attrs.status as ShotStatus) || 'suggested',
-          description: node.attrs.description || node.textContent?.slice(0, 60) || '',
-          pos,
-        });
-        shotNumber++;
-      }
-    });
-
-    return shots;
-  }, [editor, editor?.state.doc]);
+  const { shots: shotBlocks } = useShotBlocks(editor);
 
   const handleShotClick = useCallback(
-    (shot: ShotBlockData) => {
+    (shot: DocumentShot) => {
       if (!editor) return;
       // Jump to the shot position in the editor
       editor.chain().focus().setTextSelection(shot.pos + 1).scrollIntoView().run();
@@ -127,12 +93,13 @@ export default function ShotPanel({ editor }: ShotPanelProps) {
   );
 
   const handleAddShot = useCallback(() => {
-    if (!editor) return;
-    // Insert a new ShotBlock node at the end of the current selection
-    editor.chain().focus().insertContent({
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
+    // Insert after the selected block, without replacing selected script text.
+    const { $to } = editor.state.selection;
+    const pos = $to.parent.isTextblock ? $to.after() : $to.pos;
+    editor.chain().focus().insertContentAt(pos, {
       type: 'shotBlock',
-      attrs: { status: 'suggested', shotType: '' },
-      content: [{ type: 'paragraph' }],
+      attrs: { id: crypto.randomUUID() },
     }).run();
   }, [editor]);
 

@@ -5,6 +5,7 @@ import axios, { type AxiosAdapter } from 'axios';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import { useEditorSetup } from '../ScriptEditor/hooks/useEditorSetup';
+import ShotPanel from '../ScriptEditor/panels/ShotPanel';
 import StoryboardView from '../ScriptEditor/views/StoryboardView';
 import { useAutoSave } from '../ScriptEditor/hooks/useAutoSave';
 import { useEditorStore } from '@/store/editorStore';
@@ -211,6 +212,33 @@ describe('storyboard edits in the structured document', () => {
         const order = () => cards().map(card => card.querySelector('p')?.textContent);
         return { ...view, cards, order };
     }
+
+    it('adds distinct editable shot blocks without deleting selected script text', async () => {
+        renderWithIntl(<Harness id="real-add-shot" />);
+        await waitFor(() => expect(activeEditor).not.toBeNull());
+        await act(async () => { load.resolve(envelope('real-add-shot', 3, 'Preserve this action')); });
+        const editor = activeEditor!;
+        const panel = renderWithIntl(<ShotPanel editor={editor} />);
+        const grid = storyboard();
+        act(() => { editor.commands.setTextSelection({ from: 1, to: 9 }); });
+        for (const text of ['Detail', 'Wide']) {
+            fireEvent.click(screen.getByRole('button', { name: '添加镜头' }));
+            expect(editor.state.selection.$from.parent.type.name).toBe('shotBlock');
+            act(() => { editor.commands.insertContent(text); });
+        }
+        expect(panel.container).toHaveTextContent('镜头 (2)');
+        expect(grid.order()).toEqual(['Detail', 'Wide']);
+        const [action, first, second] = editor.getJSON().content!;
+        expect(action.content?.[0].text).toBe('Preserve this action');
+        expect(first.attrs?.id).toBeTruthy();
+        expect(second.attrs?.id).toBeTruthy();
+        expect(first.attrs?.id).not.toBe(second.attrs?.id);
+        fireEvent.dragStart(grid.cards()[1]);
+        fireEvent.drop(grid.cards()[0]);
+        expect(grid.order()).toEqual(['Wide', 'Detail']);
+        expect(panel.container.textContent).toMatch(/#1Wide.*#2Detail/);
+        expect(editor.getJSON().content?.[1].attrs?.id).toBe(second.attrs?.id);
+    });
 
     it('moves complete shots in one undoable edit, autosaves and reopens the same nested document', async () => {
         const first = renderWithIntl(<Harness id="real-edit" />);
