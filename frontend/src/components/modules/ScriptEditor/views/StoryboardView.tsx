@@ -1,62 +1,17 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import { motion, AnimatePresence } from 'framer-motion';
 import { GripVertical, Film, Clock, CheckCircle2 } from 'lucide-react';
 import type { Editor } from '@tiptap/react';
+import { closeHistory } from '@tiptap/pm/history';
+import type { PipelineStatus } from '../extensions/ShotBlock';
+import { useShotBlocks } from '../hooks/useShotBlocks';
 
 export interface StoryboardViewProps {
   editor: Editor | null;
   onShotClick: (shotId: string) => void;
-}
-
-interface ShotBlockData {
-  id: string;
-  shotNumber: number;
-  description: string;
-  duration: number; // seconds
-  status: 'draft' | 'confirmed' | 'rendered';
-  thumbnailUrl?: string;
-}
-
-/**
- * 从编辑器 AST 中提取所有 ShotBlock 节点
- */
-function extractShotBlocks(editor: Editor | null): ShotBlockData[] {
-  if (!editor) return [];
-
-  const doc = editor.getJSON();
-  const shots: ShotBlockData[] = [];
-  let shotIndex = 0;
-
-  function traverse(node: any) {
-    if (node.type === 'shotBlock') {
-      shotIndex++;
-      shots.push({
-        id: node.attrs?.id || `shot-${shotIndex}`,
-        shotNumber: shotIndex,
-        description: extractText(node),
-        duration: node.attrs?.duration || 3,
-        status: node.attrs?.status || 'draft',
-        thumbnailUrl: node.attrs?.thumbnailUrl,
-      });
-    }
-    if (node.content) {
-      for (const child of node.content) {
-        traverse(child);
-      }
-    }
-  }
-
-  traverse(doc);
-  return shots;
-}
-
-function extractText(node: any): string {
-  if (node.text) return node.text;
-  if (!node.content) return '';
-  return node.content.map(extractText).join('');
 }
 
 function formatDuration(seconds: number): string {
@@ -66,47 +21,40 @@ function formatDuration(seconds: number): string {
   return s > 0 ? `${m}m${s}s` : `${m}m`;
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  draft: 'bg-zinc-700 text-zinc-300',
+const STATUS_LABELS = {
+  suggested: 'views.statusDraft',
+  reviewing: 'panels.shotStatusReviewing',
+  confirmed: 'views.statusConfirmed',
+  queued: 'panels.shotStatusQueued',
+  generating: 'panels.shotStatusGenerating',
+  done: 'views.statusRendered',
+  failed: 'panels.shotStatusFailed',
+} as const satisfies Record<PipelineStatus, string>;
+
+const STATUS_COLORS: Partial<Record<PipelineStatus, string>> = {
   confirmed: 'bg-blue-900/60 text-blue-300',
-  rendered: 'bg-emerald-900/60 text-emerald-300',
+  done: 'bg-emerald-900/60 text-emerald-300',
 };
 
 export default function StoryboardView({ editor, onShotClick }: StoryboardViewProps) {
   const t = useTranslations('scriptEditor');
-  const [shots, setShots] = useState<ShotBlockData[]>([]);
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const { doc, shots } = useShotBlocks(editor);
+  const [drag, setDrag] = useState<{ index: number; doc: typeof doc } | null>(null);
+  const draggedIndex = drag && drag.doc === doc ? drag.index : null;
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-
-  // Extract shots from editor document
-  useEffect(() => {
-    setShots(extractShotBlocks(editor));
-  }, [editor]);
-
-  // Also listen for editor updates
-  useEffect(() => {
-    if (!editor) return;
-    const handleUpdate = () => {
-      setShots(extractShotBlocks(editor));
-    };
-    editor.on('update', handleUpdate);
-    return () => {
-      editor.off('update', handleUpdate);
-    };
-  }, [editor]);
 
   // Statistics
   const stats = useMemo(() => {
     const totalShots = shots.length;
-    const totalDuration = shots.reduce((sum, s) => sum + s.duration, 0);
-    const completedShots = shots.filter((s) => s.status === 'rendered').length;
+    const totalDuration = shots.reduce((sum, s) => sum + (s.node.attrs.duration ?? 3), 0);
+    const completedShots = shots.filter((s) => s.status === 'done').length;
     return { totalShots, totalDuration, completedShots };
   }, [shots]);
 
   // Drag handlers (HTML5 DnD)
   const handleDragStart = useCallback((index: number) => {
-    setDraggedIndex(index);
-  }, []);
+    if (editor?.isEditable) setDrag({ index, doc });
+  }, [doc, editor]);
 
   const handleDragOver = useCallback(
     (e: React.DragEvent, index: number) => {
@@ -118,25 +66,34 @@ export default function StoryboardView({ editor, onShotClick }: StoryboardViewPr
     [draggedIndex]
   );
 
-  const handleDrop = useCallback(
-    (index: number) => {
-      if (draggedIndex === null || draggedIndex === index) return;
-      const newShots = [...shots];
-      const [moved] = newShots.splice(draggedIndex, 1);
-      newShots.splice(index, 0, moved);
-      // Re-number
-      const renumbered = newShots.map((s, i) => ({ ...s, shotNumber: i + 1 }));
-      setShots(renumbered);
-      setDraggedIndex(null);
-      setDragOverIndex(null);
-    },
-    [draggedIndex, shots]
-  );
-
   const handleDragEnd = useCallback(() => {
-    setDraggedIndex(null);
+    setDrag(null);
     setDragOverIndex(null);
   }, []);
+
+  const handleDrop = useCallback(
+    (index: number) => {
+      handleDragEnd();
+      if (!editor || editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc ||
+          draggedIndex === null || draggedIndex === index) return;
+
+      // Move complete shot nodes between existing slots. Replacing backwards
+      // keeps positions valid across unequal lengths and nested sections.
+      const reordered = [...shots];
+      const [moved] = reordered.splice(draggedIndex, 1);
+      reordered.splice(index, 0, moved);
+      const tr = closeHistory(editor.state.tr);
+      for (let i = Math.max(index, draggedIndex); i >= Math.min(index, draggedIndex); i--) {
+        const { node, pos } = shots[i];
+        const next = reordered[i].node;
+        tr.replaceWith(pos, pos + node.nodeSize, next.type.create(
+          { ...next.attrs, shotNumber: i + 1 }, next.content, next.marks
+        ));
+      }
+      editor.view.dispatch(tr);
+    },
+    [doc, draggedIndex, editor, handleDragEnd, shots]
+  );
 
   if (shots.length === 0) {
     return (
@@ -169,7 +126,7 @@ export default function StoryboardView({ editor, onShotClick }: StoryboardViewPr
                 draggable
                 onDragStart={() => handleDragStart(index)}
                 onDragOver={(e) => handleDragOver(e, index)}
-                onDrop={() => handleDrop(index)}
+                onDrop={(e) => { e.preventDefault(); handleDrop(index); }}
                 onDragEnd={handleDragEnd}
                 onClick={() => onShotClick(shot.id)}
                 className={`group cursor-pointer rounded-lg border transition-all ${
@@ -182,9 +139,9 @@ export default function StoryboardView({ editor, onShotClick }: StoryboardViewPr
               >
                 {/* Thumbnail placeholder */}
                 <div className="relative aspect-video w-full rounded-t-lg bg-zinc-800/80">
-                  {shot.thumbnailUrl ? (
+                  {shot.node.attrs.thumbnailUrl ? (
                     <img
-                      src={shot.thumbnailUrl}
+                      src={shot.node.attrs.thumbnailUrl}
                       alt={`Shot ${shot.shotNumber}`}
                       className="h-full w-full rounded-t-lg object-cover"
                     />
@@ -210,13 +167,13 @@ export default function StoryboardView({ editor, onShotClick }: StoryboardViewPr
                   </p>
                   <div className="mt-2 flex items-center gap-2">
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STATUS_COLORS[shot.status]}`}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STATUS_COLORS[shot.status] ?? 'bg-zinc-700 text-zinc-300'}`}
                     >
-                      {t(`views.status${shot.status.charAt(0).toUpperCase() + shot.status.slice(1)}` as any)}
+                      {t(STATUS_LABELS[shot.status] ?? 'views.statusDraft')}
                     </span>
                     <span className="flex items-center gap-0.5 text-[10px] text-zinc-500">
                       <Clock size={10} />
-                      {formatDuration(shot.duration)}
+                      {formatDuration(shot.node.attrs.duration ?? 3)}
                     </span>
                   </div>
                 </div>

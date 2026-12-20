@@ -5,6 +5,7 @@ import axios, { type AxiosAdapter } from 'axios';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import { useEditorSetup } from '../ScriptEditor/hooks/useEditorSetup';
+import StoryboardView from '../ScriptEditor/views/StoryboardView';
 import { useAutoSave } from '../ScriptEditor/hooks/useAutoSave';
 import { useEditorStore } from '@/store/editorStore';
 import { activateRuntimeEnvironment, clearRuntimeEnvironment } from '@/lib/runtimeEnvironment';
@@ -12,8 +13,8 @@ import { activateRuntimeEnvironment, clearRuntimeEnvironment } from '@/lib/runti
 function doc(text: string) {
     return { type: 'doc', content: [{ type: 'action', content: [{ type: 'text', text }] }] };
 }
-function envelope(projectId: string, revision: number, text: string) {
-    return { project_id: projectId, revision, updated_at: '2026-10-15T00:00:00Z', content: doc(text) };
+function envelope(projectId: string, revision: number, content: string | Record<string, unknown>) {
+    return { project_id: projectId, revision, updated_at: '2026-10-15T00:00:00Z', content: typeof content === 'string' ? doc(content) : content };
 }
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -186,5 +187,91 @@ describe('real Tiptap lifecycle with production editor setup and persistence', (
         expect(screen.getByTestId('dirty')).toHaveTextContent('true');
         expect(screen.getByTestId('error')).toHaveTextContent('dirtyRemote');
         expect(writes).toEqual([]);
+    });
+});
+
+describe('storyboard edits in the structured document', () => {
+    const shot = (id: string, shotNumber: number) => ({
+        type: 'shotBlock',
+        attrs: { id, shotNumber, duration: shotNumber + 1, pipelineStatus: 'confirmed', characters: [id] },
+        content: [{ type: 'text', text: id, marks: [{ type: 'bold' }] }],
+    });
+    const script = {
+        type: 'doc',
+        content: [
+            shot('A', 1),
+            { type: 'action', content: [{ type: 'text', text: 'Cut away' }] },
+            { type: 'section', attrs: { title: 'Room' }, content: [shot('Long B', 2), shot('C', 3)] },
+        ],
+    };
+
+    function storyboard() {
+        const view = renderWithIntl(<StoryboardView editor={activeEditor} onShotClick={() => {}} />);
+        const cards = () => Array.from(view.container.querySelectorAll('[draggable="true"]'));
+        const order = () => cards().map(card => card.querySelector('p')?.textContent);
+        return { ...view, cards, order };
+    }
+
+    it('moves complete shots in one undoable edit, autosaves and reopens the same nested document', async () => {
+        const first = renderWithIntl(<Harness id="real-edit" />);
+        await waitFor(() => expect(activeEditor).not.toBeNull());
+        await act(async () => { load.resolve(envelope('real-edit', 3, script)); });
+        const original = activeEditor!.getJSON();
+        const [a, action, section, ...tail] = original.content!;
+        const [b, c] = section.content!;
+        const grid = storyboard();
+        expect(grid.order()).toEqual(['A', 'Long B', 'C']);
+        expect(screen.getAllByText('已确认')).toHaveLength(3);
+        fireEvent.dragStart(grid.cards()[0]);
+        fireEvent.dragOver(grid.cards()[2]);
+        fireEvent.drop(grid.cards()[2]);
+        expect(grid.order()).toEqual(['Long B', 'C', 'A']);
+        expect(screen.getByTestId('dirty')).toHaveTextContent('true');
+        const moved = activeEditor!.getJSON();
+        expect(moved.content).toEqual([
+            { ...b, attrs: { ...b.attrs, shotNumber: 1 } }, action,
+            { ...section, content: [
+                { ...c, attrs: { ...c.attrs, shotNumber: 2 } },
+                { ...a, attrs: { ...a.attrs, shotNumber: 3 } },
+            ] }, ...tail,
+        ]);
+        act(() => { activeEditor!.commands.undo(); });
+        expect(activeEditor!.getJSON()).toEqual(original);
+        act(() => { activeEditor!.commands.redo(); });
+        expect(grid.order()).toEqual(['Long B', 'C', 'A']);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Autosave' }));
+        await waitFor(() => expect(screen.getByTestId('dirty')).toHaveTextContent('false'));
+        expect(writes).toHaveLength(1);
+        expect(writes[0].body).toMatchObject({ expected_revision: 3, content: moved });
+        grid.unmount();
+        first.unmount();
+
+        load = deferred();
+        renderWithIntl(<Harness id="real-edit" />);
+        await waitFor(() => expect(screen.getByTestId('load')).toHaveTextContent('loading'));
+        const reopened = storyboard();
+        await act(async () => { load.resolve(envelope('real-edit', 4, writes[0].body.content as typeof moved)); });
+        expect(reopened.order()).toEqual(['Long B', 'C', 'A']);
+        expect(activeEditor!.getJSON()).toEqual(moved);
+        expect(screen.getByTestId('dirty')).toHaveTextContent('false');
+    });
+
+    it('abandons an in-flight reorder on document replacement or a read-only editor', async () => {
+        renderWithIntl(<Harness id="real-readonly" />);
+        await waitFor(() => expect(activeEditor).not.toBeNull());
+        await act(async () => { load.resolve(envelope('real-readonly', 3, script)); });
+        const grid = storyboard();
+        fireEvent.dragStart(grid.cards()[2]);
+        act(() => { activeEditor!.commands.setContent({
+            type: 'doc', content: [shot('A', 1), { ...shot('Long B', 2), content: [{ type: 'text', text: 'B' }] }, shot('C', 3)],
+        }, { emitUpdate: false }); });
+        fireEvent.drop(grid.cards()[0]);
+        expect(grid.order()).toEqual(['A', 'B', 'C']);
+        fireEvent.dragStart(grid.cards()[2]);
+        act(() => { activeEditor!.setEditable(false, false); });
+        fireEvent.drop(grid.cards()[0]);
+        expect(grid.order()).toEqual(['A', 'B', 'C']);
+        expect(screen.getByTestId('dirty')).toHaveTextContent('false');
     });
 });
