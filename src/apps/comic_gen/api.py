@@ -90,7 +90,7 @@ from ...utils.app_access import (
     is_request_authenticated,
 )
 from ...core.token_usage import bind_token_usage_recorder, reset_token_usage_recorder
-from ...core.provider_credentials import bind_provider_credentials, reset_provider_credential
+from ...core.provider_credentials import bind_provider_credentials, current_provider_credential, reset_provider_credential
 from ...core.compute_billing import bind_compute_billing, current_compute_billing, reset_compute_billing
 from ...utils.media_static import ManagedMediaStaticFiles
 from .series_import import ConfirmImportRequest, ImportPreviewUnavailable, MAX_IMPORT_TEXT_BYTES
@@ -203,9 +203,114 @@ def require_platform_config_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Platform administrator required")
 
 
+_LEGACY_IMAGE_BYOK_UNSUPPORTED_DETAIL = "此生图入口不支持个人凭证，请使用支持个人凭证的入口或手动切换算力来源。"
+_MINIMAX_IMAGE_BYOK_REQUIRED_DETAIL = "MiniMax 生图需要有效的 MiniMax 个人凭证，请检查个人凭证配置或手动切换算力来源。"
+
+
 def require_platform_billing_for_legacy_image() -> None:
     if (current_compute_billing() or {}).get("mode") == "byok":
-        raise HTTPException(status_code=422, detail="此生图入口不支持个人凭证，请使用支持个人凭证的入口或手动切换算力来源。")
+        raise HTTPException(status_code=422, detail=_LEGACY_IMAGE_BYOK_UNSUPPORTED_DETAIL)
+
+
+def require_legacy_image_billing(models: Optional[List[Optional[str]]] = None) -> None:
+    """Allow BYOK legacy images only for bound MiniMax models; never fall back to platform keys."""
+    billing = current_compute_billing() or {}
+    if billing.get("mode") != "byok":
+        return
+    from .assets import is_minimax_image_model
+
+    selected = list(models or [])
+    if not selected or not all(is_minimax_image_model(model) for model in selected):
+        raise HTTPException(status_code=422, detail=_LEGACY_IMAGE_BYOK_UNSUPPORTED_DETAIL)
+    actor = billing.get("actor") or {}
+    personal = current_provider_credential("minimax")
+    if not (
+        isinstance(personal, dict)
+        and personal.get("provider") == "minimax"
+        and actor.get("id")
+        and personal.get("credential_ref")
+        and isinstance(personal.get("secret"), str)
+        and personal["secret"].strip()
+    ):
+        raise HTTPException(status_code=422, detail=_MINIMAX_IMAGE_BYOK_REQUIRED_DETAIL)
+
+
+def _legacy_character_has_reference(pipeline: Any, view: Any, root_kind: str, asset_id: str) -> bool:
+    from .assets import has_full_body_reference_input
+
+    try:
+        target, _ = pipeline._saved_asset_image_target(view, asset_id, "character", root_kind=root_kind)
+    except ValueError:
+        return False
+    return bool(target is not None and has_full_body_reference_input(target))
+
+
+def _legacy_asset_image_models(pipeline: Any, root_kind: str, root_id: str, request: Any) -> List[Optional[str]]:
+    try:
+        view = pipeline._read_asset_image_view(root_kind, root_id)
+    except ValueError:
+        view = (None, None, None)
+    root = view[0]
+    t2i_model = request.model_name or (root.model_settings.t2i_model if root is not None else None)
+    i2i_model = root.model_settings.i2i_model if root is not None else None
+    if request.asset_type != "character":
+        return [t2i_model]
+    generation_type = request.generation_type
+    if generation_type == "reference_sheet":
+        return [t2i_model]
+    if generation_type == "full_body":
+        if _legacy_character_has_reference(pipeline, view, root_kind, request.asset_id):
+            return [i2i_model if root_kind == "project" and i2i_model else "wan2.6-image"]
+        return [t2i_model]
+    if generation_type in {"three_view", "headshot"}:
+        return [i2i_model if root_kind == "project" and i2i_model else "dashscope"]
+    if generation_type == "all":
+        has_reference = _legacy_character_has_reference(pipeline, view, root_kind, request.asset_id)
+        full_body_model = ((i2i_model if root_kind == "project" and i2i_model else "wan2.6-image")
+                           if has_reference else t2i_model)
+        derived_model = i2i_model if root_kind == "project" and i2i_model else "dashscope"
+        return [full_body_model, derived_model]
+    return [None]
+
+
+def require_legacy_asset_generation_billing(
+    pipeline: Any, root_kind: str, root_id: str, request: Any,
+) -> None:
+    if (current_compute_billing() or {}).get("mode") != "byok":
+        return
+    require_legacy_image_billing(_legacy_asset_image_models(pipeline, root_kind, root_id, request))
+
+
+def require_legacy_batch_asset_billing(pipeline: Any, script_id: str) -> None:
+    if (current_compute_billing() or {}).get("mode") != "byok":
+        return
+    try:
+        view = pipeline._read_asset_image_view("project", script_id)
+    except ValueError:
+        view = (None, None, None)
+    script = view[0]
+    if script is None:
+        require_legacy_image_billing([None])
+        return
+    models: List[Optional[str]] = [script.model_settings.t2i_model]
+    if script.characters:
+        models.append(script.model_settings.i2i_model)
+    require_legacy_image_billing(models)
+
+
+def require_legacy_storyboard_render_billing(pipeline: Any, script_id: str) -> None:
+    if (current_compute_billing() or {}).get("mode") != "byok":
+        return
+    from ...utils.model_catalog import get_catalog_accessor
+
+    try:
+        view = pipeline._read_asset_image_view("project", script_id)
+    except ValueError:
+        view = (None, None, None)
+    script = view[0]
+    model = (get_catalog_accessor().resolve_to_flat(script.model_settings.i2i_model)
+             if script is not None else None)
+    require_legacy_image_billing([model])
 
 
 def check_project_access(project_id: str, request: Request, pipeline: Any) -> Script:
@@ -2507,7 +2612,7 @@ def get_series_assets(series_id: str,
     }, runtime=pipeline)
 
 
-@router.post("/series/{series_id}/assets/generate", dependencies=[Depends(require_platform_billing_for_legacy_image)])
+@router.post("/series/{series_id}/assets/generate")
 def generate_series_asset(
     series_id: str,
     request: GenerateAssetRequest,
@@ -2517,6 +2622,7 @@ def generate_series_asset(
     """Generate a single asset for a Series (async)."""
     from .pipeline import CommandValidationError, ProjectContextError
 
+    require_legacy_asset_generation_billing(active_pipeline, "series", series_id, request)
     try:
         series, task_id = active_pipeline.generate_series_asset(
             series_id,
@@ -3974,12 +4080,13 @@ def update_project_style(script_id: str, request: UpdateStyleRequest,
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/projects/{script_id}/generate_assets", response_model=Script, dependencies=[Depends(require_platform_billing_for_legacy_image)])
+@router.post("/projects/{script_id}/generate_assets", response_model=Script)
 def generate_assets(script_id: str,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Generate the batch and report the command's committed result."""
     from .pipeline import CommandValidationError, ProjectContextError, ProjectGenerationError
+    require_legacy_batch_asset_billing(pipeline, script_id)
     try:
         updated_script = pipeline.generate_assets(script_id)
         return signed_response(updated_script, runtime=pipeline)
@@ -6477,7 +6584,7 @@ def get_project_task_center(
     })
 
 
-@router.post("/projects/{script_id}/assets/generate", dependencies=[Depends(require_platform_billing_for_legacy_image)])
+@router.post("/projects/{script_id}/assets/generate")
 def generate_single_asset(
     script_id: str,
     request: GenerateAssetRequest,
@@ -6488,6 +6595,7 @@ def generate_single_asset(
     Returns immediately with task_id for polling progress."""
     from .pipeline import CommandValidationError, ProjectContextError
 
+    require_legacy_asset_generation_billing(active_pipeline, "project", script_id, request)
     try:
         script, task_id = active_pipeline.create_asset_generation_task(
             script_id,
@@ -7662,13 +7770,14 @@ class RenderFrameRequest(BaseModel):
     batch_size: int = Field(1, ge=1, strict=True)
 
 
-@router.post("/projects/{script_id}/storyboard/render", response_model=Script, dependencies=[Depends(require_platform_billing_for_legacy_image)])
+@router.post("/projects/{script_id}/storyboard/render", response_model=Script)
 def render_frame(script_id: str, request: RenderFrameRequest,
     pipeline: Any = Depends(get_pipeline),
 ):
     """Renders a specific frame using composition data (I2I)."""
     from .pipeline import CommandValidationError, ProjectContextError, ProjectGenerationError
 
+    require_legacy_storyboard_render_billing(pipeline, script_id)
     try:
         logger.info(f"Rendering frame {request.frame_id}")
         

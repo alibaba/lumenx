@@ -214,14 +214,21 @@ class MinimaxImageModel(ImageGenModel):
             return output_path, elapsed
 
         # 优先读取当前请求上下文中绑定的用户专属 BYOK 凭证（多用户完全隔离）
+        billing = current_compute_billing() or {}
         credential = current_provider_credential("minimax")
-        api_key = (
-            (credential.get("secret") if credential else None)
-            or self.api_key
-            or self._env.get("MINIMAX_API_KEY", "")
-        )
-        if not api_key:
-            raise RuntimeError("MiniMax API Key 未配置，请先在设置中配置 MINIMAX_API_KEY。")
+        if billing.get("mode") == "byok":
+            # BYOK 请求绝不回退到平台/环境默认密钥。
+            api_key = ((credential or {}).get("secret") or "").strip()
+            if not api_key:
+                raise RuntimeError("MiniMax 生图需要有效的 MiniMax 个人凭证，请检查个人凭证配置或手动切换算力来源。")
+        else:
+            api_key = (
+                (credential.get("secret") if credential else None)
+                or self.api_key
+                or self._env.get("MINIMAX_API_KEY", "")
+            )
+            if not api_key:
+                raise RuntimeError("MiniMax API Key 未配置，请先在设置中配置 MINIMAX_API_KEY。")
 
         effective_model_name = model_name or self.model_name
         api_model_id = map_model_name_to_api_id(effective_model_name)

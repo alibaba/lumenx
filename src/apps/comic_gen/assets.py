@@ -18,6 +18,13 @@ class AssetGenerationOutputError(RuntimeError):
     """Malformed generation output must stop later paid slots, not fall back."""
 
 
+def is_minimax_image_model(model_name: Optional[str]) -> bool:
+    """Return whether the legacy image adapter routes this model to MiniMax."""
+    return isinstance(model_name, str) and (
+        model_name.startswith("minimax") or model_name.startswith("image-01")
+    )
+
+
 def _default_output_root(output_dir: str, leaf: str) -> str:
     normalized = os.path.normpath(os.fspath(output_dir))
     if os.path.basename(normalized) == leaf:
@@ -344,7 +351,7 @@ class AssetGenerator:
                 from ...models.mulerouter import MuleRouterImageModel
                 self._mulerouter_image_model = MuleRouterImageModel(self.model_config, **({"env": self._env} if self._env is not None else {}))
             return self._mulerouter_image_model
-        if model_name and (model_name.startswith("minimax") or model_name.startswith("image-01")):
+        if is_minimax_image_model(model_name):
             if self._minimax_image_model is None:
                 from ...models.minimax_image import MinimaxImageModel
                 self._minimax_image_model = MinimaxImageModel(self.model_config, **({"env": self._env} if self._env is not None else {}))

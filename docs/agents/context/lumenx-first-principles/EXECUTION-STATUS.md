@@ -1156,3 +1156,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `877189`→`877791`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；`/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error。
 - 验证边界：仅验证缓存命中预览接口、媒体响应头与公开读回，未调用真实供应商或产生扣费。
 - 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 Studio 旧生图入口 MiniMax 个人凭证支持
+
+- 分支和基线为 `feature/skill-runtime-production` / `705204d` 工作树。责任文件：`src/apps/comic_gen/api.py`、`src/apps/comic_gen/assets.py`、`src/apps/comic_gen/storyboard.py`、`src/models/minimax_image.py`、`tests/test_minimax_image_byok_legacy.py`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 问题：用户在角色生图工作台选择 MiniMax 模型并切换到个人凭证模式后，提示「此生图入口不支持个人凭证，请使用支持个人凭证的入口或手动切换算力来源。」旧单资产/批量/分镜生图入口统一拒绝 BYOK，但 MiniMax 适配器已支持请求级个人凭证，导致 MiniMax 个人凭证无法在旧入口生图。
+- 实现：将旧生图入口的 BYOK 守卫改为按实际有效模型校验：仅当所有将使用的图像模型均路由到 MiniMax 且请求绑定了有效 MiniMax 个人凭证时允许使用个人凭证；其余模型、缺失或供应商不匹配凭证、独立 Series 的 DashScope/Wan 派生路径继续以原 422 语义拒绝。`MinimaxImageModel` 在 BYOK 模式下只读取绑定个人凭证，缺少时不回退 `MINIMAX_API_KEY` 或实例默认 Key；平台积分模式计费与调用行为保持不变。
+- 验证：后端隔离回归 490 项通过（`test_minimax_image_byok_legacy.py`、`test_minimax_image.py`、`test_platform_minimax_billing.py`、`test_studio_gpt_reference_sheet_core.py`、`test_storyboard_image_*`、`test_asset_image_*`、`test_asset_generation_*`、`test_studio_core_image_*`、`test_studio_scene_prop_api.py`、`test_legacy_generation_contracts.py`、`test_media_access_boundary.py`）；`git diff --check` 通过。测试使用假 HTTP 传输与临时 SQLite，不调用真实供应商，不产生扣费。本次修复待提交/部署生产。

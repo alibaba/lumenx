@@ -3,6 +3,7 @@ import time
 from types import MappingProxyType
 from typing import Callable, Dict, Any, List, Optional
 from .models import AssetUnit, StoryboardFrame, Character, Scene, Prop, GenerationStatus, ImageAsset, ImageVariant
+from .assets import is_minimax_image_model
 from ...models.image import WanxImageModel
 from ...utils import get_logger
 from ...utils.oss_utils import is_object_key
@@ -128,7 +129,7 @@ class StoryboardGenerator:
                 from ...models.mulerouter import MuleRouterImageModel
                 self._mulerouter_image_model = MuleRouterImageModel(self.model_config, **({"env": self._env} if self._env is not None else {}))
             return self._mulerouter_image_model
-        if model_name and (model_name.startswith("minimax") or model_name.startswith("image-01")):
+        if is_minimax_image_model(model_name):
             if self._minimax_image_model is None:
                 from ...models.minimax_image import MinimaxImageModel
                 self._minimax_image_model = MinimaxImageModel(self.model_config, **({"env": self._env} if self._env is not None else {}))
