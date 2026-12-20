@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ScriptRewriteModal, { PRESET_REWRITE_SKILLS } from '../ScriptRewriteModal';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import { API_URL } from '@/lib/api';
+import { saveComputePreference } from '@/lib/computePreference';
 
 describe('ScriptRewriteModal', () => {
     let requests: Array<{ url: string | undefined; body: Record<string, unknown> }> = [];
@@ -244,7 +245,27 @@ describe('ScriptRewriteModal', () => {
             fireEvent.change(modelSelect, { target: { value: 'qwen3.6-flash' } });
             expect(screen.queryByTestId('rewrite-byok-minimax-hint')).toBeNull();
         } finally {
-            window.localStorage.removeItem('lumenx_billing_mode');
+            window.localStorage.clear();
+        }
+    });
+
+    it('hides the BYOK MiniMax warning when the active personal credential is MiniMax', () => {
+        saveComputePreference('byok', 'minimax-ref', 'minimax');
+        try {
+            renderWithIntl(
+                <ScriptRewriteModal
+                    isOpen={true}
+                    scriptText="一只猫在探店咖啡馆"
+                    projectId="proj-byok-minimax"
+                    onClose={vi.fn()}
+                    onApply={vi.fn()}
+                />
+            );
+            const modelSelect = screen.getByTestId('rewrite-model-select') as HTMLSelectElement;
+            fireEvent.change(modelSelect, { target: { value: 'DeepSeek-Flash' } });
+            expect(screen.queryByTestId('rewrite-byok-minimax-hint')).toBeNull();
+        } finally {
+            window.localStorage.clear();
         }
     });
 

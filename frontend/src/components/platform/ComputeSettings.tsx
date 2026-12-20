@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, ShieldCheck, Sparkles, AlertCircle, CheckCircle2, Coins } from "lucide-react";
 import { platformApi, type CreditRechargeOrder } from "@/lib/platformApi";
-import { getBillingMode, getCredentialRef, saveComputePreference, type BillingMode } from "@/lib/computePreference";
+import { getBillingMode, getCredentialProvider, getCredentialRef, saveComputePreference, type BillingMode } from "@/lib/computePreference";
 
 type Credential = {
   id: string;
@@ -39,6 +39,14 @@ export default function ComputeSettings() {
       .then(([items, wallet]) => {
         setCredentials(items);
         setBalance(wallet.available_credits);
+        const storedMode = getBillingMode();
+        const storedRef = getCredentialRef();
+        const matched = storedRef
+          ? items.find(item => item.id === storedRef && item.status === "active")
+          : undefined;
+        if (storedMode === "byok" && matched && getCredentialProvider() !== matched.provider) {
+          saveComputePreference("byok", matched.id, matched.provider);
+        }
       })
       .catch(() => setMessage("算力配置读取失败"));
 
@@ -98,9 +106,18 @@ export default function ComputeSettings() {
     }
   };
 
+  const selectedCredential = credentials.find(item => item.id === credentialRef && item.status === "active");
+
   const save = () => {
-    saveComputePreference(mode, credentialRef || null);
+    saveComputePreference(mode, credentialRef || null, mode === "byok" ? selectedCredential?.provider : null);
     setMessage("算力来源已保存；下一次生成请求开始生效。");
+  };
+
+  const activateCredential = (item: Credential) => {
+    setMode("byok");
+    setCredentialRef(item.id);
+    saveComputePreference("byok", item.id, item.provider);
+    setMessage(`已启用「${item.label}」（${item.provider}）作为当前 BYOK 凭证；下一次生成请求开始生效。`);
   };
 
   const addCredential = async () => {
@@ -231,12 +248,18 @@ export default function ComputeSettings() {
             <p className="text-xs text-text-secondary mt-1 leading-relaxed">
               仅在支持个人凭证的生成入口使用；保存了凭证不代表该模型已接入个人计费。
             </p>
+            <p className="text-xs text-text-secondary mt-1 leading-relaxed">
+              当前激活凭证：
+              <span className="font-medium text-foreground">
+                {selectedCredential ? `${selectedCredential.label}（${selectedCredential.provider}）` : "未选择"}
+              </span>
+            </p>
           </button>
         </div>
 
         {mode === "byok" && (
           <div className="pt-2 space-y-2">
-            <label className="text-xs text-text-muted font-medium">选择激活的自备 API-Key</label>
+            <label className="text-xs text-text-muted font-medium">选择当前使用的个人凭证（选择后请点击下方保存）</label>
             <select
               className="glass-input w-full"
               value={credentialRef}
@@ -455,6 +478,11 @@ export default function ComputeSettings() {
                 </div>
                 {item.status === "active" && (
                   <div className="flex flex-wrap items-center gap-2">
+                    {mode === "byok" && credentialRef === item.id ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">当前使用</span>
+                    ) : (
+                      <button type="button" disabled={busy} onClick={() => activateCredential(item)}>设为当前</button>
+                    )}
                     {rotating === item.id ? (
                       <>
                         <input type="password" aria-label="新 API-Key" value={replacement} onChange={e => setReplacement(e.target.value)} />

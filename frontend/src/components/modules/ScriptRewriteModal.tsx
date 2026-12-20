@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
-import { getBillingMode, type BillingMode } from "@/lib/computePreference";
+import { getBillingMode, getCredentialProvider, type BillingMode } from "@/lib/computePreference";
 import { toast } from "@/store/toastStore";
 
 export interface RewriteSkill {
@@ -147,10 +147,15 @@ export default function ScriptRewriteModal({
     const [copied, setCopied] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [billingMode, setBillingMode] = useState<BillingMode>("platform_credits");
+    const [credentialProvider, setCredentialProvider] = useState<string | null>(null);
     const selectedModelIsMinimax = selectedModel.startsWith("MiniMax-") || selectedModel === "DeepSeek-Flash";
+    const showByokMinimaxHint = selectedModelIsMinimax && billingMode === "byok" && credentialProvider !== "minimax";
 
     useEffect(() => {
-        if (isOpen) setBillingMode(getBillingMode());
+        if (isOpen) {
+            setBillingMode(getBillingMode());
+            setCredentialProvider(getCredentialProvider());
+        }
     }, [isOpen]);
 
     // 当切换选中的 Skill 时，自动将 Skill 提示词载入可编辑文本框
@@ -400,7 +405,7 @@ export default function ScriptRewriteModal({
                                 {t("rewriteModelHint") ||
                                     "模型可用性取决于当前 LLM 服务配置；切换模型不会补齐缺失的 API Key。"}
                             </p>
-                            {selectedModelIsMinimax && billingMode === "byok" && (
+                            {showByokMinimaxHint && (
                                 <div
                                     data-testid="rewrite-byok-minimax-hint"
                                     className="rounded-lg border border-status-processing-border bg-status-processing-bg px-3 py-2 text-[0.7rem] text-status-processing-fg leading-relaxed flex items-start justify-between gap-3"

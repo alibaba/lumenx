@@ -951,3 +951,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
 - 验证仅做静态哈希/公网 200、健康与日志检查；未登录生产写入，未调用真实供应商或产生扣费。
 - 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
+
+## 2026-12-20 BYOK 当前凭证激活与提示准确性修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `8371815` 工作树。责任文件：`frontend/src/lib/computePreference.ts`、`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/components/modules/ScriptRewriteModal.tsx`、`frontend/src/components/platform/ComputeHub.spec.tsx`、`frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx` 与测试矩阵。
+- 问题：用户已保存 MiniMax 个人凭证，但「选择激活的自备 API-Key」仍为仙宫云 H3，且 BYOK 卡片与改写页提示未显示当前激活凭证，用户误以为添加后即生效；同时改写页提示仅判断 BYOK 模式，即使已启用 MiniMax 凭证仍继续显示。
+- 实现：偏好存储新增当前凭证供应商；`ComputeSettings` 在 BYOK 卡片展示当前激活凭证，在已保存凭证列表提供「设为当前」显式启用入口，保存偏好时记录供应商，并在读取旧偏好时补全供应商；`ScriptRewriteModal` 仅在 BYOK 且当前激活凭证供应商不是 `minimax` 时展示 MiniMax 凭证提示。
+- 验证：`ComputeHub.spec.tsx` 5 项与 `ScriptRewriteModal.spec.tsx` 9 项通过（新增「设为当前」激活 MiniMax 凭证、保存偏好记录供应商及已启用 MiniMax 时隐藏提示用例），TypeScript 检查通过。本次为前端修复，待部署静态资源。

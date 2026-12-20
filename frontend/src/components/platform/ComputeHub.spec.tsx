@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import ComputeHub from './ComputeHub';
 import { platformApi } from '@/lib/platformApi';
-import { getBillingMode, getCredentialRef } from '@/lib/computePreference';
+import { getBillingMode, getCredentialProvider, getCredentialRef } from '@/lib/computePreference';
 
 vi.mock('./XiangongyunSettings', () => ({ default: () => <div>仙宫云独立绑定</div> }));
 vi.mock('@/lib/platformApi', () => ({ platformApi: {
@@ -34,6 +34,7 @@ it('keeps global settings out of the personal hub and saves the selected key onl
   fireEvent.click(screen.getByRole('button', { name: '保存算力来源偏好' }));
   expect(getBillingMode()).toBe('byok');
   expect(getCredentialRef()).toBe(item.id);
+  expect(getCredentialProvider()).toBe('mulerouter');
   fireEvent.click(screen.getByRole('tab', { name: /仙宫云/ }));
   expect(screen.getByText('仙宫云独立绑定')).toBeInTheDocument();
   localStorage.clear();
@@ -108,5 +109,23 @@ it('saves a long MiniMax JWT personal credential from the personal hub', async (
     provider: 'minimax', label: item.label, api_key: longKey,
   }));
   expect(await screen.findByText(/已加密保存/)).toBeInTheDocument();
+  localStorage.clear();
+});
+
+it('activates a saved MiniMax credential as the current BYOK credential', async () => {
+  localStorage.clear();
+  const xiangongyun = { id: 'xg-ref', label: '仙宫云 H3', provider: 'xiangongyun', masked_key: '••••43b4', status: 'active' };
+  const minimax = { id: 'minimax-ref', label: 'minimax', provider: 'minimax', masked_key: '••••a6ff', status: 'active' };
+  vi.mocked(platformApi.credentials).mockResolvedValue([minimax, xiangongyun]);
+  vi.mocked(platformApi.creditBalance).mockResolvedValue({ available_credits: 0 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
+  render(<ComputeHub />);
+  const activateButtons = await screen.findAllByRole('button', { name: '设为当前' });
+  fireEvent.click(activateButtons[0]);
+  expect(getBillingMode()).toBe('byok');
+  expect(getCredentialRef()).toBe(minimax.id);
+  expect(getCredentialProvider()).toBe('minimax');
+  expect(await screen.findByText(/作为当前 BYOK 凭证/)).toBeInTheDocument();
   localStorage.clear();
 });
