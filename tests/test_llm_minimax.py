@@ -156,7 +156,29 @@ def test_minimax_byok_default_routes_model_less_calls_without_dashscope(fake_ope
     assert "extra_body" not in fake_openai.requests[0]
 
 
-def test_script_processor_parse_novel_uses_enabled_minimax_byok_credential(tmp_path, fake_openai):
+def test_script_processor_parse_novel_explains_byok_mismatch_for_explicit_minimax_model(tmp_path, fake_openai):
+    from src.apps.comic_gen.llm import ScriptProcessor
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    processor = ScriptProcessor(
+        output_root=str(tmp_path),
+        env={"DASHSCOPE_API_KEY": "platform-dashscope-key", "MINIMAX_API_KEY": "platform-minimax-key"},
+    )
+    billing_token = bind_compute_billing({"mode": "byok"})
+    user_token = bind_provider_credential({"provider": "dashscope", "secret": "user-dashscope-key"})
+    try:
+        with pytest.raises(ValueError, match="BYOK") as exc:
+            processor.parse_novel("项羽的一生", "项羽，名籍，字羽。", model="DeepSeek-Flash")
+    finally:
+        reset_provider_credential(user_token)
+        reset_compute_billing(billing_token)
+    assert "MiniMax 个人凭证" in str(exc.value)
+    assert fake_openai.created == []
+
+
+@pytest.mark.parametrize(("analysis_model", "expected_model"), [(None, "MiniMax-M4"), ("DeepSeek-Flash", "DeepSeek-Flash")])
+def test_script_processor_parse_novel_uses_enabled_minimax_byok_credential(tmp_path, fake_openai, analysis_model, expected_model):
     import json
 
     from src.apps.comic_gen.llm import ScriptProcessor
@@ -174,19 +196,22 @@ def test_script_processor_parse_novel_uses_enabled_minimax_byok_credential(tmp_p
             "props": [],
         })))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=8, total_tokens=18),
-        model="MiniMax-M4",
+        model=expected_model,
     )]
     billing_token = bind_compute_billing({"mode": "byok"})
     user_token = bind_provider_credential({"provider": "minimax", "secret": "user-minimax-key"})
     try:
         assert processor.is_configured
-        script = processor.parse_novel("项羽的一生", "项羽，名籍，字羽。")
+        if analysis_model:
+            script = processor.parse_novel("项羽的一生", "项羽，名籍，字羽。", model=analysis_model)
+        else:
+            script = processor.parse_novel("项羽的一生", "项羽，名籍，字羽。")
     finally:
         reset_provider_credential(user_token)
         reset_compute_billing(billing_token)
     assert script.characters[0].name == "项羽"
     assert fake_openai.created[-1].settings["api_key"] == "user-minimax-key"
-    assert fake_openai.requests[0]["model"] == "MiniMax-M4"
+    assert fake_openai.requests[0]["model"] == expected_model
 
 
 def test_minimax_byok_requires_matching_credential(fake_openai):

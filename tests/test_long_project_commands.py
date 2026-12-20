@@ -351,6 +351,40 @@ def test_preview_reads_committed_settings_and_does_not_save(runtime):
     assert (runtime.data_dir / "projects.json").read_bytes() == before
 
 
+def test_preview_passes_configured_analysis_model_to_extraction(runtime):
+    runtime.scripts["p"].prompt_config.entity_extraction = "custom extraction policy"
+    runtime.scripts["p"].prompt_config.analysis_model = "DeepSeek-Flash"
+    runtime._save_data()
+    runtime.script_processor.parse_novel.return_value = parsed("preview text")
+    runtime.extract_preview("p", "preview text")
+    runtime.script_processor.parse_novel.assert_called_once_with(
+        "p", "preview text", "custom extraction policy", model="DeepSeek-Flash",
+    )
+
+
+def test_prompt_config_api_persists_analysis_model(runtime):
+    app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
+    payload = {
+        "storyboard_polish": "",
+        "video_polish": "",
+        "r2v_polish": "",
+        "entity_extraction": "custom extraction policy",
+        "style_analysis": "",
+        "storyboard_extraction": "",
+        "analysis_model": "DeepSeek-Flash",
+    }
+    with TestClient(app) as client:
+        saved = client.put("/projects/p/prompt_config", json=payload)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["prompt_config"]["analysis_model"] == "DeepSeek-Flash"
+        read = client.get("/projects/p/prompt_config")
+        assert read.status_code == 200, read.text
+        assert read.json()["prompt_config"]["analysis_model"] == "DeepSeek-Flash"
+        assert read.json()["prompt_config"]["entity_extraction"] == "custom extraction policy"
+
+
+
+
 @pytest.mark.parametrize("endpoint,setup,status", [
     ("next_hook", "missing", 404),
     ("next_hook", "empty", 400),

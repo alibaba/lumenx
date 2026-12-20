@@ -6836,6 +6836,7 @@ class UpdatePromptConfigRequest(BaseModel):
     entity_extraction: str = ""
     style_analysis: str = ""
     storyboard_extraction: str = ""
+    analysis_model: str = Field("", max_length=128)
 
 
 @router.get("/projects/{script_id}/prompt_config")

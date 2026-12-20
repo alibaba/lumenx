@@ -855,7 +855,7 @@
     "advancedEndpoints": "Advanced: API Endpoints",
     "endpointsDesc": "Custom API endpoint URLs. Leave empty to use defaults. Endpoint overrides are preserved regardless of provider mode.",
     "promptConfig": "Prompt Configuration",
-    "promptConfigSub": "Customize system prompts for AI polish stages",
+    "promptConfigSub": "Customize AI polish prompts and script analysis model",
     "promptLoadFailed": "Failed to load prompt configuration. Please try again.",
     "promptSaveFailed": "Failed to save prompt configuration",
     "promptEmptyHint": "Leave a field empty to use the system default prompt. Custom prompts completely replace the default for that stage.",

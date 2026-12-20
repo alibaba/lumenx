@@ -855,7 +855,7 @@
     "advancedEndpoints": "高级：API 端点",
     "endpointsDesc": "自定义 API 端点 URL。留空使用默认值。端点覆盖不受供应商模式影响。",
     "promptConfig": "提示词配置",
-    "promptConfigSub": "自定义 AI 润色阶段的系统提示词",
+    "promptConfigSub": "自定义 AI 润色提示词与剧本分析模型",
     "promptLoadFailed": "加载提示词配置失败，请重试。",
     "promptSaveFailed": "保存提示词配置失败",
     "promptEmptyHint": "留空字段将使用系统默认提示词。自定义提示词会完全替换该阶段的默认值。",

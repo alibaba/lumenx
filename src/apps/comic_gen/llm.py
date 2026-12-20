@@ -408,26 +408,41 @@ class ScriptProcessor:
     def is_configured(self):
         return self.llm.is_configured
 
-    def parse_novel(self, title: str, text: str, custom_extraction_prompt: str = "") -> Script:
+    def parse_novel(self, title: str, text: str, custom_extraction_prompt: str = "", *, model: Optional[str] = None) -> Script:
         """
         Parses the raw novel text into a structured Script object using an LLM.
 
         custom_extraction_prompt: optional per-project override for the entity
         extraction system prompt (PromptConfig.entity_extraction). Empty =
         use the built-in _construct_prompt template.
+        model: optional per-project extraction model override. Empty = system default.
         """
+        requested_model = (model or "").strip() or None
         logger.info(f"Parsing novel: {title}...")
         
-        if not self.is_configured:
+        configured = self.llm.is_model_configured(requested_model) if requested_model else self.is_configured
+        if not configured:
              logger.error("LLM API key not configured.")
-             raise ValueError("LLM API Key 未配置。请在 API 配置中设置对应的 API Key 后重试。")
+             detail = None
+             describe = getattr(self.llm, "missing_credential_detail", None)
+             if callable(describe):
+                 try:
+                     candidate = describe(requested_model)
+                     if isinstance(candidate, str) and candidate:
+                         detail = candidate
+                 except Exception:
+                     detail = None
+             raise ValueError(detail or "LLM API Key 未配置。请在 API 配置中设置对应的 API Key 后重试。")
 
         prompt = self._construct_prompt(text, custom_extraction_prompt)
 
         try:
-            content = self.llm.chat(
-                messages=[{"role": "user", "content": prompt}],
-            )
+            chat_kwargs: Dict[str, Any] = {
+                "messages": [{"role": "user", "content": prompt}],
+            }
+            if requested_model:
+                chat_kwargs["model"] = requested_model
+            content = self.llm.chat(**chat_kwargs)
             logger.debug(f"LLM Response Content:\n{content}")
 
             content = _strip_markdown_json(content)

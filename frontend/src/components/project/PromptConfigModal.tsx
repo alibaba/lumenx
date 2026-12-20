@@ -44,7 +44,7 @@ export default function PromptConfigModal({ isOpen, onClose }: PromptConfigModal
     const tc = useTranslations("common");
     const tf = useTranslations("frameCommands");
 
-    const [config, setConfig] = useState({ storyboard_polish: '', video_polish: '', r2v_polish: '', polish_model: '' });
+    const [config, setConfig] = useState({ storyboard_polish: '', video_polish: '', r2v_polish: '', polish_model: '', analysis_model: '' });
     const [defaults, setDefaults] = useState<PromptDefaults | null>(null);
     const [expandedDefault, setExpandedDefault] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(false);
@@ -226,6 +226,32 @@ export default function PromptConfigModal({ isOpen, onClose }: PromptConfigModal
                             <>
                                 <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-blue-300">
                                     {t("promptEmptyHint")}
+                                </div>
+
+                                {/* 剧本实体提取/分析模型。留空跟随系统默认；BYOK 仅启用
+                                    MiniMax 个人凭证时系统默认解析为 MiniMax-M4。 */}
+                                <div className="space-y-2">
+                                    <div>
+                                        <h3 className="text-sm font-bold text-foreground">剧本分析模型</h3>
+                                        <p className="text-[0.625rem] text-text-muted mt-0.5">
+                                            用于「提取角色/场景/道具」及保存解析。选择 DeepSeek-Flash 或 MiniMax 模型时，需要在「算力中心 → 算力与凭证」启用 MiniMax 个人凭证（或使用已配置平台 MiniMax Key 的平台积分模式）。
+                                        </p>
+                                    </div>
+                                    <select
+                                        data-testid="prompt-analysis-model"
+                                        value={config.analysis_model || ""}
+                                        onChange={(e) => setConfig(prev => ({ ...prev, analysis_model: e.target.value }))}
+                                        className="w-full bg-surface border border-glass-border rounded-lg px-3 py-2 text-sm text-foreground focus:outline-none focus:border-purple-500/50"
+                                    >
+                                        <option value="">系统默认（自动选择）</option>
+                                        <option value="DeepSeek-Flash">DeepSeek-Flash · DeepSeek V4.1 Flash 1214（1M 上下文 · MiniMax）</option>
+                                        <option value="MiniMax-M4">MiniMax-M4 · MiniMax M4（旗舰）</option>
+                                        <option value="MiniMax-M4-Highspeed">MiniMax-M4-Highspeed · MiniMax M4 Highspeed（更快）</option>
+                                        <option value="MiniMax-M3.1-Flash">MiniMax-M3.1-Flash · MiniMax M3.1 Flash（轻量）</option>
+                                        <option value="qwen3.7-plus">qwen3.7-plus · 通义千问 3.7 Plus</option>
+                                        <option value="qwen3.6-plus">qwen3.6-plus · 通义千问 3.6 Plus（视觉）</option>
+                                    </select>
+                                    <div className="border-b border-border-subtle pt-1" />
                                 </div>
 
                                 {/* Issue 13: polish 用的 LLM 模型选择。优先项目级 → 系列级 →

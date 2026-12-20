@@ -1016,3 +1016,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `874038`→`874288`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证仅做静态哈希、离线假客户端检查、健康、OpenAPI、SQLite 只读查询与日志检查；未登录生产写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：将 `backend-before/llm_adapter.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/llm_adapter.py`（保留 `501:20 644`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 剧本分析模型可配置（支持 MiniMax DeepSeek-Flash）
+
+- 分支和基线为 `feature/skill-runtime-production` / `b69bccd` 工作树。责任文件：`src/apps/comic_gen/models.py`、`src/apps/comic_gen/api.py`、`src/apps/comic_gen/llm.py`、`src/apps/comic_gen/pipeline.py`、`frontend/src/components/project/PromptConfigModal.tsx`、`frontend/src/lib/api.ts`、`frontend/src/store/projectStore.ts`、前端/后端回归、翻译与测试矩阵。
+- 背景：此前剧本提取没有项目级模型配置，BYOK 仅启用 MiniMax 个人凭证时固定自动使用 `MiniMax-M4`，用户无法把提取/分析切换为 MiniMax 托管的 `DeepSeek-Flash`。
+- 后端：`PromptConfig` 新增 `analysis_model`（空 = 系统默认），`UpdatePromptConfigRequest` 与 `Pipeline.update_prompt_config` 持久化该字段；提取预览与保存解析将项目 `analysis_model` 传入 `ScriptProcessor.parse_novel(..., model=...)`，并纳入提取缓存 key；`parse_novel` 按所选模型检查供应商配置，缺失凭证时返回可操作说明，BYOK 仍不回退平台 Key。
+- 前端：项目「提示词配置」新增「剧本分析模型」下拉，支持系统默认、`DeepSeek-Flash`、`MiniMax-M4`/`MiniMax-M4-Highspeed`/`MiniMax-M3.1-Flash` 与通义模型；保存后经既有确认回读流程生效。
+- 验证：后端隔离回归 323 项通过；前端 `SettingsModalReadback.spec.tsx` 14 项通过，TypeScript 检查通过。测试使用假 OpenAI 客户端、临时存储与 API 替身，不调用真实供应商、不产生扣费。本次功能待部署生产。

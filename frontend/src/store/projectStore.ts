@@ -268,6 +268,8 @@ export interface PromptConfig {
     video_polish: string;
     r2v_polish: string;
     storyboard_extraction?: string;
+    polish_model?: string;
+    analysis_model?: string;
 }
 
 export interface Series {

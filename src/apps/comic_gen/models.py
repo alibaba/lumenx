@@ -900,6 +900,8 @@ class PromptConfig(BaseModel):
     # Polish 调用使用的 LLM 模型。空 = 用 LLMAdapter 默认（qwen3.6-plus）。
     # 显式覆盖时用于切到 vision-capable 或更便宜的模型（qwen3.6-flash、kimi-k2.6 等）。
     polish_model: str = Field("", description="Override LLM model id used for polish calls; empty = use system default")
+    # 剧本实体提取/分析使用的 LLM 模型。空 = 跟随 LLMAdapter 默认（BYOK 仅启用 MiniMax 时为 MiniMax-M4）。
+    analysis_model: str = Field("", description="Override LLM model id used for script entity extraction; empty = use system default")
 
 CONTINUITY_ACTION_MAX_LENGTH = 500
 CONTINUITY_SHARED_FEATURE_LIMIT = 12

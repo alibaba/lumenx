@@ -1020,7 +1020,13 @@ class ComicGenPipeline:
     def _parse_project_snapshot(self, snapshot: Script, text: str) -> Script:
         self.assert_storage_available()
         try:
-            result = self.script_processor.parse_novel(snapshot.title, text, snapshot.prompt_config.entity_extraction)
+            analysis_model = (snapshot.prompt_config.analysis_model or "").strip()
+            if analysis_model:
+                result = self.script_processor.parse_novel(
+                    snapshot.title, text, snapshot.prompt_config.entity_extraction, model=analysis_model,
+                )
+            else:
+                result = self.script_processor.parse_novel(snapshot.title, text, snapshot.prompt_config.entity_extraction)
             # Do not adopt an object owned by the processor or its caller.
             return Script.model_validate(deepcopy(result.model_dump()))
         except StorageError:
@@ -1030,7 +1036,7 @@ class ComicGenPipeline:
 
     @staticmethod
     def _extraction_key(snapshot: Script, text: str) -> tuple:
-        return snapshot.revision, text, snapshot.prompt_config.entity_extraction
+        return snapshot.revision, text, snapshot.prompt_config.entity_extraction, snapshot.prompt_config.analysis_model
 
     def extract_preview(self, script_id: str, text: str) -> Script:
         """Extract outside the lock; cache only for the unchanged saved input."""
@@ -2630,13 +2636,13 @@ class ComicGenPipeline:
             return self.read_committed_script(script_id)
 
     def update_prompt_config(self, script_id: str, prompts: Dict[str, str]) -> Script:
-        """Replace the six editable prompts, retaining the separately selected model."""
+        """Replace editable prompt/model fields, retaining the separately selected polish model."""
         with self._save_lock:
             self.assert_storage_available()
             script = self.scripts.get(script_id)
             if script is None:
                 raise ValueError("Script not found")
-            fields = {"storyboard_polish", "video_polish", "r2v_polish", "entity_extraction", "style_analysis", "storyboard_extraction"}
+            fields = {"storyboard_polish", "video_polish", "r2v_polish", "entity_extraction", "style_analysis", "storyboard_extraction", "analysis_model"}
             if set(prompts) - fields:
                 raise ValueError("Unknown editable prompt field")
             candidate = PromptConfig(**deepcopy(prompts), polish_model=script.prompt_config.polish_model)

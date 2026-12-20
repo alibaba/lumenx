@@ -170,6 +170,26 @@ describe('project settings modals read back committed project state', () => {
         expect(useProjectStore.getState().currentProject?.prompt_config?.video_polish).toBe('confirmed-video');
     });
 
+    it('saves the selected script analysis model and shows it after confirmed readback', async () => {
+        const onClose = vi.fn();
+        vi.mocked(api.getPromptConfig).mockResolvedValue({
+            revision: 3,
+            prompt_config: { storyboard_polish: '', video_polish: '', r2v_polish: '', polish_model: '', analysis_model: '', entity_extraction: '', style_analysis: '', storyboard_extraction: '' },
+            defaults: { storyboard_polish: 'default story', video_polish: 'default video', r2v_polish: 'default r2v' },
+        });
+        vi.mocked(api.updatePromptConfig).mockResolvedValue({ revision: 4, prompt_config: { analysis_model: 'DeepSeek-Flash' } });
+        vi.mocked(api.getProject).mockResolvedValue(enriched(rawProject('a', 4, { prompt_config: { storyboard_polish: '', video_polish: '', r2v_polish: '', polish_model: '', analysis_model: 'DeepSeek-Flash', entity_extraction: '', style_analysis: '', storyboard_extraction: '' } }), 8));
+
+        renderWithIntl(<PromptConfigModal isOpen onClose={onClose} />);
+        const select = await screen.findByTestId('prompt-analysis-model');
+        fireEvent.change(select, { target: { value: 'DeepSeek-Flash' } });
+        fireEvent.click(screen.getByRole('button', { name: /^保存$/ }));
+
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(api.updatePromptConfig).toHaveBeenCalledWith('a', expect.objectContaining({ analysis_model: 'DeepSeek-Flash' }));
+        expect(useProjectStore.getState().currentProject?.prompt_config?.analysis_model).toBe('DeepSeek-Flash');
+    });
+
     it('does not let a late prompt save from a previous modal session close the reopened modal', async () => {
         const onClose = vi.fn();
         const save = deferred<unknown>();
