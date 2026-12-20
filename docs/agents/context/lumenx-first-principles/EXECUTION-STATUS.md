@@ -1093,3 +1093,14 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 根因：DashScope 账户欠费时 `MultiModalConversation.call` 返回带 `status_code`/`code`/`message` 的失败响应但无 `output`，`_execute_qwen3` 仅判断 `output` 为空并抛出通用 `Qwen3 TTS returned an empty response`，未把服务端错误码交给 `describe_tts_error`；前端又直接拼接 `response.status` 与原始响应文本。
 - 修复：`_execute_qwen3` 读取失败响应的状态码/错误码/错误信息并构造不包含 `request_id` 的错误，`describe_tts_error` 将其映射为欠费、凭证、模型权限或通用的 Qwen3 未返回音频说明；无详情的空响应同样返回可操作指引；`api.previewVoice` 解析后端 `detail` 并去掉 `TTS generation failed:` 前缀，界面不再显示 500 JSON 包装。
 - 验证：后端隔离回归（`test_tts_error_messages.py`、`test_tts_prepared_parameters.py`、`test_tts_environment.py`、`test_minimax_tts.py`、`test_media_access_boundary.py`、`test_tts_sdk_parameters.py`）86 项通过；前端 `voicePreviewError.test.ts` 1 项通过，`npm run typecheck` 通过，静态构建 93 个文件成功。测试使用假 `MultiModalConversation.call` 与离线环境，不调用真实 DashScope。本次修复待部署生产。
+
+## 2026-12-20 Qwen3 音色预览空响应错误可操作化生产部署
+
+- 部署提交：`b7df74d`（`feature/skill-runtime-production`，`fix: 优化 Qwen3 音色预览错误提示`）。发布目录 `/www/server/yingban-qwen3-tts-error-release-20261220T113111Z`，包含 `backend-before/tts.py`、`candidate/tts.py`、`static-before.tar.gz` 全量静态备份、`static-candidate/` 与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。未执行数据库迁移，未改写项目数据与 H3 队列。
+- 根因：生产 19:29 Qwen3 `Mia` 预览失败，`MultiModalConversation.call` 返回 `status_code=400`、`code=Arrearage` 失败响应且无 `output`；平台 DashScope 账户仍处于欠费状态（同时 CosyVoice `longcheng_v2` 亦报 `Arrearage`）。旧实现丢弃服务端错误码并抛出通用空响应，前端直接展示 500 JSON。
+- 后端：核对生产 `src/audio/tts.py` 基线 SHA-256 `15c6d147…` 与提交父版本一致后备份并原子替换，保留原属主/权限 `501:20 644`；部署后 SHA-256 `5300898b…` 与候选一致。
+- 前端：在 `b7df74d` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `ed90ceac…`，含预览错误解析的 `/_next/static/chunks/4569-746272d4d06b7e9d.js`（255,245 字节）SHA-256 `6814eb67…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 生产离线验证：使用生产 `.venv` 与已部署模块，以假 `MultiModalConversation.call` 返回 `Arrearage` 失败响应，直接执行与 `POST /voice/preview`（`Mia`）均返回可操作说明 `TTS generation failed: DashScope 语音服务账户欠费或余额不足（Arrearage），请为平台 DashScope 账户充值或更换有效的 DASHSCOPE_API_KEY 后重试。`，不包含 `empty response` 或 `request_id`；无详情空响应返回 Qwen3 未返回音频的通用指引；未调用真实 DashScope 或产生扣费。
+- 重启与读回：`lumenx.service` MainPID `876268`→`876426`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行；MiniMax 已缓存预览音频公网仍返回 200（`audio/mpeg`，104,244 字节）。
+- 运营说明：Qwen3/CosyVoice 依赖平台 DashScope 账户，需充值或更换有余额且已开通语音模型的 `DASHSCOPE_API_KEY` 才能恢复合成；期间可使用已可正常合成与播放的「MiniMax 语音」分组。前端刷新后错误提示不再显示原始 500 JSON。
+- 回滚方式：将 `backend-before/tts.py` 原子恢复至 `/www/server/lumenx-backend/src/audio/tts.py`（保留 `501:20 644`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
