@@ -477,11 +477,15 @@ class XiangongyunClient:
     ) -> str:
         """Create one stopped instance in the caller's account; the user must confirm first."""
         payload: Dict[str, Any] = {
-            "image_id": image_id,
-            "image_type": "community",
             "gpu_model": gpu_model,
-            "gpu_used": 1,
+            "gpu_count": 1,
             "data_center_id": data_center_id,
+            "image": image_id,
+            "image_type": "community",
+            "storage": False,
+            "storage_mount_path": "/root/cloud",
+            "system_disk_expand": False,
+            "system_disk_expand_size": 0,
             "name": name or f"LumenX-H3-{int(time.time())}",
         }
         try:

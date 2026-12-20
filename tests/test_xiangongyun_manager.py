@@ -257,9 +257,11 @@ def test_deploy_instance_posts_confirmed_image_and_gpu(monkeypatch):
         image_id="4750495f-12bf-4bd7-93f4-f05b20dcbb77", name="LumenX-H3-P-test") == "new-gpu"
     assert calls == [(("https://provider.invalid/open/instance/deploy",), {
         "json": {
-            "image_id": "4750495f-12bf-4bd7-93f4-f05b20dcbb77", "image_type": "community",
-            "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_used": 1,
-            "data_center_id": 1, "name": "LumenX-H3-P-test",
+            "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_count": 1,
+            "data_center_id": 1, "image": "4750495f-12bf-4bd7-93f4-f05b20dcbb77",
+            "image_type": "community", "storage": False,
+            "storage_mount_path": "/root/cloud", "system_disk_expand": False,
+            "system_disk_expand_size": 0, "name": "LumenX-H3-P-test",
         },
         "headers": client._headers(), "timeout": 20,
     })]

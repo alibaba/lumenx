@@ -1260,3 +1260,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `880716`→`881394`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 返回 200，OpenAPI 334 条路径；`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、OpenAPI 与数据计数及公网读回；未登录生产写入，未调用真实上传、供应商或生成接口，未创建实例、未开机、未产生扣费。用户需重新加载页面获取新前端；DashScope 欠费提示仅用于设置页密钥测试，平台阿里云百炼账户仍需充值或更换有效 Key 才能恢复文本模型调用。
 - 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 H3 个人入口创建实例部署请求字段修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `1a1ad26` 工作树。责任文件：`src/models/xiangongyun_manager.py`、`tests/test_xiangongyun_manager.py` 与本矩阵。
+- 线上诊断：用户在 H3 参考图保存成功后点击提交，`POST /xiangongyun/batch_generate` 返回 422，页面提示 `仙宫云创建实例拒绝: 最少需要部署1张GPU`。本次请求被供应商直接拒绝，未创建实例、未开机、未产生 GPU 费用。
+- 根因：`XiangongyunClient.deploy_instance` 仍使用旧字段 `gpu_used: 1` 与 `image_id`，仙宫云当前 `/open/instance/deploy` 参数表要求 `gpu_count: 1`、`image`，并要求 `storage`、`storage_mount_path`、`system_disk_expand`、`system_disk_expand_size`；服务端未读到 GPU 数量，因此报至少部署 1 张 GPU。
+- 修复：按仙宫云官方 API Playground 当前部署参数表重写请求体：`gpu_model`、`gpu_count: 1`、`data_center_id`、`image`（映射原 `image_id`）、`image_type: "community"`、`storage: false`、`storage_mount_path: "/root/cloud"`、`system_disk_expand: false`、`system_disk_expand_size: 0`、`name`。方法签名、实例名确定性、幂等与不确定结果处理不变。
+- 验证：后端隔离回归 `tests/test_xiangongyun_manager.py` 与 `tests/test_xiangongyun_staging_admission.py` 共 130 项通过（部署请求测试改为校验完整官方字段）；使用假 HTTP 回执与临时队列，不调用真实供应商、不创建实例、不产生扣费。本次改动随后已生产部署，见下节。
