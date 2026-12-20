@@ -1076,3 +1076,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 根因：`_mount_output_routes` 的 `output_prefixes` 未包含 `cache`，`ManagedMediaStaticFiles` 拒绝 `/files/cache/...` 请求；文件实际存在且权限正常。
 - 修复：将 `cache` 加入 `/files` 允许的受控媒体前缀，保留媒体后缀、隐藏文件、符号链接逃逸与非媒体文件拒绝规则；测试补充 `/files/cache/voice_preview/*.mp3` 返回 200 且非媒体文件仍被拒绝，并验证 MiniMax 预览接口返回的缓存 URL 可直接通过 `/files` 读取。
 - 验证：隔离回归 `tests/test_minimax_tts.py`、`tests/test_media_access_boundary.py`、`tests/test_tts_error_messages.py` 共 28 项通过；`git diff --check` 通过。本次修复待部署生产。
+
+## 2026-12-20 音色预览缓存音频播放 404 修复生产部署
+
+- 部署提交：`47d6e76`（`feature/skill-runtime-production`，`fix: 修复音色预览缓存音频 404`）。发布目录 `/www/server/yingban-voice-preview-files-release-20261220T112711Z`，包含 `backend-before/api.py` 与 `candidate/api.py`。本次仅后端单文件变更，无数据库迁移、无前端静态变更，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/apps/comic_gen/api.py` 基线 SHA-256 `fa13ec9b…` 与 `47d6e76` 父提交一致后备份并原子替换，保留原属主/权限 `root:root 600`；部署后 SHA-256 `bf539961…` 与候选一致。
+- 生产效果核验：19:21 用户实际试听产生的 MiniMax 缓存音频 `/www/server/lumenx-backend/data/output/cache/voice_preview/250c3f2fe066628ac09d26a427e93e95.mp3` 经 `ffprobe` 确认为有效 MP3（6.408 秒、32kHz、单声道、128kbps、104,244 字节）；部署前 `GET /files/cache/voice_preview/...mp3` 返回 404，部署后公网读回 HTTP 200、`Content-Type: audio/mpeg`、104,244 字节且 SHA-256 `e8c67846…` 与磁盘文件一致，本机 Range 请求返回 206，首字节为 `ID3`。前端刷新后重新点击 ▶ 即可播放已缓存预览音频。
+- 重启与读回：`lumenx.service` MainPID `875081`→`876268`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
+- 验证边界：本页仅核验生产实际生成文件的格式/大小及缓存音频公网可播放性，未由本机再次调用真实 MiniMax 或 DashScope，未额外产生扣费；DashScope 音色仍受平台账户 `Arrearage` 影响，MiniMax 音色已可正常合成与播放。
+- 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
