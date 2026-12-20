@@ -9,8 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ...utils.generation_intent import IntentValidationError, normalize_generation_intent
 from .generation_commands import (
-    IMAGE_PARAMETERS, ORDERED_VIDEO_PARAMETERS, VIDEO_PARAMETERS, ImageReferenceSelection,
-    OrderedMediaSelection, _require_routable_image_model,
+    HAPPYWAN_MODELS, IMAGE_PARAMETERS, VIDEO_PARAMETERS, ImageReferenceSelection,
+    OrderedMediaSelection, OrderedVideoMode, OrderedVideoModel, _require_routable_image_model, normalize_ordered_video_intent,
 )
 from .tts_commands import TTSCandidateCommand, normalize_tts_candidate_request
 from .models import AtelierNode, AtelierProject, ordered_generation_media_is_canonical
@@ -74,19 +74,15 @@ class OrderedGenerationDraftCommand(BaseModel):
     expected_revision: int = Field(..., ge=0, strict=True)
     contract_version: Literal["ordered-media-v1"]
     prompt: str
-    model_id: Literal["wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"]
-    mode: Literal["t2v", "i2v", "r2v"]
+    model_id: OrderedVideoModel
+    mode: OrderedVideoMode
     params: dict[str, Any]
     media: list[OrderedMediaSelection]
     batch_size: int = Field(1, ge=1, le=6, strict=True)
 
     @model_validator(mode="after")
     def _validate_draft_inputs(self) -> "OrderedGenerationDraftCommand":
-        normalize_generation_intent(
-            {"model_id": self.model_id, "mode": self.mode, "prompt": self.prompt, "params": self.params},
-            allowed_modes={"t2v", "i2v", "r2v"},
-            allowed_parameters=ORDERED_VIDEO_PARAMETERS,
-        )
+        normalize_ordered_video_intent(self.model_id, self.mode, self.prompt, self.params)
         if not ordered_generation_media_is_canonical(self.media):
             raise ValueError("Ordered draft media must have canonical role order")
         counts: dict[str, int] = {}
@@ -95,11 +91,12 @@ class OrderedGenerationDraftCommand(BaseModel):
             if item.ordinal != ordinal:
                 raise ValueError("Ordered draft media ordinals must be continuous")
             counts[item.role] = ordinal + 1
+        max_images, max_videos, max_audios = (50, 10, 10) if self.model_id in HAPPYWAN_MODELS else (10, 5, 5)
         if (
-            len(self.media) > 20
-            or sum(counts.get(role, 0) for role in ("first_frame", "last_frame", "reference_image")) > 10
-            or counts.get("reference_video", 0) > 5
-            or counts.get("reference_audio", 0) > 5
+            len(self.media) > max_images + max_videos + max_audios
+            or sum(counts.get(role, 0) for role in ("first_frame", "last_frame", "reference_image")) > max_images
+            or counts.get("reference_video", 0) > max_videos
+            or counts.get("reference_audio", 0) > max_audios
         ):
             raise ValueError("Ordered draft media exceeds supported limits")
         return self

@@ -28,6 +28,8 @@ import {
     frameToShotNode,
 } from "./storyboard-r2v/shotNodeHelpers";
 import { overridePanelSectionState } from "./storyboard-r2v/shot-panel/usePanelSectionState";
+import HappyWanInputs, { happyWanMediaInput, type HappyWanDraft } from "./storyboard-r2v/HappyWanInputs";
+import { happyWanRatioAllowed, isHappyWan4K, isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
 import ParamsSection, { type ParamsState } from "./storyboard-r2v/shot-panel/ParamsSection";
 import T2ISubsection from "./storyboard-r2v/shot-panel/T2ISubsection";
 import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
@@ -38,7 +40,7 @@ import { GenerationBanner, type BannerState } from "./storyboard-r2v/GenerationB
 import { FrameReadbackError, clearFrameEditFailures, frameEditFailure, frameEditsPending, frameRefiningKey, trackFrameEdit, useFrameCommand } from '@/lib/useFrameCommand';
 import { captureFrameEditRevision, enqueueFrameEdit, releaseFrameEditRevision, sendFrameRevisionEdit, type FrameEditRevision } from '@/lib/frameEditQueue';
 import { dialogueAudioOperationKey } from '@/lib/dialogueAudioState';
-import { selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlForTask } from '@/lib/dubSource';
+import { isExtensionVideoTask, selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlForTask } from '@/lib/dubSource';
 import { confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from '@/lib/projectReadback';
 import { sameReadVersion } from '@/lib/frameCommandSnapshot';
 import { useStudioAssetImageRequests, usesStudioQwenImageCore } from '@/lib/useStudioAssetImageRequests';
@@ -412,6 +414,10 @@ function StoryboardR2VSession() {
     // for ablation testing). Users who want N varied takes leave it
     // empty.
     const [shotSeeds, setShotSeeds] = useState<Record<string, number | undefined>>({});
+
+    const [happyWanDrafts, setHappyWanDrafts] = useState<Record<string, HappyWanDraft>>({});
+    const updateHappyWanDraft = (key: string, patch: Partial<HappyWanDraft>) =>
+        setHappyWanDrafts(prev => ({ ...prev, [key]: { ...prev[key], ...patch } }));
 
     // Per-shot batch count (the "抽卡 ×N" knob). Decoupled from
     // videoConfig because users typically pick the model + duration
@@ -1082,7 +1088,7 @@ function StoryboardR2VSession() {
     }, [videoConfig.r2vModel]);
 
     // Parse asset tags from prompt and resolve to URLs
-    const parseAssetTags = useCallback((prompt: string): string[] => {
+    const resolveAssetTags = useCallback((prompt: string) => {
         // HappyHorse uses [characterN:name] as generic reference-image slots.
         // N determines the position in the URL array: character1 → image[0], etc.
         // The "name" can be a character, scene, or prop — we look up all three.
@@ -1094,11 +1100,13 @@ function StoryboardR2VSession() {
         // images.
         const seenSlot = new Set<number>();
         const slots: { idx: number; url: string }[] = [];
+        const unresolved = new Set<string>();
         const tagPattern = /\[character(\d+):([^\]]+)\]/g;
         let match;
         while ((match = tagPattern.exec(prompt)) !== null) {
             const slotNum = parseInt(match[1], 10);
             if (seenSlot.has(slotNum)) continue;
+            seenSlot.add(slotNum);
             const name = match[2];
             let url: string | undefined;
 
@@ -1130,45 +1138,12 @@ function StoryboardR2VSession() {
                 }
             }
 
-            if (url) {
-                slots.push({ idx: slotNum, url });
-                seenSlot.add(slotNum);
-            }
+            if (url?.trim()) slots.push({ idx: slotNum, url });
+            else unresolved.add(name);
         }
         // Sort by slot number so URL array matches HappyHorse's positional mapping
         slots.sort((a, b) => a.idx - b.idx);
-        return slots.map(s => s.url);
-    }, [characters, scenes, props]);
-
-    const hasAssetTags = useCallback((prompt: string): boolean => {
-        return /\[character\d+:[^\]]+\]/.test(prompt);
-    }, []);
-
-    const getUnresolvedAssetNames = useCallback((prompt: string): string[] => {
-        const unresolved: string[] = [];
-        const tagPattern = /\[character\d+:([^\]]+)\]/g;
-        let match;
-        while ((match = tagPattern.exec(prompt)) !== null) {
-            const name = match[1];
-            let hasImage = false;
-            // Check character
-            const char = characters.find((c: any) => c.name === name);
-            if (char) {
-                hasImage = !!(char.reference_sheet?.image_variants?.length || char.full_body_asset?.variants?.length);
-            }
-            // Check scene
-            if (!hasImage) {
-                const scene = scenes.find((s: any) => s.name === name);
-                hasImage = !!(scene?.image_asset?.variants?.length);
-            }
-            // Check prop
-            if (!hasImage) {
-                const prop = props.find((p: any) => p.name === name);
-                hasImage = !!(prop?.image_asset?.variants?.length);
-            }
-            if (!hasImage) unresolved.push(name);
-        }
-        return unresolved;
+        return { urls: slots.map(s => s.url), unresolved: Array.from(unresolved) };
     }, [characters, scenes, props]);
 
     // Strip tags from prompt for clean text
@@ -1507,7 +1482,11 @@ function StoryboardR2VSession() {
         params?: Partial<ParamsState>,
     ) => {
         const shot = shots[index];
-        if (!currentProject || !shot?.prompt.trim() || requiresReadback) return;
+        if (!currentProject || !shot || requiresReadback) return;
+        const frameTab = shot.tabMode === "t2i_i2v";
+        const modelId = params?.model ?? (frameTab ? videoConfig.model : videoConfig.r2vModel);
+        const happy = isHappyWanVideoModelId(modelId);
+        if (!happy && !shot.prompt.trim()) return;
         const projectId = currentProject.id;
         const frameId = shot.id;
         const tabMode = shot.tabMode;
@@ -1523,30 +1502,21 @@ function StoryboardR2VSession() {
         const promptText = buildAssembledPrompt(shot);
         const effectiveCount = Math.max(1, Math.min(6, count || 1));
 
-        // Pre-flight: R2V tab needs reference inputs. Without them
-        // the backend rejects with 400 anyway, but historically the
-        // task would queue, fail mid-generation, and the user'd see
-        // "排队中..." until the failure surfaced. Cheaper to validate
-        // here and show inline error in the ParamsSection.
-        if (tabMode === "direct_r2v") {
-            const refs = parseAssetTags(shot.prompt);
-            if (refs.length === 0) {
-                const hasTags = hasAssetTags(shot.prompt);
-                let errMsg: string;
-                if (hasTags) {
-                    const unresolved = getUnresolvedAssetNames(shot.prompt);
-                    errMsg = t("unresolvedRefImages", { refs: unresolved.join("、") });
-                } else {
-                    const r2vModelId = params?.model ?? videoConfig.r2vModel;
-                    const r2vModel = VIDEO_R2V_MODELS.find(m => m.id === r2vModelId);
-                    const modelLabel = r2vModel?.name ?? r2vModelId;
-                    errMsg = missingRefsMessage(modelLabel);
-                }
-                setShotErrors(prev => ({ ...prev, [frameId]: errMsg }));
-                toast.warning(errMsg);
-                return;
-            }
-        } else {
+        // Resolve once for the entire batch. Dropping even one missing reference
+        // would send the remaining slots under the wrong positional bindings.
+        const { urls: referenceUrls, unresolved } = frameTab
+            ? { urls: [], unresolved: [] }
+            : resolveAssetTags(shot.prompt);
+        if (!frameTab && (unresolved.length || (!happy && !referenceUrls.length))) {
+            const model = VIDEO_R2V_MODELS.find(m => m.id === modelId);
+            const errMsg = unresolved.length
+                ? t("unresolvedRefImages", { refs: unresolved.join("、") })
+                : missingRefsMessage(model?.name ?? modelId);
+            setShotErrors(prev => ({ ...prev, [frameId]: errMsg }));
+            toast.warning(errMsg);
+            return;
+        }
+        if (frameTab && !happy) {
             const probeImage = getActiveT2IImageUrl(shot) || shot.imageUrl || "";
             if (!probeImage) {
                 const errMsg = t("i2vNeedsFirstFrame") || "请先上传或生成首帧再生成视频。";
@@ -1602,6 +1572,28 @@ function StoryboardR2VSession() {
             }
         };
 
+        if (happy) {
+            const draft = happyWanDrafts[JSON.stringify([frameId, tabMode])] ?? {};
+            const inputs = happyWanMediaInput(frameTab, draft, {
+                first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined,
+                last: shot.lastFrameUrl,
+            }, referenceUrls, shot.prompt);
+            if (!inputs) return;
+            await submitProviderInput(() => buildProviderVideoTaskInput({
+                ...inputs,
+                model: modelId, frameId, workbenchTab: tabMode,
+                contractVersion: ORDERED_MEDIA_CONTRACT_VERSION,
+                prompt: shot.prompt.trim() ? promptText : "",
+                ratio: inputs.generationMode === "v2v" ? "adaptive" : params?.ratio ?? videoConfig.ratio,
+                dynamicRange: params?.dynamicRange,
+                duration: inputs.referenceTaskType === "edit" || draft.autoDuration ? -1 : params?.duration ?? videoConfig.duration,
+                resolution: normalizeWan3StudioResolution(params?.resolution ?? videoConfig.resolution),
+                seed: params?.seed, promptExtend: draft.promptExtend, watermark: params?.watermark,
+                generateAudio: draft.audio,
+            }));
+            return;
+        }
+
         if (tabMode === "t2i_i2v") {
             const i2vModelId = params?.model ?? videoConfig.model;
             if (isProviderVideoModel(i2vModelId) || isOrderedStudioProviderVideoModel(i2vModelId)) {
@@ -1642,7 +1634,7 @@ function StoryboardR2VSession() {
                 await submitProviderInput(() => buildProviderVideoTaskInput({
                     contractVersion: ORDERED_MEDIA_CONTRACT_VERSION,
                     generationMode: "r2v",
-                    referenceImageUrls: parseAssetTags(shot.prompt),
+                    referenceImageUrls: referenceUrls,
                     prompt: promptText,
                     model: r2vModelId,
                     frameId,
@@ -1679,7 +1671,6 @@ function StoryboardR2VSession() {
         const createOne = async (): Promise<{ accepted: VideoTask[]; invalidAck: boolean }> => {
             if (!isCurrent()) return { accepted: [], invalidAck: false };
             if (tabMode === "direct_r2v") {
-                const referenceUrls = parseAssetTags(shot.prompt);
                 const explicitR2v = params?.model ?? videoConfig.r2vModel;
                 const explicitOk = VIDEO_R2V_MODELS.some(m => m.id === explicitR2v);
                 const routeModelId = explicitOk
@@ -1835,7 +1826,7 @@ function StoryboardR2VSession() {
         } finally {
             store.setRunningOp(operation, false);
         }
-    }, [shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
+    }, [happyWanDrafts, shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, resolveAssetTags, missingRefsMessage, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
 
     // Project-level task refresh: when any task on any shot is in
     // flight, refetch the whole project every 5s. The candidates
@@ -1954,6 +1945,7 @@ function StoryboardR2VSession() {
         const autoSelectTargets = shots.flatMap(s => {
             const task = s.videoTaskId ? tasksById.get(s.videoTaskId) : undefined;
             if (!currentProject?.id || !s.videoTaskId || task?.frame_id !== s.id || task.status !== "completed" || s.videoStatus === "completed") return [];
+            if (isExtensionVideoTask(task)) return [];
             const key = `${currentProject.id}:${s.id}:${s.videoTaskId}`;
             return autoSelectInFlightRef.current.has(key) || autoSelectAttemptedRef.current.has(key) ? [] : [{ frameId: s.id, key }];
         });
@@ -1963,6 +1955,15 @@ function StoryboardR2VSession() {
                 if (!s.videoTaskId) return s;
                 const task = tasksById.get(s.videoTaskId);
                 if (!task || task.frame_id !== s.id) return s;
+                if (isExtensionVideoTask(task) && (task.status === "completed" || task.status === "needs_confirmation")) {
+                    // This result is a candidate. Restore the saved take even when the task completed during recovery.
+                    const frame = currentProject?.frames.find(f => f.id === s.id);
+                    if (!frame) return s;
+                    const { videoTaskId, videoStatus, videoUrl } = frameToShotNode(frame, allVideoTasks, s.tabMode);
+                    if (videoTaskId === s.videoTaskId && videoStatus === s.videoStatus && videoUrl === s.videoUrl) return s;
+                    changed = true;
+                    return { ...s, videoTaskId, videoStatus, videoUrl };
+                }
                 if (task.status === "completed" && s.videoStatus !== "completed") {
                     changed = true;
                     return { ...s, videoStatus: "completed" as const, videoUrl: task.video_url };
@@ -2021,7 +2022,7 @@ function StoryboardR2VSession() {
                 }
             })();
         }
-    }, [allVideoTasks, currentProject?.id, currentProjectReadGuard, setCommandError, shots]);
+    }, [allVideoTasks, currentProject?.id, currentProject?.frames, currentProjectReadGuard, setCommandError, shots]);
 
     // Compare modal needs the actual VideoTask objects for the
     // currently-selected ids (in whatever order they were selected).
@@ -2061,6 +2062,15 @@ function StoryboardR2VSession() {
     const paramsStateForShot = useCallback((shot: ShotNode): ParamsState => {
         const isR2v = shot.tabMode === "direct_r2v";
         const modelId = isR2v ? videoConfig.r2vModel : videoConfig.model;
+        // Resolution is shared across tabs; never leak a Prime-only selection to a sibling model.
+        const prime4K = isHappyWan4K(modelId, videoConfig.resolution);
+        const active = (isR2v ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS).find(model => model.id === modelId);
+        const resolution = videoConfig.resolution === "4K" && !prime4K
+            ? active?.params?.resolution?.default ?? DEFAULT_VIDEO_CONFIG.resolution : videoConfig.resolution;
+        const operation = happyWanDrafts[JSON.stringify([shot.id, shot.tabMode])]?.operation;
+        const frameMode = !isR2v && operation !== "text";
+        const ratio = happyWanRatioAllowed(resolution, frameMode ? "i2v" : undefined, videoConfig.ratio)
+            ? videoConfig.ratio : active?.params?.ratio?.default ?? "adaptive";
         return {
             model: modelId,
             duration: shot.duration ?? videoConfig.duration,
@@ -2068,8 +2078,9 @@ function StoryboardR2VSession() {
             // Per-shot seed override (Sweep G fix); undefined means
             // "random per generation".
             seed: shotSeeds[shot.id],
-            resolution: videoConfig.resolution,
-            ratio: videoConfig.ratio,
+            resolution,
+            dynamicRange: prime4K ? videoConfig.dynamicRange ?? "sdr" : undefined,
+            ratio,
             negativePrompt: videoConfig.negativePrompt,
             promptExtend: videoConfig.promptExtend,
             cfgScale: videoConfig.cfgScale,
@@ -2079,7 +2090,7 @@ function StoryboardR2VSession() {
             viduAudio: videoConfig.viduAudio,
             watermark: videoConfig.watermark,
         };
-    }, [videoConfig, shotCounts, shotSeeds]);
+    }, [videoConfig, shotCounts, shotSeeds, happyWanDrafts]);
 
     // ParamsSection.onChange handler: per-shot overrides (count, seed)
     // go into their dedicated maps; everything else writes back to
@@ -2119,6 +2130,7 @@ function StoryboardR2VSession() {
                 ...prev,
                 duration: next.duration,
                 resolution: next.resolution ?? prev.resolution,
+                dynamicRange: next.dynamicRange,
                 ratio: next.ratio ?? prev.ratio,
                 negativePrompt: next.negativePrompt ?? prev.negativePrompt,
                 promptExtend: next.promptExtend ?? prev.promptExtend,
@@ -2289,18 +2301,6 @@ function StoryboardR2VSession() {
         }
     }, [currentProject?.id, currentProjectReadGuard, requiresReadback, setCommandError]);
 
-    // Retry = fire a fresh batch of 1 for the shot owning this task,
-    // reusing the task's params as best-effort. After Phase 2 the
-    // task→shot mapping is direct via task.frame_id; falls back to
-    // current ParamsSection state if we can't find the owner.
-    const handleRetryTask = useCallback(async (task: VideoTask) => {
-        const ownerIdx = task.frame_id
-            ? shots.findIndex((s) => s.id === task.frame_id)
-            : -1;
-        if (ownerIdx < 0) return;
-        await generateVideoBatch(ownerIdx, 1);
-    }, [shots, generateVideoBatch]);
-
     // Click on a candidate thumb: plain click = preview (open new
     // window for v1), shift-click = toggle compare-selection.
     const handleCandidateClick = useCallback((task: VideoTask, mods: { shift: boolean; meta: boolean }) => {
@@ -2330,13 +2330,17 @@ function StoryboardR2VSession() {
         setVideoConfig(prev => {
             const updated = { ...prev };
             // Decide which slot the batch's model lives in (I2V or R2V).
-            if (VIDEO_R2V_MODELS.some(m => m.id === first.model)) {
+            if (isHappyWanVideoModelId(first.model ?? "") && first.workbench_tab === "t2i_i2v") {
+                updated.model = first.model!;
+            } else if (VIDEO_R2V_MODELS.some(m => m.id === first.model)) {
                 updated.r2vModel = first.model!;
             } else if (VIDEO_I2V_MODELS.some(m => m.id === first.model)) {
                 updated.model = first.model!;
             }
             if (first.duration) updated.duration = first.duration;
             if (first.resolution) updated.resolution = first.resolution;
+            updated.dynamicRange = first.dynamic_range;
+            if (isHappyWanVideoModelId(first.model ?? "")) updated.ratio = first.ratio ?? "adaptive";
             if (first.negative_prompt !== undefined) updated.negativePrompt = first.negative_prompt;
             return updated;
         });
@@ -2347,6 +2351,7 @@ function StoryboardR2VSession() {
     // collapsed shot lands the user on a 1-line strip and they have
     // to expand manually).
     const handleJumpToShot = useCallback((frameId: string) => {
+        setQueueOpen(false);
         setExpandedShots(prev => {
             if (prev.has(frameId)) return prev;
             const next = new Set(prev);
@@ -2543,6 +2548,14 @@ function StoryboardR2VSession() {
                     ).length;
                     const paramsState = paramsStateForShot(shot);
                     const isI2vTab = shot.tabMode === "t2i_i2v";
+                    const happy = isHappyWanVideoModelId(paramsState.model);
+                    const draftKey = JSON.stringify([shot.id, shot.tabMode]);
+                    const happyDraft = happyWanDrafts[draftKey] ?? {};
+                    if (happy && happyDraft.autoDuration === false && paramsState.duration === -1) paramsState.duration = 5;
+                    const isAutoDuration = happy && (happyDraft.operation === "edit" || (happyDraft.autoDuration ?? paramsState.duration === -1));
+                    const happyInput = happy && happyWanMediaInput(isI2vTab, happyDraft, {
+                        first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined, last: shot.lastFrameUrl,
+                    }, isI2vTab ? [] : resolveAssetTags(shot.prompt).urls, shot.prompt);
                     const modelList = shot.tabMode === "direct_r2v" ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS;
                     return (
                     /* Plain div (was motion.div) — staggered enter
@@ -2586,8 +2599,8 @@ function StoryboardR2VSession() {
                                 shot.tabMode === "direct_r2v"
                                     ? (VIDEO_R2V_MODELS.find(m => m.id === videoConfig.r2vModel)?.name ?? videoConfig.r2vModel ?? "")
                                     : (VIDEO_I2V_MODELS.find(m => m.id === videoConfig.model)?.name ?? videoConfig.model ?? "")
-                            } · ${paramsState.duration}s`}
-                            canGenerate={
+                            } · ${isAutoDuration ? "Auto" : `${paramsState.duration}s`}`}
+                            canGenerate={happy ? !!happyInput :
                                 shot.prompt.trim().length > 0
                                 && (
                                     shot.tabMode === "direct_r2v"
@@ -2852,7 +2865,13 @@ function StoryboardR2VSession() {
                                 t2i_i2v mode, and is the only section above
                                 candidates in direct_r2v mode. */}
                             <div className={isI2vTab ? "border-t border-glass-border" : ""}>
+                                {happy && <HappyWanInputs draft={happyDraft} frameTab={isI2vTab} update={patch => updateHappyWanDraft(draftKey, patch)} />}
                                 <ParamsSection
+                                    happyWanAutoDuration={!!isAutoDuration}
+                                    onHappyWanAutoDuration={happy ? value => updateHappyWanDraft(draftKey, { autoDuration: value }) : undefined}
+                                    happyWanOperation={happy ? happyDraft.operation ?? (isI2vTab ? "frames" : "reference") : undefined}
+                                    happyWanPromptExtend={happyDraft.promptExtend}
+                                    onHappyWanPromptExtend={happy ? value => updateHappyWanDraft(draftKey, { promptExtend: value }) : undefined}
                                     shotId={shot.id}
                                     modelList={modelList}
                                     title={isI2vTab ? "I2V Params" : "R2V Params"}
@@ -2879,7 +2898,7 @@ function StoryboardR2VSession() {
                                     onSetLabel={handleSetLabel}
                                     onSetActive={(task) => changeActiveVideo(shot.id, task.id)}
                                     onCancel={(task) => handleCancelTask(task.id)}
-                                    onRetry={handleRetryTask}
+                                    onReviewFailure={handleJumpToShot}
                                     onReuseBatchParams={handleReuseBatchParams}
                                     onOpenCompare={() => setCompareModalOpen(true)}
                                     resolveUrl={resolveAssetUrl}
@@ -2928,7 +2947,6 @@ function StoryboardR2VSession() {
             shotLabelByFrameId={shotLabelByFrameId}
             onJumpToShot={handleJumpToShot}
             onCancel={(task) => handleCancelTask(task.id)}
-            onRetry={handleRetryTask}
             onContinue={handleContinueProviderTask}
         />
         {/* Compare modal — portaled to body to escape clipped/transformed

@@ -14,8 +14,8 @@
  *   - `useLightbox()` — components call `open({src, alt, kind, group?})`
  *   - `LightboxGroup` — wraps children to register them as a navigable set
  *
- * Visual treatment matches CompareModal (z-60 backdrop, motion-safe
- * enter animation, click-outside / ESC to close).
+ * The portal stacks above Cast and voice dialogs (through z-120), with motion-safe
+ * enter animation and Escape to close.
  */
 import React, {
     createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
@@ -216,7 +216,7 @@ function LightboxPortal({
             <div
                 aria-hidden="true"
                 onClick={onClose}
-                className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm motion-safe:animate-[lightboxFadeIn_200ms_ease-out_both]"
+                className="fixed inset-0 z-[180] bg-black/85 backdrop-blur-sm motion-safe:animate-[lightboxFadeIn_200ms_ease-out_both]"
             />
             <div
                 ref={dialogRef}
@@ -224,7 +224,7 @@ function LightboxPortal({
                 aria-modal="true"
                 aria-label={item.alt || t("previewAlt")}
                 tabIndex={-1}
-                className="fixed inset-0 z-[61] flex items-center justify-center p-8 outline-none motion-safe:animate-[lightboxScaleIn_220ms_cubic-bezier(0.22,1,0.36,1)_both]"
+                className="fixed inset-0 z-[181] flex items-center justify-center p-8 outline-none motion-safe:animate-[lightboxScaleIn_220ms_cubic-bezier(0.22,1,0.36,1)_both]"
             >
                 {/* Top-right toolbar */}
                 <div className="absolute right-4 top-4 z-[62] flex items-center gap-1">

@@ -41,6 +41,37 @@ const ack = (projectPatch: Partial<AtelierProject> = {}, nodeIds: string[] = ["b
     return { project, node_ids: nodeIds };
 };
 
+function orderedBranch(count: number, modelId = "happywan/happywan#video") {
+    const base = structuredClone(selectedFixture.project);
+    const { first_frame_source, ...attempt } = base.generation_attempts[0];
+    const input = Array.from({ length: count }, (_, ordinal) => ({
+        ...first_frame_source, role: "reference_image", ordinal,
+    }));
+    const execution = attempt.provider_execution;
+    execution.media = input.map(({ role, ordinal }) => ({ ...execution.media[0], role, ordinal }));
+    Object.assign(execution.intent, { model_id: modelId, mode: "r2v", params: {} });
+    base.generation_request_receipts[0].entrypoint = "atelier.provider_video.v2";
+    const before = parseAtelierProject({
+        ...base, generation_attempts: [{ ...attempt, input_contract_version: "ordered-media-v1", input_media: input }],
+    });
+    const refs = input.map(({ ordinal }) => referenceNode({
+        id: `ref-${ordinal}`, media_urls: [`uploads/ref-${ordinal}.png`],
+    }));
+    const media = refs.map((ref, ordinal) => ({
+        role: "reference_image", ordinal, node_id: ref.id, media_url: ref.media_urls[0],
+    }));
+    const draft = branchNode({ data: {
+        branch_source: branchSource(), reference_node_ids: refs.map(ref => ref.id),
+        generation_draft: { schema_version: 2, input_contract_version: "ordered-media-v1",
+            model_id: modelId, mode: "r2v", params: {}, batch_size: 1, media },
+    } });
+    return {
+        before,
+        result: { project: { ...before, revision: 3, nodes: [...before.nodes, draft, ...refs] },
+            node_ids: [draft.id, ...refs.map(ref => ref.id)] },
+    };
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Atelier candidate branch API", () => {
@@ -56,6 +87,26 @@ describe("Atelier candidate branch API", () => {
             method: "POST",
             body: JSON.stringify({ expected_revision: 2 }),
         }));
+    });
+
+    it.each([20, 21, 50])("accepts a complete HappyWan branch with %i ordered references", async count => {
+        const { before, result } = orderedBranch(count);
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(result)));
+        const saved = await atelierCandidateBranchApi.branchCandidate(PROJECT_ID, NODE_ID, CANDIDATE_ID, { expected_revision: 2 }, before);
+        expect(saved.node_ids).toEqual(result.node_ids);
+    });
+
+    it("rejects swapped reference IDs, excess images and oversized non-HappyWan branches", async () => {
+        const swapped = orderedBranch(21);
+        const ids = swapped.result.node_ids;
+        [ids[1], ids[2]] = [ids[2], ids[1]];
+        const truncated = orderedBranch(21);
+        truncated.result.node_ids.pop();
+        truncated.result.project.nodes.pop();
+        for (const { before, result } of [swapped, truncated, orderedBranch(51), orderedBranch(21, "wan/wan3.0-video#video")]) {
+            vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(result)));
+            await expect(atelierCandidateBranchApi.branchCandidate(PROJECT_ID, NODE_ID, CANDIDATE_ID, { expected_revision: 2 }, before)).rejects.toThrow();
+        }
     });
 
     it("rejects loose request bodies and malformed branch ACKs", async () => {

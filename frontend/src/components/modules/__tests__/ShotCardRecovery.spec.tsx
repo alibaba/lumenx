@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderWithIntl } from '../../series/__tests__/test-utils';
 import ShotCard, { type ShotNode } from '../storyboard-r2v/ShotCard';
@@ -30,7 +30,7 @@ vi.mock('@/components/shared/preview/PreviewVideo', () => ({
 
 const noop = vi.fn();
 
-function renderCard(shot: ShotNode) {
+function renderCard(shot: ShotNode, onToggleExpanded = noop) {
     renderWithIntl(<ShotCard
         shot={shot}
         index={0}
@@ -50,12 +50,22 @@ function renderCard(shot: ShotNode) {
         onOpenDrawer={noop}
         onInsertAsset={noop}
         expanded={false}
-        onToggleExpanded={noop}
+        onToggleExpanded={onToggleExpanded}
         onUnpinVideo={noop}
     />);
 }
 
 describe('ShotCard recovered video task chrome', () => {
+    it.each(['direct_r2v', 't2i_i2v'] as const)('opens %s settings from a failure without generating', (tabMode) => {
+        noop.mockClear();
+        const open = vi.fn();
+        renderCard({ id: 'f1', prompt: 'new direction', tabMode, videoStatus: 'failed' }, open);
+        expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '核对镜头' }));
+        expect(open).toHaveBeenCalledOnce();
+        expect(noop).not.toHaveBeenCalled();
+    });
+
     it('lets needs-confirmation dominate pinned/final-take chrome even with a video URL', () => {
         renderCard({
             id: 'f1',

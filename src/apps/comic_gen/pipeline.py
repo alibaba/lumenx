@@ -52,16 +52,11 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 _AUDIO_UNSET = object()
 _LAST_FRAME_URL_UNSET = object()
-_ORDERED_WAN3_LEGACY_VIDEO_TASK_MODELS = frozenset({
-    "wan3.0-video",
-    "wan3.0-video-prime",
-    "wan/wan3.0-video#video",
-    "wan/wan3.0-video-prime#video",
-})
 
 
-def _is_ordered_wan3_legacy_video_task_model(model: object) -> bool:
-    return isinstance(model, str) and model in _ORDERED_WAN3_LEGACY_VIDEO_TASK_MODELS
+def _require_legacy_video_task_model(model: object) -> None:
+    if isinstance(model, str) and model in provider_recovery.ORDERED_VIDEO_ALIASES:
+        raise ValueError("Ordered video models require the unified storyboard workbench and ordered-media-v1 provider video task route")
 
 
 class CommandValidationError(ValueError):
@@ -3560,8 +3555,7 @@ class ComicGenPipeline:
 
     def create_video_task(self, script_id: str, image_url: str, prompt: str, duration: int = 5, seed: int = None, resolution: str = "720p", generate_audio: bool = False, audio_url: str = None, prompt_extend: bool = True, negative_prompt: str = None, model: str = "wan2.7-i2v", frame_id: str = None, shot_type: str = "single", generation_mode: str = "i2v", reference_video_urls: list = None, reference_image_urls: list = None, ratio: str = None, watermark: Optional[bool] = None, mode: str = None, sound: str = None, cfg_scale: float = None, vidu_audio: bool = None, movement_amplitude: str = None, workbench_tab: Optional[str] = None) -> Tuple[Script, str]:
         """Creates a new video generation task."""
-        if _is_ordered_wan3_legacy_video_task_model(model):
-            raise ValueError("Wan3 ordered-media video models require the unified storyboard workbench and ordered-media-v1 provider video task route")
+        _require_legacy_video_task_model(model)
 
         with self._save_lock:
             self.assert_storage_available()
@@ -3893,14 +3887,19 @@ class ComicGenPipeline:
             self._save_data()
             return script.model_copy(deep=True)
 
-    def auto_select_latest_video(self, script_id: str, frame_id: str) -> Script:
-        """Auto select: pick the latest completed video task for this frame.
+    @staticmethod
+    def _eligible_frame_videos(frame: StoryboardFrame, tasks: List[VideoTask]) -> List[VideoTask]:
+        """An extension may contain just the new segment. Only an existing choice can make it a whole take."""
+        return [
+            task for task in tasks
+            if task.frame_id == frame.id
+            and task.status == GenerationStatus.COMPLETED
+            and task.video_url
+            and (task.reference_task_type != "extend" or task.id == frame.selected_video_id)
+        ]
 
-        Idempotent. Skips the update entirely if the frame is pinned by the
-        user (is_video_pinned=True). Called by the frontend on every task
-        completion poll — the pin check is what makes latest-wins respect
-        user intent.
-        """
+    def auto_select_latest_video(self, script_id: str, frame_id: str) -> Script:
+        """Pick the newest eligible take on completion polls unless the user pinned one."""
         with self._save_lock:
             self.assert_storage_available()
             script = self.scripts.get(script_id)
@@ -3914,18 +3913,7 @@ class ComicGenPipeline:
             if frame.is_video_pinned:
                 return self.read_committed_script(script_id)  # user has manually pinned — don't overwrite
 
-            # Latest completed task wins. VideoTask carries created_at
-            # (default_factory=time.time); we use it as the "completion order"
-            # proxy. Backend doesn't track per-task completion time, but tasks
-            # in the same batch are queued at roughly the same created_at and
-            # complete in arrival order — close enough for "show me what just
-            # came out" UX.
-            frame_tasks = [
-                t for t in script.video_tasks
-                if t.frame_id == frame_id
-                and t.status == GenerationStatus.COMPLETED
-                and t.video_url
-            ]
+            frame_tasks = self._eligible_frame_videos(frame, script.video_tasks)
             if not frame_tasks:
                 return self.read_committed_script(script_id)  # nothing to select yet
 
@@ -4140,7 +4128,7 @@ class ComicGenPipeline:
         return task
 
     def _effective_video_task_for_frame(self, frame: StoryboardFrame, tasks: List[VideoTask]) -> Optional[VideoTask]:
-        frame_tasks = [task for task in tasks if task.frame_id == frame.id and task.video_url and task.status == "completed"]
+        frame_tasks = self._eligible_frame_videos(frame, tasks)
         if frame.selected_video_id:
             return next((task for task in frame_tasks if task.id == frame.selected_video_id), None)
         return frame_tasks[0] if frame_tasks else None
@@ -4797,6 +4785,8 @@ class ComicGenPipeline:
             if not image_url:
                 raise ValueError("Asset has no reference image")
 
+            model = getattr(script.model_settings, "r2v_model", None) or "wan2.7-r2v"
+            _require_legacy_video_task_model(model)
             if prompt:
                 target_asset.video_prompt = prompt
 
@@ -4809,7 +4799,7 @@ class ComicGenPipeline:
                 prompt=prompt or f"Cinematic shot of {target_asset.name}",
                 status="pending",
                 duration=duration,
-                model=script.model_settings.r2v_model if hasattr(script.model_settings, 'r2v_model') and script.model_settings.r2v_model else "wan2.7-r2v",
+                model=model,
                 generation_mode="r2v",
                 created_at=time.time()
             )
@@ -5005,6 +4995,7 @@ class ComicGenPipeline:
         created_at: float,
     ) -> VideoTask:
         intent_params = record.intent.get("params", {})
+        extension_default = None if record.provider_model_id in provider_recovery.HAPPYWAN_PROVIDER_MODELS else True
         return VideoTask(
             id=task_id,
             project_id=script_id,
@@ -5020,7 +5011,9 @@ class ComicGenPipeline:
             resolution=str(intent_params["resolution"]),
             generate_audio=bool(intent_params.get("audio", False)),
             audio_url=None,
-            prompt_extend=bool(intent_params.get("prompt_extend", True)),
+            prompt_extend=intent_params.get("prompt_extend", extension_default),
+            dynamic_range=intent_params.get("dynamic_range"),
+            reference_task_type=intent_params.get("reference_task_type"),
             negative_prompt=intent_params.get("negative_prompt"),
             model=record.provider_model_id,
             shot_type=str(intent_params.get("shot_type", "single")),
@@ -5305,7 +5298,7 @@ class ComicGenPipeline:
             raise StorageConflictError("provider_continue_not_allowed")
         expected_entrypoint = (
             provider_recovery.STUDIO_ORDERED_VIDEO_ENTRYPOINT
-            if record.provider_model_id in provider_recovery.ORDERED_WAN3_MODELS
+            if record.provider_model_id in provider_recovery.ORDERED_PROVIDER_MODELS
             else provider_recovery.STUDIO_VIDEO_ENTRYPOINT
         )
         if (
@@ -6018,6 +6011,8 @@ class ComicGenPipeline:
                     "expected_task": self._video_task_provider_projection(task),
                 }
                 request = task.model_copy(deep=True)
+
+            _require_legacy_video_task_model(request.model)
 
             def save_provider_ids(provider_name: str, ptask_id: Optional[str], preq_id: Optional[str]) -> None:
                 with self._save_lock:

@@ -1,4 +1,23 @@
 {
+  "happywanStudio": {
+    "dynamicRange": "动态范围",
+    "hevcHint": "4K · HEVC 10 位 MP4。若浏览器无法预览，请下载原片。",
+    "operation": "生成方式",
+    "frames": "使用分镜首尾帧",
+    "last": "仅使用尾帧",
+    "text": "文生视频",
+    "reference": "参考生视频",
+    "edit": "编辑视频",
+    "extend": "延长视频",
+    "media": "添加参考素材",
+    "remove": "移除",
+    "uploading": "上传中…",
+    "uploadError": "素材上传失败，请重新选择文件。",
+    "extensionTake": "延长片段，选用后替换整镜，不会自动拼接。",
+    "extendHint": "单向延长返回新增片段。请在提示词中指定延长方向。",
+    "audio": "生成声音",
+    "default": "由模型决定"
+  },
   "motionRequest": {
     "results": "动态参考请求",
     "read": "查看原任务",
@@ -1062,8 +1081,8 @@
     "generating": "生成中...",
     "remixTitle": "使用此参数重做",
     "genFailed": "生成失败",
-    "unknownError": "未知错误，请重试",
-    "retryTask": "重试任务",
+    "newGenerationHint": "请先核对当前设置，再发起新生成。新任务可能收费。",
+    "reviewInputs": "带回编辑区核对",
     "needsConfirmationTab": "待确认",
     "needsConfirmation": "结果待确认，未重新生成",
     "needsConfirmationDetail": "后端重启后保留了这条任务记录和服务商 ID。请在服务商控制台确认结果；这里不会自动重试或扣费。",
@@ -1544,7 +1563,7 @@
     "refImagesHint": "选择 1-9 张角色参考图。在提示词中使用 character1、character2... 引用。",
     "selectRefVideo": "选择参考视频...",
     "noRefVideosAvailable": "暂无参考视频，请先在素材步骤中生成动态参考。",
-    "orderedWan3RequiresStoryboard": "Wan3 视频生成需使用统一分镜工作台。请在分镜 R2V 面板中使用 Wan3。"
+    "orderedModelRequiresStoryboard": "请在分镜工作台中使用此视频模型。"
   },
   "storyboardR2V": {
     "refineAborted": "批量精修已停止：{success} 帧成功，{failed} 帧失败",
@@ -1581,7 +1600,8 @@
     "unpinActiveTakeShort": "解锁",
     "unpinActiveTakeTooltip": "恢复自动选择：下一条生成完成的视频将自动顶替",
     "generationFailed": "生成失败",
-    "retry": "重试",
+    "newGenerationHint": "请先核对当前设置，再发起新生成。新任务可能收费。",
+    "reviewFailedShot": "核对镜头",
     "queued": "排队中...",
     "generatingVideo": "生成中...",
     "characters": "角色",
@@ -2692,6 +2712,11 @@
       "close": "关闭"
     },
     "pinned": {
+      "editVideo": "编辑视频",
+      "extendVideo": "延长视频",
+      "useDefault": "模型默认",
+      "enabled": "开启",
+      "disabled": "关闭",
       "placeholder": "描述一个镜头、@节点 提问，或直接下达任务…",
       "model": "模型",
       "aspect": "画幅比例",

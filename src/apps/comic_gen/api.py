@@ -5138,13 +5138,7 @@ def select_video(script_id: str, frame_id: str, request: SelectVideoRequest,
 def auto_select_latest_video(script_id: str, frame_id: str,
     pipeline: Any = Depends(get_pipeline),
 ):
-    """Auto-pick the latest completed video as this frame's active take.
-
-    Idempotent; skipped when the frame is pinned (is_video_pinned=True).
-    Frontend calls this on every task-completion poll so the freshly
-    generated take surfaces on the hero — unless the user has explicitly
-    pinned a different take.
-    """
+    """Pick the latest eligible take. Pinned frames stay unchanged and extensions require manual selection."""
     try:
         updated_script = pipeline.auto_select_latest_video(script_id, frame_id)
         return signed_response(updated_script, runtime=pipeline)

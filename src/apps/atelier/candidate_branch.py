@@ -12,10 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...core import project_package_media as package_media
 from ...audio.tts import PreparedTTS
+from ...models.happywan_core_contract import validate_happywan_roles
 from ...models.provider_media_intents import image_intent_from_sync_record, prepared_tts_from_sync_record
 from ...models.provider_recovery import ProviderRecoveryError, _generation_intent_from_record
 from ...utils.json_storage import StorageConflictError
 from ...utils.media_versions import MediaVersion, MediaVersionError, read_verified_media
+from .generation_commands import HAPPYWAN_MODELS
 from .generation_draft import (
     AudioGenerationDraftCommand,
     GenerationDraftCommand,
@@ -201,9 +203,17 @@ class AtelierCandidateBranchService:
         attempt: AtelierGenerationAttempt | AtelierMediaGenerationAttempt,
     ) -> tuple[BranchRecipeStatus, str, dict[str, Any] | None, list[AtelierNode], list[dict[str, Any]], list[ManagedUpload]]:
         record = attempt.provider_execution
-        if len(record.media) > 20:
-            return "unsupported", "", None, [], [], []
         try:
+            if len(record.media) > 20:
+                # Only ordered HappyWan inputs can exceed the older branch
+                # budget. Check each role before copying any input files.
+                if not isinstance(attempt, AtelierGenerationAttempt) or attempt.input_contract_version != "ordered-media-v1":
+                    return "unsupported", "", None, [], [], []
+                intent = _generation_intent_from_record(record.intent)
+                if intent.model_id not in HAPPYWAN_MODELS:
+                    return "unsupported", "", None, [], [], []
+                validate_happywan_roles(intent.mode, [item["role"] for item in record.media],
+                                        intent.params.get("reference_task_type", "auto"))
             if isinstance(attempt, AtelierMediaGenerationAttempt):
                 if attempt.media_kind == "image":
                     intent = image_intent_from_sync_record(record)

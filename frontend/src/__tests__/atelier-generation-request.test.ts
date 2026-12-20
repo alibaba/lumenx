@@ -408,6 +408,23 @@ describe("Atelier ordered media generation request journal", () => {
         { role: "last_frame" as const, ordinal: 0, node_id: "last-node", media_url: "uploads/last.png" },
     ];
 
+    it("recovers the original HappyWan operation and blocks incompatible mode or asset substitutions", () => {
+        const options = {
+            ...ownerA, expectedRevision: 4, contractVersion: "ordered-media-v1" as const,
+            modelId: "happywan/happywan#video" as const, mode: "v2v" as const, prompt: "Extend forward",
+            media: [{ role: "reference_video", ordinal: 0, node_id: "clip", media_url: "uploads/source.mp4" }],
+            params: { reference_task_type: "extend", duration: 6, ratio: "adaptive", seed: 0, prompt_extend: false },
+            storage: localStorage, idFactory: () => "happywan-extend",
+        };
+        const entry = beginAtelierGenerationRequest(options);
+        expect(readAtelierGenerationRequest({ ...ownerA, clientRequestId: "happywan-extend", storage: localStorage })?.request)
+            .toEqual(entry.request.request);
+        const invalid = new AtelierGenerationRequestError("atelier_generation_request_payload_invalid");
+        expect(() => beginAtelierGenerationRequest({ ...options, idFactory: () => "invalid-edit", params: { ...options.params, reference_task_type: "edit" } })).toThrowError(invalid);
+        expect(() => beginAtelierGenerationRequest({ ...options, idFactory: () => "invalid-media", media: [...options.media, orderedMedia[0]] })).toThrowError(invalid);
+        expect(() => beginAtelierGenerationRequest({ ...options, idFactory: () => "invalid-model", modelId: "wan/wan3.0-video#video" })).toThrowError(invalid);
+    });
+
     it("freezes the exact ordered-media-v1 request and preserves false, zero, negative one, and omission", () => {
         const result = beginAtelierGenerationRequest({
             ...ownerA,

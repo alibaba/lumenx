@@ -722,6 +722,120 @@ describe("Atelier generation panel", () => {
     });
 
 
+    it("submits a HappyWan tail-only shot with an empty prompt, without inherited experimental options", async () => {
+        const video = videoNode({ prompt: "", data: { reference_node_ids: ["image-1"] } });
+        mount(project([imageNode(), video]), video);
+        selectChip("Model", "HappyWan Prime");
+        selectChip("Mode", "I2V");
+        selectChip("First frame", "—");
+        selectChip("Last frame", /Hero still/);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        const expected = expect.objectContaining({
+            model_id: "happywan/happywan-prime#video", mode: "i2v", prompt: "",
+            media: [{ role: "last_frame", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }],
+            params: { duration: -1, resolution: "1080P", ratio: "adaptive", audio: true, watermark: false },
+        });
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected));
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
+    it("switches Prime to 4K HDR, resets cinema options on downshift and saves the chosen recipe", async () => {
+        const video = videoNode();
+        mount(project([imageNode(), video]), video);
+        selectChip("Model", "HappyWan Prime");
+        expect(screen.queryByRole("button", { name: "Dynamic range" })).toBeNull();
+        selectChip("Resolution", "4K");
+        selectChip("Dynamic range", "HDR");
+        selectChip("Aspect", "DCI");
+        selectChip("Resolution", "720P");
+        expect(screen.queryByRole("button", { name: "Dynamic range" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Aspect" }).textContent).toContain("adaptive");
+        selectChip("Resolution", "4K");
+        expect(screen.getByRole("button", { name: "Dynamic range" }).textContent).toContain("SDR");
+        selectChip("Dynamic range", "HDR");
+        selectChip("Aspect", "UHD");
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        const expected = expect.objectContaining({
+            model_id: "happywan/happywan-prime#video", mode: "t2v",
+            params: expect.objectContaining({ resolution: "4K", dynamic_range: "hdr", ratio: "UHD" }),
+        });
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected));
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
+    it("restores a 4K HDR draft and prevents UHD-equivalent ratios in frame mode", async () => {
+        const draft = { schema_version: 2, input_contract_version: "ordered-media-v1", model_id: "happywan/happywan-prime#video",
+            mode: "t2v", media: [], params: { resolution: "4K", dynamic_range: "hdr", ratio: "16:9" }, batch_size: 1 };
+        const video = videoNode({ data: { reference_node_ids: ["image-1"], generation_draft: draft } });
+        mount(project([imageNode(), video]), video);
+        expect(screen.getByRole("button", { name: "Dynamic range" }).textContent).toContain("HDR");
+        selectChip("Mode", "I2V");
+        const aspect = screen.getByRole("button", { name: "Aspect" });
+        expect(aspect.textContent).toContain("adaptive");
+        fireEvent.click(aspect);
+        for (const name of ["16:9", "UHD", "DCI"]) expect(screen.queryByRole("option", { name })).toBeNull();
+        fireEvent.click(aspect);
+        selectChip("Model", "HappyWan");
+        expect(screen.queryByRole("button", { name: "Dynamic range" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Resolution" }));
+        expect(screen.queryByRole("option", { name: "4K" })).toBeNull();
+    });
+
+    it("restores a HappyWan tail-only draft without silently selecting a first frame", async () => {
+        const media = [{ role: "last_frame", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }];
+        const draft = { schema_version: 2, input_contract_version: "ordered-media-v1", model_id: "happywan/happywan-prime#video",
+            mode: "i2v", media, params: {}, batch_size: 1 };
+        const video = videoNode({ prompt: "", data: { reference_node_ids: ["image-1"], generation_draft: draft } });
+        mount(project([imageNode(), video]), video);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expect.objectContaining({ mode: "i2v", media })));
+    });
+
+    it.each(["auto", undefined] as const)("restores R2V reference_task_type %s and the exact historical clip", async (taskType) => {
+        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/current.mp4"], data: {
+            selected_candidate_id: "current", candidates: [
+                { id: "before", status: "completed", video_url: "uploads/before.mp4" },
+                { id: "current", status: "completed", video_url: "uploads/current.mp4" },
+            ],
+        } });
+        const media = [{ role: "reference_video", ordinal: 0, node_id: "source", media_url: "uploads/before.mp4" }];
+        const params: Record<string, string> = {};
+        if (taskType) params.reference_task_type = taskType;
+        const draft = { schema_version: 2, input_contract_version: "ordered-media-v1", model_id: "happywan/happywan#video",
+            mode: "r2v", media, params, batch_size: 1 };
+        const video = videoNode({ data: { reference_node_ids: ["source"], generation_draft: draft } });
+        mount(project([source, video]), video);
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledTimes(1));
+        const expected = expect.objectContaining({ mode: "r2v", media, params: {
+            duration: -1, resolution: "1080P", ratio: "adaptive", watermark: false, audio: true, ...params,
+        } });
+        expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected);
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
+    it.each([["Edit video", "edit"], ["Extend video", "extend"]])("submits the HappyWan %s operation", async (label, operation) => {
+        const source = imageNode({ id: "source", type: "video", media_urls: ["uploads/source.mp4", "uploads/previous.mp4"] });
+        const video = videoNode({ data: { reference_node_ids: ["source", "image-1"] } });
+        mount(project([imageNode(), source, video]), video);
+        selectChip("Model", "HappyWan");
+        selectChip("Mode", label);
+        fireEvent.click(screen.getByRole("button", { name: "Advanced parameters" }));
+        selectChip("Prompt extend", "Off");
+        fireEvent.change(screen.getByLabelText("Seed"), { target: { value: "0" } });
+        fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+        const expected = expect.objectContaining({
+            model_id: "happywan/happywan#video", mode: "v2v",
+            params: { reference_task_type: operation, duration: -1, resolution: "1080P", ratio: "adaptive", audio: true, watermark: false, prompt_extend: false, seed: 0 },
+            media: [
+                ...(operation === "edit" ? [{ role: "reference_image", ordinal: 0, node_id: "image-1", media_url: "uploads/hero.png" }] : []),
+                { role: "reference_video", ordinal: 0, node_id: "source", media_url: "uploads/source.mp4" },
+            ],
+        });
+        await waitFor(() => expect(store.state.createVideoCandidate).toHaveBeenCalledWith("video-1", expected));
+        expect(store.state.saveGenerationDraft).toHaveBeenCalledWith("video-1", expected);
+    });
+
     it("saves a Wan 3 ordered first/last draft before creating the candidate request", async () => {
         const lastImage = imageNode({ id: "image-2", title: "Last still", media_urls: ["uploads/last.png"] });
         const video = videoNode({ data: { reference_node_ids: ["image-1", "image-2"] } });
@@ -989,7 +1103,7 @@ describe("Atelier generation panel", () => {
             media: [],
             batch_size: 1,
         }));
-        expect(screen.getByLabelText("Prompt extend")).toHaveAttribute("aria-pressed", "true");
+        await waitFor(() => expect(screen.getByLabelText("Prompt extend")).toHaveAttribute("aria-pressed", "true"));
     });
 
     it("portals a node-docked composer to body and constrains placement to the canvas available rect", () => {

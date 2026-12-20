@@ -52,7 +52,7 @@ interface CandidatesSectionProps {
      *  used to highlight the active thumb. */
     activeTaskId?: string | null;
     onCancel?: (task: VideoTask) => Promise<void> | void;
-    onRetry?: (task: VideoTask) => Promise<void> | void;
+    onReviewFailure?: (frameId: string) => void;
     onReuseBatchParams?: (batch: BatchSummary) => void;
     onOpenCompare?: () => void;
     resolveUrl?: (url: string) => string;
@@ -84,6 +84,9 @@ function groupIntoBatches(tasks: VideoTask[]): BatchSummary[] {
         const sameCluster =
             (next.created_at - prev.created_at) * 1000 < BATCH_GAP_MS &&
             next.model === prev.model &&
+            // Don't reuse an SDR recipe for an HDR comparison (or vice versa).
+            (next.resolution !== "4K" && prev.resolution !== "4K"
+                || next.resolution === prev.resolution && next.dynamic_range === prev.dynamic_range && next.ratio === prev.ratio) &&
             next.prompt === prev.prompt &&
             (next.negative_prompt ?? "") === (prev.negative_prompt ?? "");
         if (sameCluster) {
@@ -99,6 +102,7 @@ function groupIntoBatches(tasks: VideoTask[]): BatchSummary[] {
         const parts: string[] = [];
         if (first.negative_prompt) parts.push(`neg="${first.negative_prompt.slice(0, 24)}"`);
         if (first.resolution) parts.push(first.resolution);
+        if (first.dynamic_range) parts.push(first.dynamic_range.toUpperCase());
         if (first.ratio) parts.push(first.ratio);
         const summary = parts.length ? parts.join(" · ") : "default params";
         return {
@@ -127,7 +131,7 @@ export default function CandidatesSection({
     onSetActive,
     activeTaskId,
     onCancel,
-    onRetry,
+    onReviewFailure,
     onReuseBatchParams,
     onOpenCompare,
     resolveUrl,
@@ -268,7 +272,7 @@ export default function CandidatesSection({
                             onSetLabel={onSetLabel}
                             onSetActive={onSetActive}
                             onCancel={onCancel}
-                            onRetry={onRetry}
+                            onReviewFailure={onReviewFailure}
                             onReuseBatchParams={onReuseBatchParams}
                         />
                     ))}
@@ -323,7 +327,7 @@ function BatchBlock({
     onSetLabel,
     onSetActive,
     onCancel,
-    onRetry,
+    onReviewFailure,
     onReuseBatchParams,
 }: {
     shotId: string;
@@ -342,7 +346,7 @@ function BatchBlock({
     onSetLabel: CandidatesSectionProps["onSetLabel"];
     onSetActive?: CandidatesSectionProps["onSetActive"];
     onCancel?: CandidatesSectionProps["onCancel"];
-    onRetry?: CandidatesSectionProps["onRetry"];
+    onReviewFailure?: CandidatesSectionProps["onReviewFailure"];
     onReuseBatchParams?: CandidatesSectionProps["onReuseBatchParams"];
 }) {
     const t = useTranslations("storyboardR2V");
@@ -450,7 +454,7 @@ function BatchBlock({
                             onSetLabel={onSetLabel}
                             onSetActive={task.status === "needs_confirmation" ? undefined : onSetActive}
                             onCancel={onCancel}
-                            onRetry={onRetry}
+                            onReviewFailure={onReviewFailure}
                         />
                         );
                     })}

@@ -13,6 +13,7 @@ export type MediaRefsLike = {
 };
 
 export type VideoTaskLike = {
+    reference_task_type?: string | null;
     id?: string | null;
     frame_id?: string | null;
     status?: string | null;
@@ -119,6 +120,11 @@ function getVideoTaskVideoRef(task: VideoTaskLike): string | null {
     return comparableMediaValue(getVideoTaskUrl(task), task.media_refs, 'video_url');
 }
 
+// One-way extensions may contain only the new segment. Keep them available for explicit selection.
+export function isExtensionVideoTask(task: VideoTaskLike): boolean {
+    return task.reference_task_type === 'extend';
+}
+
 export function isCompletedVideoTaskWithUrl(task: VideoTaskLike): boolean {
     return task.status === 'completed' && !!getVideoTaskUrl(task);
 }
@@ -176,7 +182,7 @@ export function selectCurrentVideoTask(frame: FrameDubLike, tasks: VideoTaskLike
         return { kind: 'selected-mismatch', task: null };
     }
 
-    const firstCompleted = tasks.find(sameFrameCompleted) ?? null;
+    const firstCompleted = tasks.find(task => sameFrameCompleted(task) && !isExtensionVideoTask(task)) ?? null;
     if (firstCompleted) return { kind: 'default', task: firstCompleted };
     return { kind: 'none', task: null };
 }

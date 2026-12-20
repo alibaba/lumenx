@@ -17,6 +17,20 @@ const source = (taskId = 'a', videoUrl = '/video/a.mp4', audioUrl = '/audio/f1.m
 });
 
 describe('frameToShotNode dub source mapping', () => {
+    it('leaves an extension in the candidates list until explicitly selected', () => {
+        const extension = { ...task('extra'), reference_task_type: 'extend' };
+        const unselected = frameToShotNode({ id: 'f1' }, [extension]);
+        expect(unselected.videoUrl).toBeUndefined();
+        expect(unselected.videoTaskId).toBeUndefined();
+        const legacy = { id: 'f1', video_url: extension.video_url };
+        expect(frameToShotNode(legacy, [extension]).videoUrl).toBeUndefined();
+        const recovered = frameToShotNode(legacy, [{ ...extension, status: 'needs_confirmation' }]);
+        expect(recovered.videoStatus).toBe('needs_confirmation');
+        expect(recovered.videoUrl).toBeUndefined();
+        expect(frameToShotNode({ id: 'f1' }, [extension, task('original')]).videoTaskId).toBe('original');
+        expect(frameToShotNode({ id: 'f1', selected_video_id: 'extra' }, [extension]).videoUrl).toBe('/video/extra.mp4');
+    });
+
     it('does not promote legacy dubbed_video_url without matching applied source proof', () => {
         const shot = frameToShotNode({
             id: 'f1',

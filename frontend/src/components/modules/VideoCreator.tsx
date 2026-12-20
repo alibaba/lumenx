@@ -23,7 +23,7 @@ import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntim
 import { ProjectReadbackError, readProjectOnce } from "@/lib/projectReadback";
 import { frameCommandSnapshot } from "@/lib/frameCommandSnapshot";
 import { R2V_SELECTION_MODEL_ID, getR2vRouteModelId, isR2vImageBased } from "@/lib/modelCatalog";
-import { isOrderedWan3VideoModelId } from "@/lib/legacyVideoSidebarModels";
+import { requiresStoryboardVideoWorkbench } from "@/lib/legacyVideoSidebarModels";
 import { getAssetUrl, getAssetUrlWithTimestamp } from "@/lib/utils";
 import PromptBuilder, { PromptSegment, PromptBuilderRef } from "./PromptBuilder";
 import type { VideoParams } from "@/store/projectStore";
@@ -394,8 +394,8 @@ export default function VideoCreator({ onTaskCreated, remixData, onRemixClear, p
             if (!prompt || !currentProject) return;
         }
 
-        if (isOrderedWan3VideoModelId(params.model)) {
-            alert(tc("orderedWan3RequiresStoryboard"));
+        if (requiresStoryboardVideoWorkbench(params.model)) {
+            alert(tc("orderedModelRequiresStoryboard"));
             return;
         }
 
@@ -459,8 +459,8 @@ export default function VideoCreator({ onTaskCreated, remixData, onRemixClear, p
                     // Determine model based on generation mode
                     // R2V mode uses the hidden route model, I2V uses the selected visible model.
                     const actualModel = generationMode === 'r2v' ? getR2vRouteModelId(params.model) : params.model;
-                    if (isOrderedWan3VideoModelId(actualModel)) {
-                        alert(tc("orderedWan3RequiresStoryboard"));
+                    if (requiresStoryboardVideoWorkbench(actualModel)) {
+                        alert(tc("orderedModelRequiresStoryboard"));
                         return;
                     }
                     const r2vImageBased = generationMode === 'r2v' && isR2vImageBased(actualModel);

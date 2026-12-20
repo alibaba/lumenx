@@ -220,6 +220,21 @@ describe('scene/prop hook identity and authoritative readback', () => {
 });
 
 describe('actual Cast scene/prop entry', () => {
+    it('opens the image and its backdrop above the workbench, then returns to the variant', async () => {
+        page('scene');
+        const thumbnail = await screen.findByAltText('scene a old');
+        const workbench = thumbnail.closest('.fixed')!;
+        fireEvent.click(thumbnail);
+        const dialog = screen.getByRole('dialog', { name: 'scene a old' });
+        const backdrop = dialog.previousElementSibling!;
+        // happy-dom does not lay out Tailwind layers. Compare the applied z-index utilities.
+        const layer = (element: Element) => Number(element.className.match(/\bz-\[(\d+)\]/)?.[1]);
+        expect(layer(backdrop)).toBeGreaterThan(layer(workbench));
+        expect(layer(dialog)).toBeGreaterThan(layer(backdrop));
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(dialog).not.toBeInTheDocument();
+        expect(thumbnail).toBeInTheDocument();
+    });
     it.each(kinds.flatMap(kind => (['zh', 'en'] as const).map(locale => [kind, locale] as const)))('describes unset art direction truthfully for %s in %s without changing the request', async (kind, locale) => {
         const messages = locale === 'zh' ? zhMessages : enMessages;
         const expected = locale === 'zh'

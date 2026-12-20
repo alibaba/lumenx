@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from "react-dom";
 import { ArrowUp, ChevronDown, Loader2, Sparkles } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { composerBooleanDefault, isOrderedComposerModel, resolveOrderedMediaSelections, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
+import { happyWanRangeOptions, happyWanRatioAllowed, isHappyWanVideoModelId } from "@/lib/wan3GenerationParams";
+import { composerBooleanDefault, generationModeFromComposer, isOrderedComposerModel, resolveOrderedMediaSelections, type AtelierComposerMode, type AtelierComposerModelOption, type AtelierComposerSource, type AtelierComposerValues } from "@/lib/atelierGenParams";
 
 const chipClass = "inline-flex h-6 shrink-0 items-center gap-[5px] whitespace-nowrap rounded-full border border-white/[0.09] bg-black/30 px-2.5 text-[11px] text-white/55 transition-[border-color,color] hover:border-white/20 hover:text-white/85 disabled:cursor-not-allowed disabled:opacity-35";
 const textInputClass = "h-6 min-w-[150px] flex-1 rounded-full border border-white/[0.09] bg-black/30 px-2.5 text-[11px] text-white/75 outline-none placeholder:text-white/25 focus:border-white/20";
@@ -290,6 +291,7 @@ export function PinnedComposer({
     onRestoreDraft: () => void;
 }) {
     const t = useTranslations("atelier.pinned");
+    const th = useTranslations("happywanStudio");
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -299,11 +301,16 @@ export function PinnedComposer({
     const ordered = isOrderedComposerModel(values.modelId);
     const imageSources = sources.filter(source => source.kind === "image");
     const resolutionOptions = selectedModel?.params?.resolution?.options ?? [values.resolution].filter(Boolean);
-    const ratioOptions = selectedModel?.params?.ratio?.options ?? [values.ratio].filter(Boolean);
+    const ratioOptions = (selectedModel?.params?.ratio?.options ?? [values.ratio].filter(Boolean))
+        .filter(ratio => !isHappyWanVideoModelId(values.modelId)
+            || happyWanRatioAllowed(values.resolution, generationModeFromComposer(values.mode), ratio));
+    const rangeOptions = happyWanRangeOptions(values.modelId, values.resolution);
     const durationSpec = selectedModel?.duration;
     const durationMin = durationSpec?.min ?? Math.min(1, values.duration === -1 ? durationSpec?.default ?? 5 : values.duration);
     const durationMax = durationSpec?.max ?? Math.max(10, durationSpec?.default ?? 5, values.duration === -1 ? 10 : values.duration);
     const durationStep = durationSpec?.step ?? 1;
+    const happywan = isHappyWanVideoModelId(values.modelId);
+    const modifyingVideo = values.mode === "edit" || values.mode === "extend";
     const referenceMedia = resolveOrderedMediaSelections(values.referenceMedia, sources);
     const actionLabel = busy === "create" ? copy.working : ordered ? t("generate") : copy.create;
 
@@ -343,15 +350,16 @@ export function PinnedComposer({
                     const nextOrdered = isOrderedComposerModel(model.id);
                     onChange({ modelId: model.id, mode: nextOrdered ? "t2v" : "i2v", resolution: model.params?.resolution?.default ?? values.resolution,
                         ratio: model.params?.ratio?.default ?? values.ratio, duration: model.duration?.default ?? model.duration?.value ?? values.duration,
-                        promptExtend: composerBooleanDefault(model, "promptExtend"),
+                        promptExtend: isHappyWanVideoModelId(model.id) ? null : composerBooleanDefault(model, "promptExtend"), seed: "",
                         watermark: composerBooleanDefault(model, "watermark"),
                         audio: composerBooleanDefault(model, "audio") });
                 }} />
             {ordered ? <UpChip label={t("mode")} value={values.mode} disabled={disabled}
-                options={[{ value: "t2v", label: "T2V" }, { value: "firstlast", label: "I2V" }, { value: "r2v", label: "R2V" }]}
-                onChange={value => onChange({ mode: value as AtelierComposerMode })} /> : null}
+                options={[{ value: "t2v", label: "T2V" }, { value: "firstlast", label: "I2V" }, { value: "r2v", label: "R2V" },
+                    ...(happywan ? [{ value: "edit", label: t("editVideo") }, { value: "extend", label: t("extendVideo") }] : [])]}
+                onChange={value => onChange({ mode: value as AtelierComposerMode, ...(value === "edit" ? { ratio: "adaptive", duration: -1 } : value === "extend" ? { ratio: "adaptive" } : {}) })} /> : null}
             {!ordered || values.mode === "firstlast" ? <UpChip label={copy.firstFrame} value={values.firstSourceKey} disabled={disabled || !imageSources.length}
-                options={[...(missingSelectedFrame ? [{ value: values.firstSourceKey, label: copy.missingSelectedFrameOption, disabled: true }] : []), ...imageSources.map(source => ({ value: `${source.nodeId}:${source.mediaUrl}`, label: mediaLabel(source) }))]}
+                options={[...(happywan ? [{ value: "", label: "—" }] : []), ...(missingSelectedFrame ? [{ value: values.firstSourceKey, label: copy.missingSelectedFrameOption, disabled: true }] : []), ...imageSources.map(source => ({ value: `${source.nodeId}:${source.mediaUrl}`, label: mediaLabel(source) }))]}
                 onChange={value => onChange({ firstSourceKey: value })} /> : null}
             {ordered && values.mode === "firstlast" ? <UpChip label={t("mediaRoles.last_frame")} value={values.lastSourceKey} disabled={disabled || !imageSources.length}
                 options={[{ value: "", label: "—" }, ...(missingLastFrame ? [{ value: values.lastSourceKey, label: copy.missingSelectedFrameOption, disabled: true }] : []), ...imageSources.map(source => ({ value: `${source.nodeId}:${source.mediaUrl}`, label: mediaLabel(source) }))]}
@@ -359,11 +367,16 @@ export function PinnedComposer({
             {durationSpec?.type === "fixed" ? <StaticChip label={copy.duration} value={`${durationSpec.value ?? durationSpec.default ?? values.duration}s`} />
                 : durationSpec?.type === "buttons" && durationSpec.options?.length ? <UpChip label={copy.duration} value={String(values.duration)} disabled={disabled}
                     options={durationSpec.options.map(option => ({ value: String(option), label: `${option}s` }))} onChange={value => onChange({ duration: Number(value) })} />
-                : <SliderChip label={copy.duration} value={values.duration} min={durationMin} max={durationMax} step={durationStep} suffix="s" disabled={disabled}
-                    autoLabel={durationSpec?.supports_auto ? t("smartDuration") : undefined} autoOffValue={durationSpec?.default}
+                : <SliderChip label={copy.duration} value={values.duration} min={durationMin} max={durationMax} step={durationStep} suffix="s" disabled={disabled || values.mode === "edit"}
+                    autoLabel={durationSpec?.supports_auto ? t("smartDuration") : undefined} autoOffValue={durationSpec?.default === -1 ? durationMin : durationSpec?.default}
                     onChange={value => onChange({ duration: value })} />}
             <UpChip label={copy.resolution} value={values.resolution} options={resolutionOptions.map(option => ({ value: option, label: option }))} onChange={value => onChange({ resolution: value })} />
-            {ordered ? <UpChip label={t("aspect")} value={values.ratio} options={ratioOptions.map(option => ({ value: option, label: option }))} onChange={value => onChange({ ratio: value })} /> : null}
+            {rangeOptions.length ? <span title={th("hevcHint")}>
+                <UpChip label={th("dynamicRange")} value={values.dynamicRange ?? "sdr"} disabled={disabled}
+                    options={rangeOptions.map(value => ({ value, label: value.toUpperCase() }))}
+                    onChange={value => onChange({ dynamicRange: value === "hdr" ? "hdr" : "sdr" })} />
+            </span> : null}
+            {ordered ? <UpChip label={t("aspect")} disabled={disabled || modifyingVideo} value={values.ratio} options={ratioOptions.map(option => ({ value: option, label: option }))} onChange={value => onChange({ ratio: value })} /> : null}
             <UpChip label={t("candidates")} value={String(values.batchSize)} disabled={!ordered} options={[1, 2, 3, 4, 5, 6].map(value => ({ value: String(value), label: String(value) }))} onChange={value => onChange({ batchSize: Number(value) })} />
             <button type="button" aria-label={copy.advanced} aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(open => !open)} className={chipClass}>{copy.advanced}<ChevronDown size={11} aria-hidden="true" className={advancedOpen ? "rotate-180" : ""} /></button>
             <button type="button" disabled={disabled || busy !== null || !canSave} onClick={onSaveDraft} className={chipClass}>{busy === "save-draft" ? copy.working : copy.saveDraft}</button>
@@ -375,7 +388,7 @@ export function PinnedComposer({
             </button>
         </div>
 
-        {ordered && values.mode === "r2v" && referenceMedia.length ? <div className="flex flex-wrap gap-1.5 border-t border-white/[0.06] pt-2">
+        {ordered && (values.mode === "r2v" || modifyingVideo) && referenceMedia.length ? <div className="flex flex-wrap gap-1.5 border-t border-white/[0.06] pt-2">
             {referenceMedia.map(item => <span key={`${item.role}:${item.ordinal}:${item.node_id}:${item.media_url}`} className={`rounded-full border px-2 py-1 text-[10px] ${item.available ? "border-white/[0.09] bg-black/30 text-white/45" : "border-amber-300/25 bg-amber-500/10 text-amber-100"}`}>
                 {t(`mediaRoles.${item.role}`)} · {item.title ?? item.node_id} · {item.media_url}
             </span>)}
@@ -384,7 +397,10 @@ export function PinnedComposer({
         {advancedOpen ? <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2" onKeyDown={event => { if (event.key === "Escape") setAdvancedOpen(false); }}>
             <input aria-label={copy.seed} value={values.seed} placeholder={copy.seed} onChange={event => onChange({ seed: event.target.value })} className={textInputClass} />
             {!ordered ? <input aria-label={copy.negativePrompt} value={values.negativePrompt} placeholder={copy.negativePrompt} onChange={event => onChange({ negativePrompt: event.target.value })} className={textInputClass} /> : null}
-            <ToggleChip label={copy.promptExtend} value={values.promptExtend} onChange={value => onChange({ promptExtend: value })} />
+            {happywan ? <UpChip label={copy.promptExtend} value={String(values.promptExtend)}
+                options={[{ value: "null", label: t("useDefault") }, { value: "true", label: t("enabled") }, { value: "false", label: t("disabled") }]}
+                onChange={value => onChange({ promptExtend: value === "null" ? null : value === "true" })} />
+                : <ToggleChip label={copy.promptExtend} value={!!values.promptExtend} onChange={value => onChange({ promptExtend: value })} />}
             <ToggleChip label={copy.watermark} value={values.watermark} onChange={value => onChange({ watermark: value })} />
             {ordered ? <ToggleChip label={t("audio")} value={values.audio} onChange={value => onChange({ audio: value })} /> : null}
         </div> : null}

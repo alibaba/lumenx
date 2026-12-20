@@ -57,6 +57,28 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe('StoryboardR2V project-level video polling', () => {
 
+    it.each([true, false])('keeps a completed extension out of automatic selection (has original: %s)', async (original) => {
+        const snapshot = (status: 'processing' | 'completed', revision: number): Project => ({
+            ...project('a', revision),
+            frames: [{ ...frame('f1'), selected_video_id: original ? 'source' : null }],
+            video_tasks: [
+                { ...task('extra', 'f1', status, status === 'completed' ? '/extra.mp4' : undefined),
+                    model: 'happywan', generation_mode: 'v2v', reference_task_type: 'extend' },
+                ...(original ? [task('source', 'f1', 'completed', '/source.mp4')] : []),
+            ],
+        });
+        useProjectStore.getState().applyProjectReadSnapshot('a', enrichedScriptFrom(snapshot('processing', 3)), true);
+        vi.mocked(axios.get).mockResolvedValue({ data: enrichedScriptFrom(snapshot('completed', 4)) });
+
+        renderWithIntl(<StoryboardR2V />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+
+        expect(useProjectStore.getState().currentProject?.video_tasks?.[0].status).toBe('completed');
+        expect(shotData('f1').videoUrl).toBe(original ? '/source.mp4' : undefined);
+        expect(shotData('f1').videoTaskId).toBe(original ? 'source' : undefined);
+        expect(axios.post).not.toHaveBeenCalled();
+    });
+
     it('shows recovered needs-confirmation tasks without polling or marking failed', async () => {
         const recovered = videoProject({ status: 'needs_confirmation' });
         useProjectStore.getState().applyProjectReadSnapshot('a', enrichedScriptFrom(recovered, 8), true);

@@ -15,7 +15,7 @@
  */
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { X, ArrowRight, Loader2, Copy, Check, RefreshCw, ChevronDown, ChevronRight, ListChecks, Play } from "lucide-react";
+import { X, ArrowRight, Loader2, Copy, Check, ChevronDown, ChevronRight, ListChecks, Play } from "lucide-react";
 import type { VideoTask } from "@/lib/api";
 import PreviewImage from "@/components/shared/preview/PreviewImage";
 import PreviewVideo from "@/components/shared/preview/PreviewVideo";
@@ -32,7 +32,6 @@ interface TaskQueuePanelProps {
     shotLabelByFrameId?: Record<string, string>;
     onJumpToShot: (frameId: string) => void;
     onCancel?: (task: VideoTask) => Promise<void> | void;
-    onRetry?: (task: VideoTask) => Promise<void> | void;
     onContinue?: (task: VideoTask) => Promise<void> | void;
 }
 
@@ -57,7 +56,6 @@ export default function TaskQueuePanel({
     shotLabelByFrameId,
     onJumpToShot,
     onCancel,
-    onRetry,
     onContinue,
 }: TaskQueuePanelProps) {
     const t = useTranslations("storyboardR2V");
@@ -183,7 +181,6 @@ export default function TaskQueuePanel({
                                     shotLabel={shotLabelByFrameId?.[task.frame_id ?? ""] ?? task.frame_id ?? "—"}
                                     onJumpToShot={onJumpToShot}
                                     onCancel={onCancel}
-                                    onRetry={onRetry}
                                     onContinue={onContinue}
                                 />
                             </li>
@@ -204,7 +201,7 @@ export default function TaskQueuePanel({
  *
  * Expanded: full prompt (no clamp), 96×54 thumbs (input + output side
  * by side), full params line including duration/seed, full provider
- * IDs with copy buttons, full error text wrap, retry + copy-diagnose.
+ * IDs with copy buttons, full error text wrap, shot review + copy-diagnose.
  *
  * Failed tasks default-expanded — when something failed, the user
  * always wants the diagnose surface immediately. Active/completed
@@ -215,19 +212,16 @@ function TaskRow({
     shotLabel,
     onJumpToShot,
     onCancel,
-    onRetry,
     onContinue,
 }: {
     task: VideoTask;
     shotLabel: string;
     onJumpToShot: (frameId: string) => void;
     onCancel?: (task: VideoTask) => Promise<void> | void;
-    onRetry?: (task: VideoTask) => Promise<void> | void;
     onContinue?: (task: VideoTask) => Promise<void> | void;
 }) {
     const t = useTranslations("storyboardR2V");
     const [copiedField, setCopiedField] = useState<"providerId" | "providerRequest" | "diagnose" | null>(null);
-    const [retrying, setRetrying] = useState(false);
     const [continuing, setContinuing] = useState(false);
     const isFailed = task.status === "failed";
     const isNeedsConfirmation = task.status === "needs_confirmation";
@@ -296,18 +290,6 @@ function TaskRow({
         }
     };
 
-    const handleRetry = async () => {
-        if (!onRetry || retrying) return;
-        setRetrying(true);
-        try {
-            await onRetry(task);
-        } finally {
-            // Clear after a short delay even on success — the task disappears
-            // from "failed" bucket once retried, so spinner becomes moot.
-            window.setTimeout(() => setRetrying(false), 800);
-        }
-    };
-
     const handleContinue = async () => {
         if (!onContinue || continuing || !canContinue) return;
         setContinuing(true);
@@ -348,8 +330,8 @@ function TaskRow({
                     {task.frame_id ? (
                         <button
                             type="button"
-                            aria-label="Jump to shot"
-                            title={t("queueJumpToShot")}
+                            aria-label={isFailed ? t("reviewFailedShot") : "Jump to shot"}
+                            title={isFailed ? t("reviewFailedShot") : t("queueJumpToShot")}
                             onClick={() => onJumpToShot(task.frame_id!)}
                             className="-m-1 grid h-7 w-7 place-items-center rounded text-text-muted transition-colors duration-fast ease-out-quart hover:bg-hover-bg hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/55"
                         >
@@ -391,6 +373,7 @@ function TaskRow({
                         <p className="truncate font-mono text-chrome-sm tracking-tight text-text-muted">
                             {task.model || "—"}
                             {task.resolution ? ` · ${task.resolution}` : ""}
+                            {task.dynamic_range ? ` · ${task.dynamic_range.toUpperCase()}` : ""}
                             {` · ${elapsedLabel} ago`}
                         </p>
                     </div>
@@ -435,6 +418,7 @@ function TaskRow({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-chrome-sm text-text-muted">
                         <span className="text-text-secondary">{task.model || "—"}</span>
                         {task.resolution ? <span>· {task.resolution}</span> : null}
+                        {task.dynamic_range ? <span>· {task.dynamic_range.toUpperCase()}</span> : null}
                         {task.duration ? <span>· {task.duration}s</span> : null}
                         {typeof task.seed === "number" ? <span>· seed {task.seed}</span> : null}
                         <span>· {elapsedLabel} ago</span>
@@ -517,6 +501,7 @@ function TaskRow({
                         <code className="truncate text-text-muted/80" title={task.id}>{task.id.slice(0, 18)}…</code>
                     </div>
 
+                    {isFailed && task.frame_id && <p className="text-xs text-text-secondary">{t("newGenerationHint")}</p>}
                     {/* Actions */}
                     {(isFailed || isCompleted || isNeedsConfirmation) ? (
                         <div className="flex items-center justify-end gap-1 pt-0.5">
@@ -544,23 +529,6 @@ function TaskRow({
                                         <Play size={10} />
                                     )}
                                     {continuing ? t("queueContinuingOriginal") : t("queueContinueOriginal")}
-                                </button>
-                            ) : null}
-                            {isFailed && onRetry ? (
-                                <button
-                                    type="button"
-                                    aria-label="Retry task"
-                                    title="Retry"
-                                    disabled={retrying}
-                                    onClick={() => void handleRetry()}
-                                    className="inline-flex min-h-[24px] items-center gap-1 rounded border border-status-failed-border bg-status-failed-bg px-2 py-[2px] font-mono text-chrome-sm font-medium uppercase text-status-failed-fg transition-colors duration-fast ease-out-quart hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed-border disabled:cursor-not-allowed disabled:opacity-70"
-                                >
-                                    {retrying ? (
-                                        <Loader2 size={10} className="animate-spin" />
-                                    ) : (
-                                        <RefreshCw size={10} />
-                                    )}
-                                    {retrying ? "Retrying…" : "Retry"}
                                 </button>
                             ) : null}
                         </div>

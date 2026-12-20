@@ -262,12 +262,12 @@ function TaskCard({ task, onRemix }: { task: VideoTask; onRemix: (t: VideoTask) 
                         <AlertCircle size={16} />
                         <span className="text-sm font-medium">{tv("genFailed")}</span>
                     </div>
-                    <p className="text-xs text-text-muted mb-3">{tv("unknownError")}</p>
+                    <p className="text-xs text-text-muted mb-3">{tv("newGenerationHint")}</p>
                     <button
                         onClick={() => onRemix(task)}
                         className="w-full py-1.5 bg-glass hover:bg-hover-bg rounded text-xs text-text-secondary transition-colors"
                     >
-                        {tv("retryTask")}
+                        {tv("reviewInputs")}
                     </button>
                 </div>
             )}

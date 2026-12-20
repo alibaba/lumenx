@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .provider_binding import MULEROUTER_HTTP_BASE_URL, MULEROUTER_HTTP_SOURCE_KEY, ProviderCredentialStore
+from .happywan_core_contract import HAPPYWAN_PROVIDER_MODELS
 from .pixverse_core_contract import PIXVERSE_PROVIDER_MODELS
 from .provider_recovery import ProviderRecoveryError
 from .provider_tasks import ProviderBindingError, ProviderScope
@@ -128,7 +129,7 @@ def build_provider_runtime_for_admission(
         if gateway != "dashscope":
             return ProviderRuntimeBuildResult(None, "unsupported_dashscope_gateway")
         return _classic_admission_runtime(snapshot, output_root=output_root)
-    if provider_model_id in _WAN3_WORKSPACE_MODELS:
+    if provider_model_id in _WAN3_WORKSPACE_MODELS or provider_model_id in HAPPYWAN_PROVIDER_MODELS:
         if gateway != "dashscope_workspace":
             return ProviderRuntimeBuildResult(None, "unsupported_dashscope_gateway")
         return _workspace_admission_runtime(snapshot, output_root=output_root)

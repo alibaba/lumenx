@@ -303,6 +303,40 @@ describe("AgentTurnPanel", () => {
     });
 
 
+    it("shows the saved final assistant message once after a multi-tool run, as text rather than markup", () => {
+        const project = clone(loopWire.canvas_resume_ack.project) as unknown as AtelierProject;
+        const turn = project.agent_turns.find(item => item.id === "canvas-loop-1")!;
+        turn.response = "generation_succeeded";
+        const answer = "Keep frame 12 blue <em>only</em>";
+        turn.messages_history = [
+            { role: "assistant", content: "Earlier planning step" },
+            { role: "tool", content: "Internal tool data" },
+            { role: "assistant", content: answer, iteration_fingerprint: { private: "planner data" } },
+        ];
+        const { container } = renderPanel(project);
+        const reply = screen.getByText(answer);
+        expect(reply.children).toHaveLength(0);
+        expect(reply.parentElement).toHaveTextContent("canvas-loop-1");
+        expect(container).not.toHaveTextContent(/generation_succeeded|Earlier planning step|Internal tool data|planner data/);
+        expect(store.resumeAgentLoop).not.toHaveBeenCalled();
+    });
+
+    it("shows completed response-only turns and keeps partial, tool and diagnostic text out of replies", () => {
+        const project = projectFrom("started");
+        project.agent_turns = [
+            { id: "answer", status: "completed", response: "Keep the wide shot." },
+            { id: "pending", status: "pending", response: "Pending answer" },
+            { id: "error", status: "failed", response: "Failure detail" },
+            { id: "limit", status: "completed", response: "iteration_limit", messages_history: [
+                { role: "assistant", content: "Old proposal" }, { role: "tool", content: "Tool data" },
+            ] },
+        ];
+        const { container } = renderPanel(project);
+        expect(screen.getByText("Keep the wide shot.")).toBeInTheDocument();
+        expect(container).not.toHaveTextContent(/Pending answer|Failure detail|iteration_limit|Old proposal|Tool data/);
+        expect(screen.queryByRole("button", { name: "Continue guided run" })).not.toBeInTheDocument();
+    });
+
     it.each(["completed", "failed", "canceled"])("keeps a %s guided turn visible when no tool was proposed", status => {
         const project = clone(loopWire.approval.project) as unknown as AtelierProject;
         const turn = project.agent_turns.find(item => item.id === "loop-http-1") as Record<string, unknown>;

@@ -10,11 +10,12 @@ from dashscope import VideoSynthesis
 from .base import VideoGenModel
 from .provider_result_fetch import _reject_deferred_callback, fetch_provider_result
 from .provider_tasks import (
-    ProviderArtifact, ProviderBindingError, ProviderHandle,
+    HappyWanUsage, ProviderArtifact, ProviderBindingError, ProviderHandle,
     ProviderObservation, ProviderQueryError,
     ProviderSubmission, ProviderSubmitError, ProviderTaskStatus, QueryCapability,
     ResolvedCredential, validate_fetch_binding, validate_query_binding, validate_result_url,
 )
+from .happywan_core_contract import HAPPYWAN_PROVIDER_MODELS, happywan_submission_payload
 from .kling_core_contract import KLING_PROVIDER_MODELS, kling_submission_payload
 from .vidu_core_contract import VIDU_PROVIDER_MODELS, vidu_submission_payload
 from .pixverse_core_contract import PIXVERSE_PROVIDER_MODELS, pixverse_submission_payload
@@ -838,6 +839,8 @@ def _wan3_submission_payload(request: ProviderSubmission, *, require_transport_r
 
 
 def _wan_submission_payload(request: ProviderSubmission, *, require_transport_ready: bool = False) -> dict:
+    if request.provider_model_id in HAPPYWAN_PROVIDER_MODELS:
+        return happywan_submission_payload(request, require_transport_ready=require_transport_ready)
     if request.provider_model_id in PIXVERSE_PROVIDER_MODELS:
         return pixverse_submission_payload(request, require_transport_ready=require_transport_ready)
     if request.provider_model_id in VIDU_PROVIDER_MODELS:
@@ -1013,7 +1016,10 @@ class WanxModel(VideoGenModel):
             raw_status, ProviderTaskStatus.UNKNOWN,
         )
         video_url = None
+        usage = None
         if status == ProviderTaskStatus.SUCCEEDED:
+            if handle.provider_model_id in HAPPYWAN_PROVIDER_MODELS:
+                usage = HappyWanUsage.from_response(payload.get("usage"))
             video_url = output.get("video_url")
             try:
                 validate_result_url(video_url)
@@ -1022,7 +1028,7 @@ class WanxModel(VideoGenModel):
         return ProviderObservation(
             task_id=handle.task_id, status=status, raw_status=raw_status,
             request_id=request_id, video_url=video_url, error_code=error_code,
-            source_handle=handle,
+            source_handle=handle, usage=usage,
         )
 
     def fetch(
@@ -1274,7 +1280,7 @@ class WanxModel(VideoGenModel):
         negative_prompt = kwargs.get('negative_prompt') or self.params.get('negative_prompt', '')
         audio_url = kwargs.get('audio_url') or self.params.get('audio_url', '')
         seed = kwargs.get('seed') or self.params.get('seed')
-        if final_model_name == 'wan2.7-i2v' and kwargs.get('seed') is not None:
+        if final_model_name in ('wan2.7-i2v', 'wan2.7-r2v') and kwargs.get('seed') is not None:
             seed = kwargs['seed']
 
         # Resolution mapping - normalize to uppercase for API
@@ -1387,7 +1393,8 @@ class WanxModel(VideoGenModel):
                     prompt=prompt,
                     ref_video_urls=ref_urls_resolved,
                     model_name=final_model_name,
-                    size=size if not is_wan27_r2v else None,
+                    size=size,
+                    resolution=resolution,
                     ratio=ratio if is_wan27_r2v else None,
                     duration=duration,
                     audio=kwargs.get('audio', True), # Default to True for R2V
@@ -1692,7 +1699,8 @@ class WanxModel(VideoGenModel):
                                   size: Optional[str] = "1280*720", ratio: Optional[str] = None,
                                   duration: int = 5, audio: bool = True,
                                   shot_type: str = "multi", seed: int = None,
-                                  extra_headers: Optional[Mapping[str, str]] = None) -> str:
+                                  extra_headers: Optional[Mapping[str, str]] = None,
+                                  resolution: str = "720P") -> str:
         """Generate video using Wan R2V (2.6/2.7) via HTTP API (asynchronous with polling)."""
         base = get_provider_base_url("DASHSCOPE", env=self._env)
         create_url = f"{base}/api/v1/services/aigc/video-generation/video-synthesis"
@@ -1705,28 +1713,26 @@ class WanxModel(VideoGenModel):
         if extra_headers:
             headers.update(dict(extra_headers))
 
-        input_key = "reference_image_urls" if model_name.startswith("wan2.7-") else "reference_video_urls"
-        payload = {
-            "model": model_name,
-            "input": {
-                "prompt": prompt,
-                input_key: ref_video_urls
-            },
-            "parameters": {
-                "duration": duration,
-                "audio": audio,
-                "shot_type": shot_type
-            }
-        }
+        inputs = {"prompt": prompt}
+        parameters = {"duration": duration}
+        if model_name.startswith("wan2.7-"):
+            inputs["media"] = [{"type": "reference_image", "url": url} for url in ref_video_urls]
+            parameters["resolution"] = resolution
+            if ratio:
+                parameters["ratio"] = ratio
+            if seed is not None and seed != -1:
+                parameters["seed"] = seed
+        else:
+            inputs["reference_video_urls"] = ref_video_urls
+            parameters.update(audio=audio, shot_type=shot_type)
+            if ratio:
+                parameters["ratio"] = ratio
+            elif size:
+                parameters["size"] = size
+            if seed:
+                parameters["seed"] = seed
 
-        # Wan2.7 uses ratio; older models use size
-        if ratio:
-            payload["parameters"]["ratio"] = ratio
-        elif size:
-            payload["parameters"]["size"] = size
-        
-        if seed:
-            payload["parameters"]["seed"] = seed
+        payload = {"model": model_name, "input": inputs, "parameters": parameters}
         
         logger.info(f"Calling {model_name} HTTP API (async)...")
         logger.info(f"Payload: {payload}")

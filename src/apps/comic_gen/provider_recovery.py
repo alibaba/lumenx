@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ...models import provider_recovery as _provider_recovery
+from ...models.happywan_core_contract import HAPPYWAN_PROVIDER_MODELS, validate_happywan_parameters, validate_happywan_roles
 from ...models.provider_execution import ProviderExecutionRecord
 from ...models.provider_runtime import ProviderRecoveryRuntime
 from ...models.provider_tasks import (
@@ -52,6 +53,11 @@ STUDIO_VIDEO_ENTRYPOINT = "studio.provider_video.v1"
 STUDIO_ORDERED_VIDEO_ENTRYPOINT = "studio.provider_video.v2"
 ORDERED_MEDIA_CONTRACT_VERSION = "ordered-media-v1"
 ORDERED_WAN3_MODELS = {"wan3.0-video", "wan3.0-video-prime"}
+ORDERED_PROVIDER_MODELS = ORDERED_WAN3_MODELS | HAPPYWAN_PROVIDER_MODELS
+_HAPPYWAN_CANONICAL_IDS = {f"happywan/{name}#video": name for name in HAPPYWAN_PROVIDER_MODELS}
+ORDERED_VIDEO_ALIASES = ORDERED_PROVIDER_MODELS | set(_HAPPYWAN_CANONICAL_IDS) | {
+    f"wan/{name}#video" for name in ORDERED_WAN3_MODELS
+}
 _ORDERED_VIDEO_PARAMETERS = {"duration", "resolution", "ratio", "seed", "prompt_extend", "watermark", "audio"}
 _ALLOWED_FIELDS = {
     "image_url",
@@ -186,7 +192,7 @@ def build_ordered_accepted_submission_and_record(
     attempt_id: str,
     max_bytes: int | None = None,
 ) -> tuple[ProviderSubmission, ProviderExecutionRecord]:
-    """Normalize explicit Wan3 ordered Studio input and return an accepted record.
+    """Normalize explicit ordered Studio input and return an accepted record.
 
     This is a pure admission helper: it freezes current managed media bytes into
     Core provider media versions and never uploads or submits to the provider.
@@ -195,13 +201,14 @@ def build_ordered_accepted_submission_and_record(
     max_bytes = MAX_PROVIDER_MEDIA_BYTES if max_bytes is None else max_bytes
     raw, provider_model_id, mode = _normalize_ordered_raw_request(request)
     params = _ordered_intent_params(raw)
+    happywan = provider_model_id in HAPPYWAN_PROVIDER_MODELS
     intent = normalize_generation_intent(
         {"mode": mode, "prompt": raw["prompt"], "model_id": raw["model_id"], "params": params},
-        allowed_modes={"t2v", "i2v", "r2v"},
-        allowed_parameters=_ORDERED_VIDEO_PARAMETERS,
+        allowed_modes={"t2v", "i2v", "r2v", "v2v"} if happywan else {"t2v", "i2v", "r2v"},
+        allowed_parameters=_ORDERED_VIDEO_PARAMETERS | {"reference_task_type", "dynamic_range"} if happywan else _ORDERED_VIDEO_PARAMETERS,
     )
-    if intent.model_id not in {"wan/wan3.0-video#video", "wan/wan3.0-video-prime#video"}:
-        raise StudioProviderRecoveryError("provider_model_unsupported")
+    if happywan:
+        validate_happywan_parameters(intent.params, mode=mode, provider_model_id=provider_model_id)
     media = _ordered_prepared_media(
         raw["_media"], output_root=output_root, writer_lock=writer_lock, max_bytes=max_bytes,
     )
@@ -224,7 +231,7 @@ def _normalize_ordered_raw_request(request: Mapping[str, Any]) -> tuple[dict[str
         "contract_version", "image_url", "last_frame_url", "prompt", "model", "model_id",
         "frame_id", "asset_id", "generation_mode", "reference_video_urls", "reference_image_urls",
         "reference_audio_urls", "audio_url", "duration", "resolution", "ratio", "seed",
-        "prompt_extend", "watermark", "generate_audio",
+        "prompt_extend", "watermark", "generate_audio", "reference_task_type", "dynamic_range",
         "workbench_tab",
     }
     if set(request) - allowed:
@@ -241,12 +248,16 @@ def _normalize_ordered_raw_request(request: Mapping[str, Any]) -> tuple[dict[str
         raise StudioProviderRecoveryError("provider_model_invalid")
     if model_id_present and (not isinstance(raw["model_id"], str) or not raw["model_id"]):
         raise StudioProviderRecoveryError("provider_model_invalid")
-    model_id = raw["model"] if model_present else raw["model_id"]
-    if model_present and model_id_present and raw["model"] != raw["model_id"]:
+    provider_names = {
+        _HAPPYWAN_CANONICAL_IDS.get(raw[field], raw[field]) for field in ("model", "model_id") if field in raw
+    }
+    if len(provider_names) != 1:
         raise StudioProviderRecoveryError("provider_model_alias_conflict")
-    if model_id not in ORDERED_WAN3_MODELS:
+    model_id = provider_names.pop()
+    if model_id not in ORDERED_PROVIDER_MODELS:
         raise StudioProviderRecoveryError("provider_model_unsupported")
-    raw["model_id"] = f"wan/{model_id}#video"
+    happywan = model_id in HAPPYWAN_PROVIDER_MODELS
+    raw["model_id"] = f"{'happywan' if happywan else 'wan'}/{model_id}#video"
     if "asset_id" in raw:
         raise StudioProviderRecoveryError("provider_asset_owner_unsupported")
     if not raw.get("frame_id"):
@@ -254,12 +265,20 @@ def _normalize_ordered_raw_request(request: Mapping[str, Any]) -> tuple[dict[str
     if "workbench_tab" in raw and raw["workbench_tab"] is not None and not isinstance(raw["workbench_tab"], str):
         raise StudioProviderRecoveryError("provider_workbench_tab_invalid")
     mode = raw.get("generation_mode")
-    if mode not in {"t2v", "i2v", "r2v"}:
+    if mode not in {"t2v", "i2v", "r2v"} and not (happywan and mode == "v2v"):
         raise StudioProviderRecoveryError("provider_mode_unsupported")
+    if not happywan and {"reference_task_type", "dynamic_range"}.intersection(raw):
+        raise StudioProviderRecoveryError("provider_request_unknown_field")
+    if happywan and mode != "t2v":
+        raw.setdefault("prompt", "")
     prompt = raw.get("prompt")
     if not isinstance(prompt, str):
         raise StudioProviderRecoveryError("provider_prompt_required")
-    raw["_media"] = _ordered_media_from_studio_fields(raw, mode)
+    raw["_media"] = _ordered_media_from_studio_fields(raw, mode, happywan=happywan)
+    if happywan:
+        if mode == "t2v" and not prompt.strip():
+            raise StudioProviderRecoveryError("provider_prompt_required")
+        validate_happywan_roles(mode, [item["role"] for item in raw["_media"]], raw.get("reference_task_type", "auto"))
     return raw, model_id, mode
 
 
@@ -275,7 +294,7 @@ def _string_list(value: Any, reason: str) -> list[str]:
     return list(value)
 
 
-def _ordered_media_from_studio_fields(raw: Mapping[str, Any], mode: str) -> tuple[dict[str, Any], ...]:
+def _ordered_media_from_studio_fields(raw: Mapping[str, Any], mode: str, *, happywan: bool) -> tuple[dict[str, Any], ...]:
     image_url = raw.get("image_url")
     last_frame_url = raw.get("last_frame_url")
     reference_images = _string_list(raw.get("reference_image_urls", []), "provider_reference_image_invalid")
@@ -294,12 +313,14 @@ def _ordered_media_from_studio_fields(raw: Mapping[str, Any], mode: str) -> tupl
     if mode == "i2v":
         if references_present:
             raise StudioProviderRecoveryError("provider_references_unsupported")
-        first = _nonempty_text(image_url, "provider_first_frame_required")
-        media = [{"role": "first_frame", "ordinal": 0, "media_url": first}]
+        media = []
+        if "image_url" in raw or not happywan:
+            first = _nonempty_text(image_url, "provider_first_frame_required")
+            media.append({"role": "first_frame", "ordinal": 0, "media_url": first})
         if "last_frame_url" in raw:
             media.append({"role": "last_frame", "ordinal": 0, "media_url": _nonempty_text(last_frame_url, "provider_last_frame_invalid")})
         return tuple(media)
-    if mode == "r2v":
+    if mode in {"r2v", "v2v"}:
         if frame_present:
             raise StudioProviderRecoveryError("provider_frame_refs_conflict")
         media = []
@@ -311,7 +332,7 @@ def _ordered_media_from_studio_fields(raw: Mapping[str, Any], mode: str) -> tupl
         image_count = len(reference_images)
         video_count = len(reference_videos)
         audio_count = len(reference_audios)
-        if image_count > 10 or video_count > 5 or audio_count > 5 or len(media) > 20:
+        if not happywan and (image_count > 10 or video_count > 5 or audio_count > 5 or len(media) > 20):
             raise StudioProviderRecoveryError("provider_references_unsupported")
         return tuple(media)
     raise StudioProviderRecoveryError("provider_mode_unsupported")
@@ -320,6 +341,8 @@ def _ordered_media_from_studio_fields(raw: Mapping[str, Any], mode: str) -> tupl
 def _ordered_intent_params(request: Mapping[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {}
     for source_key, param_key in (
+        ("reference_task_type", "reference_task_type"),
+        ("dynamic_range", "dynamic_range"),
         ("duration", "duration"),
         ("resolution", "resolution"),
         ("ratio", "ratio"),

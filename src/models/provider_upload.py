@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from .happywan_core_contract import HAPPYWAN_PROVIDER_MODELS
 from .provider_image_policy import get_provider_image_policy
 from .provider_tasks import ProviderScope, ResolvedCredential
 from .wanx import _dashscope_scope_headers
@@ -115,7 +116,7 @@ def _validate_model_scope_media(
     provider_model_id: str,
     version: MediaVersion,
 ) -> None:
-    if provider_model_id in _WAN3_WORKSPACE_MODELS:
+    if provider_model_id in _WAN3_WORKSPACE_MODELS or provider_model_id in HAPPYWAN_PROVIDER_MODELS:
         expected_gateway = "dashscope_workspace"
         allowed_roles = {"reference_video", "reference_audio"}
     elif provider_model_id in _HAPPYHORSE_WORKSPACE_MEDIA_ROLES:

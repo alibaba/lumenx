@@ -178,8 +178,6 @@ export default function ShotCard({
     props,
     onUpdatePrompt,
     onUpdateField,
-    onGenerateT2I,
-    onGenerateVideo,
     onDelete,
     onMoveUp,
     onMoveDown,
@@ -340,6 +338,19 @@ export default function ShotCard({
         </div>
     );
 
+    // A failed task does not authorize a fresh request with the current shot settings.
+    const renderFailure = () => (
+        <div className="w-full aspect-video flex flex-col items-center justify-center gap-2 px-3 text-center">
+            <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
+            <span className="text-chrome text-text-secondary">{t("newGenerationHint")}</span>
+            {!expanded && (
+                <button type="button" onClick={onToggleExpanded} className="text-xs text-primary hover:text-primary/80">
+                    {t("reviewFailedShot")}
+                </button>
+            )}
+        </div>
+    );
+
     const renderPreview = () => {
         if (shot.tabMode === "t2i_i2v") {
             if (shot.videoUrl && shot.videoStatus !== "needs_confirmation") {
@@ -365,19 +376,7 @@ export default function ShotCard({
                     </div>
                 );
             }
-            if (shot.videoStatus === "failed") {
-                return (
-                    <div className="w-full aspect-video flex flex-col items-center justify-center gap-2">
-                        <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
-                        <button
-                            onClick={onGenerateVideo}
-                            className="text-[0.6875rem] text-primary hover:text-primary/80 transition-colors font-medium"
-                        >
-                            {t("retry")}
-                        </button>
-                    </div>
-                );
-            }
+            if (shot.videoStatus === "failed") return renderFailure();
             if (shot.t2iImageUrl) {
                 // Fixed: was rendering raw `<img src={shot.t2iImageUrl}>` —
                 // shot.t2iImageUrl is a relative path (e.g. "uploads/t2i_xxx.jpg")
@@ -411,19 +410,7 @@ export default function ShotCard({
                     </div>
                 );
             }
-            if (shot.t2iStatus === "failed") {
-                return (
-                    <div className="w-full aspect-video flex flex-col items-center justify-center gap-2">
-                        <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
-                        <button
-                            onClick={onGenerateT2I}
-                            className="text-[0.6875rem] text-primary hover:text-primary/80 transition-colors font-medium"
-                        >
-                            {t("retry")}
-                        </button>
-                    </div>
-                );
-            }
+            if (shot.t2iStatus === "failed") return renderFailure();
             // I2V tab, no first frame yet — the active CTA is in the
             // Step 1 panel below (Hero state), not here. Just signal
             // "waiting for a first frame" so the user knows where to
@@ -460,19 +447,7 @@ export default function ShotCard({
                 </div>
             );
         }
-        if (shot.videoStatus === "failed") {
-            return (
-                <div className="w-full aspect-video flex flex-col items-center justify-center gap-2">
-                    <span className="text-[0.6875rem] text-status-failed-fg font-medium">{t("generationFailed")}</span>
-                    <button
-                        onClick={onGenerateVideo}
-                        className="text-[0.6875rem] text-primary hover:text-primary/80 transition-colors font-medium"
-                    >
-                        {t("retry")}
-                    </button>
-                </div>
-            );
-        }
+        if (shot.videoStatus === "failed") return renderFailure();
         return (
             <div className="w-full aspect-video flex flex-col items-center justify-center gap-2.5 text-text-muted">
                 <Video size={24} strokeWidth={1.6} className="opacity-50" />
@@ -480,17 +455,6 @@ export default function ShotCard({
             </div>
         );
     };
-
-    // Legacy renderGenerateButton was removed in the workbench
-    // redesign (Sweep G, 2026-05-21): generation moved to the
-    // ParamsSection's "Generate ×N" CTA inside the attached
-    // ShotPanel, and T2I首帧 generation lives in T2ISubsection's
-    // "+gen" tile. Keeping it on the ShotCard duplicated the action
-    // with a different label (i18n vs English) and a different
-    // batch-size semantics (×1 vs ×N) — confusing and the source of
-    // the "two Generate buttons" bug report.
-    // onGenerateVideo / onGenerateT2I are still wired for the inline
-    // retry buttons inside renderPreview when a take fails.
 
     function ShotStatusBadge({ shot, t }: { shot: ShotNode; t: (key: string, values?: Record<string, number | string>) => string }) {
         const isNeedsConfirmation = shot.videoStatus === "needs_confirmation";

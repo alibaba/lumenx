@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl";
 import { PendingTaskAffordance } from "@/components/shared/PendingTaskAffordance";
 import PreviewVideo from "@/components/shared/preview/PreviewVideo";
 import type { VideoTask } from "@/lib/api";
+import { isExtensionVideoTask } from "@/lib/dubSource";
 
 interface CandidateThumbProps {
     task: VideoTask;
@@ -38,7 +39,7 @@ interface CandidateThumbProps {
      *  omitted the Pin badge is hidden — useful for legacy/I2V flows. */
     onSetActive?: (task: VideoTask) => Promise<void> | void;
     onCancel?: (task: VideoTask) => Promise<void> | void;
-    onRetry?: (task: VideoTask) => Promise<void> | void;
+    onReviewFailure?: (frameId: string) => void;
 }
 
 const MAX_LABEL_LEN = 20;
@@ -54,9 +55,10 @@ export default function CandidateThumb({
     onSetLabel,
     onSetActive,
     onCancel,
-    onRetry,
+    onReviewFailure,
 }: CandidateThumbProps) {
     const t = useTranslations("storyboardR2V");
+    const th = useTranslations("happywanStudio");
     const status = task.status;
     const isProcessing = status === "pending" || status === "processing";
     const isFailed = status === "failed";
@@ -157,18 +159,18 @@ export default function CandidateThumb({
                             <div className="flex flex-col items-center gap-1 px-2 text-center">
                                 <AlertCircle size={14} className="text-status-failed-fg" aria-hidden="true" />
                                 <span className="font-mono text-chrome-sm font-medium uppercase text-status-failed-fg">
-                                    Failed
+                                    {t("generationFailed")}
                                 </span>
-                                {onRetry ? (
+                                {onReviewFailure && task.frame_id ? (
                                     <button
                                         type="button"
                                         onClick={(e) => {
                                             e.stopPropagation();
-                                            void onRetry(task);
+                                            onReviewFailure(task.frame_id!);
                                         }}
                                         className="rounded border border-status-failed-border bg-status-failed-bg px-1.5 py-[1px] font-mono text-chrome-sm font-medium uppercase text-status-failed-fg transition-colors duration-fast ease-out-quart hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed-border"
                                     >
-                                        Retry
+                                        {t("reviewFailedShot")}
                                     </button>
                                 ) : null}
                             </div>
@@ -262,6 +264,11 @@ export default function CandidateThumb({
                     </span>
                 ) : null}
             </div>
+
+            {isFailed && <span className="text-chrome text-text-secondary">{t("newGenerationHint")}</span>}
+            {isCompleted && isExtensionVideoTask(task) && (
+                <span className="text-chrome text-text-secondary">{th("extensionTake")}</span>
+            )}
 
             {/* Label row — always visible per design grill ("不覆盖在视频上") */}
             {editingLabel ? (
