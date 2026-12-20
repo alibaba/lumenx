@@ -1204,3 +1204,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：用户在分镜创作点击「前往 H3 48G 批次」时显示 `个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例`，无法判断是未准备实例、镜像不匹配还是实例被其他入口保留。只读核对生产个人仙宫云绑定发现账号有 4 台浙江一区已关机单卡 RTX 4090 D 48G 实例：3 台镜像不是预装 H3 镜像 `4750495f-12bf-4bd7-93f4-f05b20dcbb77`，唯一镜像匹配的实例被正式/灰度入口保留。
 - 修复：个人 H3 48G 状态检查在筛选时分别统计镜像匹配但被正式/灰度入口保留的实例数、镜像不匹配数；个人入口阻塞提示改为给出对应原因和数量，并提示准备使用预装镜像的关机实例。实例筛选、保留隔离、库存校验、准入与提交行为不变。
 - 验证：后端隔离回归 `tests/test_xiangongyun_staging_admission.py` 54 项通过（含新增保留实例与镜像不匹配诊断用例）；`python3 docs/agents/tools/check_lumenx_refactor_docs.py` 通过。测试使用假供应商与临时队列，不调用真实供应商，不启动实例，不产生扣费。本次改动待部署生产。
+
+## 2026-12-20 H3 个人入口实例筛选原因提示生产部署
+
+- 部署提交：`1de74ca`（`feature/skill-runtime-production`，`fix: 明确 H3 个人入口实例阻塞原因`）。发布目录 `/www/server/yingban-h3-personal-diagnostic-release-20261220T132536Z`，包含 `backend-before/api.py`、`candidate/api.py` 与 SQLite 在线备份 `platform.db.before`（987,136 字节）、`h3-scheduler.sqlite3.before`（28,672 字节）。本次仅后端单文件与文档变更，无前端静态变更、无数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/apps/comic_gen/api.py` 基线 SHA-256 `6ed9608c…` 与 `1de74ca` 父提交 `a6d5378` 一致后备份并原子替换，保留 `root:root 600`；部署后 SHA-256 `3720520e…`（410,923 字节）与本地候选一致。
+- 重启与读回：`lumenx.service` MainPID `878766`→`879557`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception；站点 `/` 返回 302（登录跳转），静态资源未变更。
+- 验证边界：已确认部署文件哈希、权限、服务健康、公开读回与数据计数；未登录生产写入，未重新扫描用户实例，未调用真实供应商或产生扣费。用户刷新页面后，原有个人 H3 48G 状态轮询会显示新版诊断提示。
+- 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
