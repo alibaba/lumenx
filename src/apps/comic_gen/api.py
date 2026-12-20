@@ -1948,9 +1948,9 @@ async def _execute_script_rewrite(
     requested_model = (request.model or "").strip()
     if requested_model and adapter.is_minimax_model(requested_model):
         if not adapter.is_model_configured(requested_model):
-            raise HTTPException(status_code=502, detail="MiniMax 服务未配置或 API Key 缺失")
+            raise HTTPException(status_code=502, detail=adapter.missing_credential_detail(requested_model))
     elif not adapter.is_configured:
-        raise HTTPException(status_code=502, detail="LLM 服务未配置或 API Key 缺失")
+        raise HTTPException(status_code=502, detail=adapter.missing_credential_detail())
 
     system_prompt = (
         "你是一位资深专业的影视与 AI 短剧编剧。你的任务是根据用户给定的【改写 Skill 指令】，"

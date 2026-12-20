@@ -220,6 +220,33 @@ describe('ScriptRewriteModal', () => {
         expect(await screen.findByText('本次使用模型：DeepSeek-Flash')).toBeTruthy();
     });
 
+    it('warns when a MiniMax model is selected in BYOK mode and clears warning when switching models', () => {
+        window.localStorage.setItem('lumenx_billing_mode', 'byok');
+        try {
+            renderWithIntl(
+                <ScriptRewriteModal
+                    isOpen={true}
+                    scriptText="一只猫在探店咖啡馆"
+                    projectId="proj-byok"
+                    onClose={vi.fn()}
+                    onApply={vi.fn()}
+                />
+            );
+
+            const modelSelect = screen.getByTestId('rewrite-model-select') as HTMLSelectElement;
+            fireEvent.change(modelSelect, { target: { value: 'DeepSeek-Flash' } });
+            const hint = screen.getByTestId('rewrite-byok-minimax-hint');
+            expect(hint.textContent).toContain('BYOK');
+            expect(hint.textContent).toContain('平台积分');
+            expect(screen.getByRole('button', { name: '前往算力设置' })).toBeTruthy();
+
+            fireEvent.change(modelSelect, { target: { value: 'qwen3.6-flash' } });
+            expect(screen.queryByTestId('rewrite-byok-minimax-hint')).toBeNull();
+        } finally {
+            window.localStorage.removeItem('lumenx_billing_mode');
+        }
+    });
+
     it('formats timeout error into user-friendly message', async () => {
         const timeoutAdapter: AxiosAdapter = async () => {
             throw new Error('timeout exceeded');

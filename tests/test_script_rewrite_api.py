@@ -169,3 +169,35 @@ def test_script_rewrite_deepseek_flash_uses_minimax_configuration(rewrite_client
     configured.assert_called_once_with("DeepSeek-Flash")
     assert chat.call_args.kwargs["model"] == "DeepSeek-Flash"
     assert response.json()["model"] == "DeepSeek-Flash"
+
+
+def test_script_rewrite_byok_mismatched_credential_explains_how_to_fix():
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def bind_byok_dashscope(request, call_next):
+        billing_token = bind_compute_billing({"mode": "byok"})
+        credential_token = bind_provider_credential({"provider": "dashscope", "secret": "dash-key"})
+        try:
+            return await call_next(request)
+        finally:
+            reset_provider_credential(credential_token)
+            reset_compute_billing(billing_token)
+
+    app.include_router(api.router)
+    app.dependency_overrides[api.get_pipeline] = lambda: SimpleNamespace(
+        get_script=Mock(return_value=SimpleNamespace(id="proj-1", owner_user_id=None)),
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/projects/proj-1/rewrite_script",
+            json={"script_text": "原稿", "skill_prompt": "指令", "model": "DeepSeek-Flash"},
+        )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "BYOK" in detail
+    assert "dashscope" in detail
+    assert "平台积分" in detail

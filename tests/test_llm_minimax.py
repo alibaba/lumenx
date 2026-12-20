@@ -173,3 +173,36 @@ def test_deepseek_flash_is_routed_through_minimax_platform(fake_openai):
     }
     assert fake_openai.requests[0]["model"] == "DeepSeek-Flash"
     assert "extra_body" not in fake_openai.requests[0]
+
+
+def test_minimax_missing_credential_detail_explains_byok_provider_mismatch():
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    adapter = LLMAdapter(env={"MINIMAX_API_KEY": "platform-key"})
+    billing_token = bind_compute_billing({"mode": "byok"})
+    credential_token = bind_provider_credential({"provider": "dashscope", "secret": "dashscope-key"})
+    try:
+        assert not adapter.is_model_configured("DeepSeek-Flash")
+        detail = adapter.missing_credential_detail("DeepSeek-Flash")
+    finally:
+        reset_provider_credential(credential_token)
+        reset_compute_billing(billing_token)
+    assert "BYOK" in detail
+    assert "dashscope" in detail
+    assert "MiniMax 个人凭证" in detail
+    assert "平台积分" in detail
+
+
+def test_minimax_missing_credential_detail_points_to_platform_key():
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+
+    adapter = LLMAdapter(env={})
+    billing_token = bind_compute_billing({"mode": "platform_credits"})
+    try:
+        assert not adapter.is_model_configured("DeepSeek-Flash")
+        detail = adapter.missing_credential_detail("DeepSeek-Flash")
+    finally:
+        reset_compute_billing(billing_token)
+    assert "MINIMAX_API_KEY" in detail
+    assert "平台" in detail

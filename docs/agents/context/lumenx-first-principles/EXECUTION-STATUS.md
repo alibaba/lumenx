@@ -903,3 +903,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `872175`→`872529`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径包含媒体定价读写与公开读取路由，重启后 journal 无 traceback/exception/error；H3 `batches` 保持 12 行。
 - 验证仅做健康、OpenAPI、静态可读、SQLite 只读查询与日志检查；未登录写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/` 三个后端文件并移除 `033_minimax_image_pricing.sql`（或保留该迁移，旧代码可忽略附加定价行），重启 `lumenx.service`；如需完全还原数据库可使用 `platform.db.before`，但应先确认部署后无新增业务写入。本次未触发回滚。
+
+## 2026-12-20 MiniMax 模型 BYOK 凭证提示修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `de5caad` 工作树。责任文件：`src/core/provider_credentials.py`、`src/apps/comic_gen/llm_adapter.py`、`src/apps/comic_gen/api.py`、`frontend/src/components/modules/ScriptRewriteModal.tsx`、`frontend/messages/{zh,en}.json`、`tests/test_llm_minimax.py`、`tests/test_script_rewrite_api.py`、`frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx` 与测试矩阵。
+- 问题：生产在剧本改写选择 `DeepSeek-Flash` / MiniMax 模型时返回 502「MiniMax 服务未配置或 API Key 缺失」。核对生产 `data/config.json` 存在 `MINIMAX_API_KEY` 且平台积分模式可用；生产个人凭证仅有 DashScope 等供应商、无 MiniMax 个人凭证，浏览器处于 BYOK 模式时按契约不回退平台 Key，但原错误未说明是模式或凭证供应商不匹配。
+- 实现：新增请求级原始凭证绑定读取与 `LLMAdapter.missing_credential_detail`；平台积分模式提示管理员配置平台 MiniMax Key，BYOK 模式明确提示当前个人凭证供应商（如 dashscope）与所选 MiniMax 模型不匹配，并指引在「算力中心 → 算力与凭证」选择 MiniMax 个人凭证或切换为平台积分；非 MiniMax 模型同样区分 BYOK 凭证供应商不匹配。剧本改写接口改用该提示。前端在 BYOK 模式下选择 MiniMax 模型时提前展示黄色提示与「前往算力设置」入口，切换模型时清除旧错误提示。
+- 验证：隔离后端相关回归 116 项通过（新增 BYOK 不匹配提示、平台 Key 缺失提示与改写接口 502 指引用例）；前端 `ScriptRewriteModal.spec.tsx` 8 项与 `minimax-key-settings.test.tsx` 2 项通过，TypeScript 检查通过。测试使用假凭证与替身，不调用真实供应商、不产生扣费。本次修复待部署生产。

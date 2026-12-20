@@ -18,6 +18,11 @@ def reset_provider_credential(token) -> None:
     _credential.reset(token)
 
 
+def current_provider_credential_binding() -> dict[str, Any] | None:
+    """Return the raw request-scoped credential binding, if any."""
+    return _credential.get()
+
+
 def current_provider_credential(provider: str) -> dict[str, Any] | None:
     value = _credential.get()
     return value if value and value.get("provider") == provider else None

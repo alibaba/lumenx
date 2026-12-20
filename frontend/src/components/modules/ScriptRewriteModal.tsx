@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
+import { getBillingMode, type BillingMode } from "@/lib/computePreference";
 import { toast } from "@/store/toastStore";
 
 export interface RewriteSkill {
@@ -145,6 +146,12 @@ export default function ScriptRewriteModal({
     const [rewrittenText, setRewrittenText] = useState<string>("");
     const [copied, setCopied] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
+    const [billingMode, setBillingMode] = useState<BillingMode>("platform_credits");
+    const selectedModelIsMinimax = selectedModel.startsWith("MiniMax-") || selectedModel === "DeepSeek-Flash";
+
+    useEffect(() => {
+        if (isOpen) setBillingMode(getBillingMode());
+    }, [isOpen]);
 
     // 当切换选中的 Skill 时，自动将 Skill 提示词载入可编辑文本框
     const handleSelectSkill = (skill: RewriteSkill) => {
@@ -374,7 +381,10 @@ export default function ScriptRewriteModal({
                                 id="rewrite-model-select"
                                 data-testid="rewrite-model-select"
                                 value={selectedModel}
-                                onChange={(e) => setSelectedModel(e.target.value)}
+                                onChange={(e) => {
+                                    setSelectedModel(e.target.value);
+                                    setErrorMsg(null);
+                                }}
                                 disabled={isRewriting}
                                 className="w-full rounded-xl border border-glass-border bg-black/25 px-3 py-2 text-xs text-text-secondary focus:border-primary/60 focus:outline-none disabled:opacity-60"
                             >
@@ -390,6 +400,27 @@ export default function ScriptRewriteModal({
                                 {t("rewriteModelHint") ||
                                     "模型可用性取决于当前 LLM 服务配置；切换模型不会补齐缺失的 API Key。"}
                             </p>
+                            {selectedModelIsMinimax && billingMode === "byok" && (
+                                <div
+                                    data-testid="rewrite-byok-minimax-hint"
+                                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.7rem] text-amber-300 leading-relaxed flex items-start justify-between gap-3"
+                                >
+                                    <span>
+                                        {t("rewriteByokMinimaxHint") ||
+                                            "当前算力来源为个人凭证（BYOK）。MiniMax 模型需要 MiniMax 个人凭证；可在「算力中心 → 算力与凭证」选择 MiniMax 凭证，或切换为平台积分后重试。"}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            onClose();
+                                            window.location.hash = "#/platform?section=compute";
+                                        }}
+                                        className="shrink-0 rounded-md border border-amber-500/40 px-2 py-0.5 text-[0.7rem] font-medium text-amber-200 hover:bg-amber-500/15 transition-colors"
+                                    >
+                                        {t("rewriteGoComputeSettings") || "前往算力设置"}
+                                    </button>
+                                </div>
+                            )}
                         </div>
 
                         {/* Error Message */}
