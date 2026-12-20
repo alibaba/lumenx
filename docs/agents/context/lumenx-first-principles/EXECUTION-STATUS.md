@@ -1085,3 +1085,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `875081`→`876268`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证边界：本页仅核验生产实际生成文件的格式/大小及缓存音频公网可播放性，未由本机再次调用真实 MiniMax 或 DashScope，未额外产生扣费；DashScope 音色仍受平台账户 `Arrearage` 影响，MiniMax 音色已可正常合成与播放。
 - 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 Qwen3 音色预览空响应错误可操作化
+
+- 分支和基线为 `feature/skill-runtime-production` / `aceeb4f` 工作树。责任文件：`src/audio/tts.py`、`frontend/src/lib/api.ts`、`tests/test_tts_error_messages.py`、`frontend/src/__tests__/voicePreviewError.test.ts`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 现象：生产 19:29 用户试听 Qwen3 音色 `Mia` 时，`POST /voice/preview` 返回 500，页面显示 `Voice preview failed: 500 {"detail":"TTS generation failed: Qwen3 TTS returned an empty response"}`。生产日志同时显示 DashScope CosyVoice 音色仍因平台账户 `Arrearage` 失败。
+- 根因：DashScope 账户欠费时 `MultiModalConversation.call` 返回带 `status_code`/`code`/`message` 的失败响应但无 `output`，`_execute_qwen3` 仅判断 `output` 为空并抛出通用 `Qwen3 TTS returned an empty response`，未把服务端错误码交给 `describe_tts_error`；前端又直接拼接 `response.status` 与原始响应文本。
+- 修复：`_execute_qwen3` 读取失败响应的状态码/错误码/错误信息并构造不包含 `request_id` 的错误，`describe_tts_error` 将其映射为欠费、凭证、模型权限或通用的 Qwen3 未返回音频说明；无详情的空响应同样返回可操作指引；`api.previewVoice` 解析后端 `detail` 并去掉 `TTS generation failed:` 前缀，界面不再显示 500 JSON 包装。
+- 验证：后端隔离回归（`test_tts_error_messages.py`、`test_tts_prepared_parameters.py`、`test_tts_environment.py`、`test_minimax_tts.py`、`test_media_access_boundary.py`、`test_tts_sdk_parameters.py`）86 项通过；前端 `voicePreviewError.test.ts` 1 项通过，`npm run typecheck` 通过，静态构建 93 个文件成功。测试使用假 `MultiModalConversation.call` 与离线环境，不调用真实 DashScope。本次修复待部署生产。

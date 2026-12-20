@@ -1740,8 +1740,9 @@ export const api = {
             }),
         });
         if (!response.ok) {
-            const detail = await response.text();
-            throw new Error(`Voice preview failed: ${response.status} ${detail}`);
+            const error = await errorFromResponse(response, `Voice preview failed (${response.status})`);
+            error.message = error.message.replace(/^TTS generation failed:\s*/, "");
+            throw error;
         }
         return response.json();
     },

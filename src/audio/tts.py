@@ -91,6 +91,14 @@ def describe_tts_error(error: Exception) -> str:
             'DashScope 语音合成连接失败，可能是平台账户欠费、凭证无效、所选语音模型未开通或网络异常，'
             '请检查平台 DASHSCOPE_API_KEY 与账户状态后重试。'
         )
+    if (
+        'qwen3 tts returned an empty response' in lowered
+        or 'qwen3 tts returned no audio url' in lowered
+    ):
+        return (
+            'Qwen3 语音服务未返回音频，可能是平台 DashScope 账户欠费、凭证无效、'
+            '所选语音模型未开通或服务异常，请检查平台 DASHSCOPE_API_KEY 与账户状态后重试。'
+        )
     if 'rate limit' in lowered or 'throttl' in lowered or 'too many requests' in lowered:
         return 'DashScope 语音合成请求过于频繁，请稍后重试。'
     if 'timeout' in lowered or 'timed out' in lowered:
@@ -588,11 +596,25 @@ class TTSProcessor:
             params['workspace'] = workspace
         logger.info('Qwen3 synth: model=%s, voice=%s', prepared.model, prepared.voice)
         response = dashscope.MultiModalConversation.call(**params)
-        if not response or not getattr(response, 'output', None):
-            raise RuntimeError('Qwen3 TTS returned an empty response')
-        audio = response.output.audio
+        status_code = getattr(response, 'status_code', None) if response is not None else None
+        output = getattr(response, 'output', None) if response is not None else None
+        if response is None or status_code not in (None, 200) or output is None:
+            code = getattr(response, 'code', None) if response is not None else None
+            provider_message = getattr(response, 'message', None) if response is not None else None
+            details = []
+            if status_code is not None:
+                details.append(f'status_code: {status_code}')
+            if code:
+                details.append(f'error_name: {code}')
+            if provider_message:
+                details.append(f'error_message: {provider_message}')
+            raw = 'Qwen3 TTS returned an empty response'
+            if details:
+                raw = f"{raw}: {', '.join(details)}"
+            raise TTSError(raw, provider='dashscope', code=code or status_code)
+        audio = output.audio
         if audio is None or not getattr(audio, 'url', None):
-            raise RuntimeError('Qwen3 TTS returned no audio URL')
+            raise TTSError('Qwen3 TTS returned no audio URL', provider='dashscope')
         audio_resp = requests.get(audio.url, timeout=30)
         audio_resp.raise_for_status()
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
