@@ -248,6 +248,9 @@ def test_voice_preview_uses_minimax_voice_and_returns_cached_audio(preview_clien
     assert payload["cached"] is False
     assert payload["url"].startswith("cache/voice_preview/")
     assert Path(item.data_dir, payload["url"]).read_bytes() == b"minimax-mp3"
+    media = client.get(f"/files/{payload['url']}")
+    assert media.status_code == 200, media.text
+    assert media.content == b"minimax-mp3"
     assert len(minimax_transport.calls) == 1
     assert minimax_transport.calls[0][0] == "https://api.minimaxi.com/v1/t2a_v2"
     assert minimax_transport.calls[0][1]["json"]["voice_setting"]["voice_id"] == "Chinese (Mandarin)_Gentleman"

@@ -61,6 +61,21 @@ def test_files_serves_managed_media_and_legacy_aliases_with_range(tmp_path):
         assert ranged.headers["content-range"].startswith("bytes 0-3/")
 
 
+def test_files_serves_voice_preview_cache_but_rejects_non_media(tmp_path):
+    write_file(tmp_path, "cache/voice_preview/preview.mp3", MP3_BYTES)
+    write_file(tmp_path, "cache/voice_preview/state.json", b'{"secret":true}')
+
+    with make_client(tmp_path) as client:
+        response = client.get("/files/cache/voice_preview/preview.mp3")
+        assert response.status_code == 200
+        assert response.content == MP3_BYTES
+        assert response.headers["content-type"].startswith("audio/mpeg")
+
+        blocked = client.get("/files/cache/voice_preview/state.json")
+        assert blocked.status_code in {403, 404}
+        assert blocked.content != b'{"secret":true}'
+
+
 def test_files_rejects_output_root_internal_state_and_hidden_files(tmp_path):
     for name in (
         "projects.json",

@@ -1068,3 +1068,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `874886`→`875081`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证边界：已确认部署、目录/静态读回与离线假传输链路；未登录生产写入，未调用真实 MiniMax 接口验证听感或真实扣费。平台模式需生产 `MINIMAX_API_KEY` 可用，BYOK 模式需用户启用 MiniMax 个人凭证；DashScope 音色仍受平台 DashScope 账户状态影响，MiniMax 语音分组独立调用。
 - 回滚方式：将 `backend-before/tts.py` 原子恢复至 `/www/server/lumenx-backend/src/audio/tts.py`（保留 `501:20 644`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 音色预览缓存音频播放 404 修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `b56d2cf` 工作树。责任文件：`src/apps/comic_gen/api.py`、`tests/test_minimax_tts.py`、`tests/test_media_access_boundary.py`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 现象：生产 19:21 用户实际试听 MiniMax 音色 `male-qn-qingse` 时，`POST /voice/preview` 已成功调用 MiniMax T2A v2（`trace_id=0776ed5526446148493ec2b642a85f9f`，1.14 秒，缓存文件 104,244 字节，`ffprobe` 确认为 6.408 秒 32kHz 单声道 128kbps MP3），但前端随后请求 `GET /files/cache/voice_preview/250c3f2fe066628ac09d26a427e93e95.mp3` 返回 404，导致页面无法播放。同时间 DashScope 音色 `longcheng_v2` 仍因平台账户 `Arrearage` 失败。
+- 根因：`_mount_output_routes` 的 `output_prefixes` 未包含 `cache`，`ManagedMediaStaticFiles` 拒绝 `/files/cache/...` 请求；文件实际存在且权限正常。
+- 修复：将 `cache` 加入 `/files` 允许的受控媒体前缀，保留媒体后缀、隐藏文件、符号链接逃逸与非媒体文件拒绝规则；测试补充 `/files/cache/voice_preview/*.mp3` 返回 200 且非媒体文件仍被拒绝，并验证 MiniMax 预览接口返回的缓存 URL 可直接通过 `/files` 读取。
+- 验证：隔离回归 `tests/test_minimax_tts.py`、`tests/test_media_access_boundary.py`、`tests/test_tts_error_messages.py` 共 28 项通过；`git diff --check` 通过。本次修复待部署生产。

@@ -336,6 +336,7 @@ def _mount_output_routes(target_app: FastAPI, data_dir: Path) -> None:
         "assets",
         "video",
         "audio",
+        "cache",
         "export",
         "storyboard",
         "video_inputs",
