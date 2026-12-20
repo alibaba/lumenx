@@ -69,9 +69,14 @@ class LLMAdapter:
         }.get(provider, "DASHSCOPE_API_KEY")
         return bool((credential or {}).get("secret") or self._env.get(env_key))
 
+    def _byok_minimax_default_available(self) -> bool:
+        """In BYOK, MiniMax can satisfy model-less default calls when the env provider isn't enabled."""
+        billing = current_compute_billing() or {}
+        return billing.get("mode") == "byok" and self._provider_configured("minimax")
+
     @property
     def is_configured(self) -> bool:
-        return self._provider_configured(self.provider)
+        return self._provider_configured(self.provider) or self._byok_minimax_default_available()
 
     _MINIMAX_MODEL_ALIASES = {
         "minimax-m4": "MiniMax-M4",
@@ -107,7 +112,7 @@ class LLMAdapter:
     def is_model_configured(self, model: Optional[str]) -> bool:
         if self.is_minimax_model(model):
             return self._provider_configured("minimax")
-        return self.is_configured
+        return self._provider_configured(self.provider)
 
     def missing_credential_detail(self, model: Optional[str] = None) -> str:
         """Explain how to fix missing provider credentials for the selected model."""
@@ -144,7 +149,7 @@ class LLMAdapter:
 
     def _get_client(self):
         """Never cache a request-bound credential on the shared adapter."""
-        if not self.is_configured:
+        if not self._provider_configured(self.provider):
             raise RuntimeError("LLM provider credentials are not configured for the selected provider")
         credential = current_provider_credential(self._credential_provider(self.provider))
         if credential or self._client is None:
@@ -240,12 +245,19 @@ class LLMAdapter:
     # 维护 fallback chain 而不是硬写一个名字，避免新版本上下线时整条 LLM 链断掉。
     _DASHSCOPE_MODEL_FALLBACK_CHAIN = ["qwen3.7-plus", "qwen3.6-plus", "qwen-plus"]
 
-    def _get_default_model(self) -> str:
-        if self.provider == "openai":
+    def _default_model_for(self, provider: str) -> str:
+        if provider == "openai":
             return self._env.get("OPENAI_MODEL", "gpt-4o")
-        if self.provider == "minimax":
+        if provider == "minimax":
             return "MiniMax-M4"
         return self._DASHSCOPE_MODEL_FALLBACK_CHAIN[0]
+
+    def _get_default_model(self) -> str:
+        if self._provider_configured(self.provider):
+            return self._default_model_for(self.provider)
+        if self._byok_minimax_default_available():
+            return self._default_model_for("minimax")
+        return self._default_model_for(self.provider)
 
     def chat(
         self,
@@ -275,11 +287,10 @@ class LLMAdapter:
             RuntimeError: If the API call fails.
         """
         requested_model = (model or "").strip()
-        if (requested_model and self.is_minimax_model(requested_model)) or (
-            not requested_model and self.provider == "minimax"
-        ):
+        effective_model = requested_model or self._get_default_model()
+        if self.is_minimax_model(effective_model):
             return self._chat_minimax(
-                requested_model or self._get_default_model(),
+                effective_model,
                 messages,
                 response_format,
                 timeout=timeout,

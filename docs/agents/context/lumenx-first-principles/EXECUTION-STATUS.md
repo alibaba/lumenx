@@ -1000,3 +1000,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `873088`→`874038`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证仅做健康、OpenAPI、静态哈希/公网 200、SQLite 只读查询与日志检查；隔离回归覆盖多凭证绑定与请求头，未登录生产写入，未调用真实供应商或产生扣费。
 - 回滚方式：恢复 `backend-before/` 三个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 BYOK 默认文本调用自动使用 MiniMax 凭证修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `7f22736` 工作树。责任文件：`src/apps/comic_gen/llm_adapter.py`、`tests/test_llm_minimax.py`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 问题：生产 18:48:39 `POST /projects/75d7a0d6-55b1-4a98-94a8-f5af52280a9a/extract_preview` 返回 502，日志显示 `Parsing novel: 项羽的一生...` 后 `LLM API key not configured.`。生产用户已启用个人 `minimax` 凭证且此前 MiniMax 改写成功，但剧本提取未指定模型，`LLMAdapter` 仍按环境默认 `LLM_PROVIDER=dashscope` 检查 DashScope 个人凭证；BYOK 模式禁止回退平台 Key，因此误报未配置。
+- 实现：`LLMAdapter` 在 BYOK 模式下若环境默认供应商未绑定凭证而 MiniMax 凭证已绑定，则将无模型默认调用（剧本提取、分集、风格/分镜/润色等）解析为 MiniMax 默认模型 `MiniMax-M4` 并通过请求级 MiniMax 个人凭证调用；`is_configured` 与默认模型解析同步支持该场景，显式模型仍按供应商校验，`_get_client` 与 `_chat_minimax` 保持按供应商凭证检查，不回退平台 API Key。
+- 验证：隔离后端相关回归 322 项通过（新增 `test_minimax_byok_default_routes_model_less_calls_without_dashscope` 与 `test_script_processor_parse_novel_uses_enabled_minimax_byok_credential`），覆盖仅启用 MiniMax 个人凭证时无模型调用使用个人 Key、显式 DashScope 模型拒绝及 `parse_novel` 提取成功。测试使用假 OpenAI 客户端与临时上下文，不调用真实供应商、不产生扣费。本次修复待部署生产。

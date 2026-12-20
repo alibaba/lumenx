@@ -130,6 +130,65 @@ def test_minimax_byok_credential_isolated_from_platform_key(fake_openai):
     assert adapter._get_minimax_client("platform-key", "https://api.minimaxi.chat/v1", None) is platform
 
 
+def test_minimax_byok_default_routes_model_less_calls_without_dashscope(fake_openai):
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    adapter = LLMAdapter(env={
+        "DASHSCOPE_API_KEY": "platform-dashscope-key",
+        "MINIMAX_API_KEY": "platform-minimax-key",
+    })
+    billing_token = bind_compute_billing({"mode": "byok"})
+    user_token = bind_provider_credential({"provider": "minimax", "secret": "user-minimax-key"})
+    try:
+        assert adapter.is_configured
+        assert adapter._get_default_model() == "MiniMax-M4"
+        assert not adapter.is_model_configured("qwen3.7-plus")
+        with pytest.raises(RuntimeError, match="selected provider"):
+            adapter._get_client()
+        assert adapter.chat([{"role": "user", "content": "hello"}]) == "MiniMax reply"
+    finally:
+        reset_provider_credential(user_token)
+        reset_compute_billing(billing_token)
+    user_client = fake_openai.created[-1]
+    assert user_client.settings["api_key"] == "user-minimax-key"
+    assert fake_openai.requests[0]["model"] == "MiniMax-M4"
+    assert "extra_body" not in fake_openai.requests[0]
+
+
+def test_script_processor_parse_novel_uses_enabled_minimax_byok_credential(tmp_path, fake_openai):
+    import json
+
+    from src.apps.comic_gen.llm import ScriptProcessor
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    processor = ScriptProcessor(
+        output_root=str(tmp_path),
+        env={"DASHSCOPE_API_KEY": "platform-dashscope-key", "MINIMAX_API_KEY": "platform-minimax-key"},
+    )
+    fake_openai.responses = [SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({
+            "characters": [{"id": "char_1", "name": "项羽", "description": "西楚霸王"}],
+            "scenes": [],
+            "props": [],
+        })))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=8, total_tokens=18),
+        model="MiniMax-M4",
+    )]
+    billing_token = bind_compute_billing({"mode": "byok"})
+    user_token = bind_provider_credential({"provider": "minimax", "secret": "user-minimax-key"})
+    try:
+        assert processor.is_configured
+        script = processor.parse_novel("项羽的一生", "项羽，名籍，字羽。")
+    finally:
+        reset_provider_credential(user_token)
+        reset_compute_billing(billing_token)
+    assert script.characters[0].name == "项羽"
+    assert fake_openai.created[-1].settings["api_key"] == "user-minimax-key"
+    assert fake_openai.requests[0]["model"] == "MiniMax-M4"
+
+
 def test_minimax_byok_requires_matching_credential(fake_openai):
     from src.core.compute_billing import bind_compute_billing, reset_compute_billing
     from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
