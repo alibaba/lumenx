@@ -927,3 +927,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：生产日志显示用户添加 MiniMax 个性凭证时 `POST /api/platform/credentials` 连续返回 422。个人凭证请求模型 `CredentialIn.api_key` 与 `CredentialRotateIn.api_key` 原上限为 500 字符，而 MiniMax 密钥可能是长 JWT（`eyJhbGciOi...`）格式，超过 500 字符即被 FastAPI 校验拒绝，页面表现为无法保存。
 - 实现：个人凭证创建与轮换的 `api_key` 校验上限提高到 8192 字符，保留 16 字符下限与其余供应商/标签校验；前端 API-Key 输入框同步 `maxLength=8192`，MiniMax 占位提示补充 `sk-cp-... 或 eyJhbGciOi...`，并在供应商为空时禁用保存按钮。
 - 验证：隔离后端相关回归 61 项通过（新增 `test_personal_minimax_credential_accepts_long_jwt_api_key` 覆盖约 1.4K 字符 MiniMax JWT 创建、加密解析读回、约 1.8K 字符轮换、响应不回显明文及 8193 字符仍返回 422）；前端 `ComputeHub.spec.tsx` 4 项与 `ScriptRewriteModal.spec.tsx` 8 项通过，TypeScript 检查通过。测试使用临时 SQLite 与假 API，不调用真实 MiniMax 接口、不产生扣费。本次修复待部署生产。
+
+## 2026-12-20 MiniMax 个人凭证长 API-Key 支持生产部署
+
+- 部署提交：`12d8b21`（`feature/skill-runtime-production`，`fix: 支持添加长 MiniMax 个人凭证`）。发布目录 `/www/server/yingban-minimax-cred-release-20261220T095422Z`，包含 `backend-before/src/apps/platform/api.py`、`candidate/` 候选包、在线 SQLite 备份 `platform.db.before` 与 `h3-scheduler.sqlite3.before`，以及 `static-before.tar.gz` 全量静态备份。未执行数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/apps/platform/api.py` 基线哈希与 `12d8b21` 父提交一致后原子替换该文件并保留原属主/权限；部署后 SHA-256 为 `50d79403…`，与候选一致。OpenAPI 读回 `CredentialIn.api_key` 与 `CredentialRotateIn.api_key` 均为 `minLength=16`、`maxLength=8192`，路径总数保持 334。
+- 前端：在 `12d8b21` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，清理 AppleDouble；`index.html`（11,613 字节）SHA-256 `5e39d8e0…`，含 `sk-cp-... 或 eyJhbGciOi...` 与 `maxLength:8192` 的 chunk `/_next/static/chunks/5546.23f9329a5c641dbd.js`（260,985 字节）SHA-256 `63729374…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 重启与读回：`lumenx.service` MainPID `872814`→`873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
+- 验证仅做健康、OpenAPI、静态哈希/公网 200、SQLite 只读查询与日志检查；未登录生产写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
+- 回滚方式：恢复 `backend-before/src/apps/platform/api.py`、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
