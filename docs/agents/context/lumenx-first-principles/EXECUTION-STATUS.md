@@ -1147,3 +1147,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 根因：该音色（`male-qn-qingse`）的预览缓存在 19:21 首次生成时，`/files/cache/voice_preview/250c3f2f...mp3` 因旧边界返回 404；`add_runtime_cache_headers` 中间件对所有 `/files/` 响应（包括 404）都设置 `Cache-Control: public, max-age=86400`，用户浏览器缓存了该 404。19:27 修复 `/files/cache` 后，20:08 再次点击时 `/voice/preview` 返回缓存命中 URL，但浏览器直接复用本地缓存的 404、未发出 `/files` 请求，`audio.play()` 抛出 `NotSupportedError: Failed to load because no supported source was found.`。
 - 修复：`/files/` 中间件仅对成功响应（200/206/304）设置 `public, max-age=86400`，缺失/拒绝等错误响应改为 `Cache-Control: no-store`；`/voice/preview` 返回的音频 URL 追加稳定缓存版本参数 `?v=2`，使已缓存旧无参数 404 的浏览器重新请求并获取现已存在的音频。
 - 验证：后端隔离回归（`test_minimax_tts.py`、`test_media_access_boundary.py`、`test_tts_error_messages.py`、`test_app_access_boundary.py`）62 项通过；`git diff --check` 通过。测试使用假供应商、假音频与临时目录，不调用真实 MiniMax，不产生扣费。本次修复待部署生产。
+
+## 2026-12-20 音色预览历史 404 缓存修复生产部署
+
+- 部署提交：`71a34e0`（`feature/skill-runtime-production`，`fix: 避免音色预览缓存历史 404`）。发布目录 `/www/server/yingban-voice-preview-cache-release-20261220T121325Z`，包含 `backend-before/api.py` 与 `candidate/api.py`。本次仅后端单文件变更，无前端静态变更、无数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/apps/comic_gen/api.py` 基线 SHA-256 `1c7879ab…` 与 `71a34e0` 父提交一致后备份并原子替换，保留 `root:root 600`；部署后 SHA-256 `c17d0df3…` 与候选一致。
+- 生产验证：缓存命中的 `POST /voice/preview`（`male-qn-qingse`）返回 `{"url":"cache/voice_preview/250c3f2fe066628ac09d26a427e93e95.mp3?v=2","cached":true}`，未触发供应商合成；带 `?v=2` 的音频经生产 nginx 读回 HTTP 200、`Content-Type: audio/mpeg`、104,244 字节、`Cache-Control: public, max-age=86400`；缺失音频返回 HTTP 404 且 `Cache-Control: no-store`，浏览器不再缓存错误响应。该新 URL 可绕过此前已缓存的旧无参数 404。
+- 重启与读回：`lumenx.service` MainPID `877189`→`877791`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；`/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error。
+- 验证边界：仅验证缓存命中预览接口、媒体响应头与公开读回，未调用真实供应商或产生扣费。
+- 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
