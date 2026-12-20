@@ -974,3 +974,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 背景：统一 BYOK 入口一次只保存一条当前凭证，但仙宫云 H3 视频通过 `platform_xiangongyun_bindings` 与 `resolve_xiangongyun_token` 独立解析，不依赖 `X-LumenX-Credential-Ref`。此前仙宫云 H3 绑定凭证也显示在统一 BYOK 列表并可选为「当前」，容易让用户误以为 MiniMax 与仙宫云 H3 互斥。
 - 实现：前端将 `provider=xiangongyun` 从统一 BYOK 下拉与凭证列表中分离，不再提供「设为当前」；当检测到当前保存的是仙宫云独立绑定或失效凭证时提示重新选择；列表底部明确说明将 MiniMax 设为当前凭证不影响仙宫云 H3 生成视频。后端未改动，继续按原契约以独立绑定解析 H3 凭证。
 - 验证：`ComputeHub.spec.tsx` 5 项与 `ScriptRewriteModal.spec.tsx` 9 项通过（断言仙宫云 H3 无「设为当前」按钮、提示文案存在及 MiniMax 可激活），TypeScript 检查通过。本次为前端澄清修复，待部署静态资源。
+
+## 2026-12-20 区分仙宫云 H3 独立绑定与统一 BYOK 凭证生产部署
+
+- 部署提交：`e5e34ef`（`feature/skill-runtime-production`，`fix: 区分仙宫云 H3 独立绑定与统一 BYOK 凭证`）。发布目录 `/www/server/yingban-byok-xiangongyun-release-20261220T103303Z`，包含 `static-before.tar.gz` 全量静态备份、`static-candidate/` 候选静态与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。本次无后端与数据库变更，未重启 `lumenx.service`。
+- 根因核对：生产 `platform_credentials` 有 3 个 active `xiangongyun` 绑定（标记「仙宫云 H3」）与 1 个 `minimax` 凭证；H3 视频由 `platform_xiangongyun_bindings` 独立解析，不读取 `X-LumenX-Credential-Ref`。前端此前把 H3 绑定混入统一 BYOK 下拉和列表，造成只能二选一的误解。
+- 前端：在 `e5e34ef` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `37563d0f…`，含「不占用当前 BYOK 凭证」说明的 chunk `/_next/static/chunks/5546.7f0deee0c87fa34e.js`（262,799 字节）SHA-256 `0eb1eac4…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
+- 验证仅做静态哈希/公网 200、健康、SQLite 只读计数与日志检查；未登录生产写入，未调用真实供应商或产生扣费。
+- 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
