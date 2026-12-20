@@ -1182,3 +1182,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `878117`→`878766`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径且 `PromptConfig`/`UpdatePromptConfigRequest` 均包含 `style_model` 与 `storyboard_model`，重启后 journal 无 error/traceback/exception；`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行。
 - 回滚方式：将 `backend-before/` 四个后端文件原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/` 并保持原属主/权限，将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、OpenAPI 字段与公开读回；未登录生产写入，未调用真实供应商或产生扣费。
+
+## 2026-12-20 分镜创作步骤模型选择框灰显修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `71a5032` 工作树。责任文件：`frontend/src/components/modules/StoryboardR2V.tsx`、`frontend/src/components/shared/StepModelSelect.tsx`、`frontend/src/components/modules/__tests__/StoryboardR2VStepModels.spec.tsx` 与本矩阵。
+- 问题：用户反馈分镜创作步骤页头模型选择框呈灰色不可用。步骤 4 的 `stepModelDisabled` 额外绑定了未保存帧编辑、生成/细化进度、分镜图片/视频任务在途等宽泛条件，任一条件成立都会让三个选择器整体灰显；共享选择器也缺少明确的下拉标识。
+- 修复：分镜页头模型选择器仅保留项目未加载、结构命令处理中或保存读回待确认时禁用；选择模型前先刷出尚未发出的帧编辑（工作台、提示词、结构化字段待保存队列），若刷出失败或仍有保留草稿则中止并提示，避免保存模型配置推进项目版本后与帧编辑冲突。共享 `StepModelSelect` 增加主色边框、悬停态与下拉箭头。既有结构操作仍需等待在途任务结束的规则保持不变。
+- 验证：前端 UI 回归 12 个文件 262 项通过（含新增在途任务下三个分镜模型选择器保持可用、未保存帧编辑先于模型保存刷出的用例）；`tsc --noEmit` 通过。测试使用 API 替身与本地组件渲染，不调用真实供应商，不产生扣费。本次修复待部署线上。

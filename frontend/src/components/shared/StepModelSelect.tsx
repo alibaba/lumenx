@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "@/store/toastStore";
 import type { LlmModelOption } from "@/lib/llmModels";
@@ -67,7 +67,7 @@ export default function StepModelSelect({
 
     return (
         <label
-            className="inline-flex items-center gap-1.5 rounded-full border border-glass-border bg-surface-inset px-2.5 py-1 font-mono text-[0.59375rem] text-text-secondary focus-within:ring-2 focus-within:ring-primary/55"
+            className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-surface-inset px-2.5 py-1 font-mono text-[0.59375rem] text-text-secondary transition-colors hover:border-primary/50 focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/55"
             title={title ?? selectedLabel}
         >
             <span className="text-text-muted">{label}</span>
@@ -85,7 +85,9 @@ export default function StepModelSelect({
                     </option>
                 ))}
             </select>
-            {saving ? <Loader2 size={10} className="animate-spin" aria-hidden="true" /> : null}
+            {saving
+                ? <Loader2 size={10} className="animate-spin text-primary" aria-hidden="true" />
+                : <ChevronDown size={10} className="shrink-0 text-primary/70" aria-hidden="true" />}
         </label>
     );
 }

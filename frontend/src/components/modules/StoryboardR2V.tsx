@@ -1140,6 +1140,46 @@ function StoryboardR2VSession() {
         map.set(shotId, { timer, fields: merged, environment });
     }, [shots, projectId, isStructureBusy, trackEdit, setCommandError, rememberFrameDraft]);
 
+    const flushPendingEditsForModelSave = useCallback(async () => {
+        if (!projectId) throw new Error("Project is no longer active");
+        const wbMap = workbenchPendingRef.current;
+        const pMap = promptPendingRef.current;
+        const fMap = fieldPendingRef.current;
+        const hasFailedDraft = Array.from(wbMap.values()).some(entry => !entry.timer)
+            || Array.from(fMap.values()).some(entry => !entry.timer)
+            || editFailuresRef.current.size > 0
+            || !!frameEditFailure(projectId);
+        if (hasFailedDraft) throw new Error(tCommand('failedEdits'));
+        if (frameDraftsRef.current.size > 0 && !wbMap.size && !pMap.size && !fMap.size && !editSavesRef.current.size) {
+            throw new Error(tCommand('pendingEdits'));
+        }
+        const writes: Promise<unknown>[] = Array.from(editSavesRef.current);
+        for (const [shotId, entry] of Array.from(wbMap.entries())) {
+            window.clearTimeout(entry.timer);
+            wbMap.delete(shotId);
+            const write = trackEdit(`workbench:${shotId}`, entry.patch,
+                patch => api.updateFrameWorkbench(projectId, shotId, patch), undefined, entry.environment);
+            if (write) writes.push(write);
+        }
+        for (const [shotId, entry] of Array.from(pMap.entries())) {
+            window.clearTimeout(entry.timer);
+            pMap.delete(shotId);
+            const write = trackEdit(`prompt:${shotId}`, { visual_description: entry.prompt },
+                (patch, revision) => api.updateFrame(projectId, shotId, patch, revision), undefined, entry.environment);
+            if (write) writes.push(write);
+        }
+        for (const [shotId, entry] of Array.from(fMap.entries())) {
+            window.clearTimeout(entry.timer);
+            fMap.delete(shotId);
+            const write = trackEdit(`field:${shotId}`, entry.fields,
+                (patch, revision) => api.updateFrame(projectId, shotId, patch, revision), undefined, entry.environment);
+            if (write) writes.push(write);
+        }
+        if (writes.length) await Promise.allSettled(writes);
+        if (editFailuresRef.current.size > 0 || frameEditFailure(projectId)) throw new Error(tCommand('failedEdits'));
+        if (frameDraftsRef.current.size > 0) throw new Error(tCommand('pendingEdits'));
+    }, [projectId, trackEdit, tCommand]);
+
     const readConflictState = async () => {
         if (!projectId || conflictRecoveryBusyRef.current || frameEditsPending(projectId) || editSavesRef.current.size) return;
         const isCurrent = currentProjectReadGuard(projectId);
@@ -2090,13 +2130,7 @@ function StoryboardR2VSession() {
         option.id === "" ? { ...option, label: tsm("defaultOption") } : option);
     const videoModelOptions = (isR2VWorkflow ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS)
         .map(model => ({ id: model.id, label: model.name }));
-    const stepModelDisabled = !currentProject || command.busy || requiresReadback || isStructureBusy()
-        || hasUnsavedEdits() || generating || !!refineProgress || !!dialogueProgress
-        || imagePreparingRef.current.size > 0 || imageBusyRef.current.size > 0
-        || shots.some(shot => shot.id.startsWith('shot_')
-            || ['pending', 'processing'].includes(shot.videoStatus ?? '')
-            || ['pending', 'processing'].includes(shot.t2iStatus ?? ''))
-        || (currentProject?.video_tasks ?? []).some(task => ['pending', 'processing'].includes(task.status));
+    const stepModelDisabled = !currentProject || command.busy || requiresReadback;
     const isXiangongyunModel = Boolean(
         activeVideoModelId?.includes("xiangongyun") ||
         activeVideoModelId?.includes("h3") ||
@@ -2671,6 +2705,7 @@ function StoryboardR2VSession() {
                                 const projectId = currentProject?.id;
                                 if (!projectId) throw new Error("Project is no longer active");
                                 const isCurrent = currentProjectReadGuard(projectId);
+                                await flushPendingEditsForModelSave();
                                 await savePromptModel(projectId, "storyboard_model", value, { isCurrent });
                             }}
                             disabled={stepModelDisabled}
@@ -2684,6 +2719,7 @@ function StoryboardR2VSession() {
                                 const projectId = currentProject?.id;
                                 if (!projectId) throw new Error("Project is no longer active");
                                 const isCurrent = currentProjectReadGuard(projectId);
+                                await flushPendingEditsForModelSave();
                                 await saveProjectModelSetting(projectId, "i2i_model", value, { isCurrent });
                             }}
                             disabled={stepModelDisabled}
@@ -2698,6 +2734,7 @@ function StoryboardR2VSession() {
                                 if (!projectId) throw new Error("Project is no longer active");
                                 const isR2v = isR2VWorkflow;
                                 const isCurrent = currentProjectReadGuard(projectId);
+                                await flushPendingEditsForModelSave();
                                 await saveProjectModelSetting(projectId, isR2v ? "r2v_model" : "i2v_model", value, { isCurrent });
                                 setVideoConfig(prev => isR2v
                                     ? { ...prev, r2vModel: value }

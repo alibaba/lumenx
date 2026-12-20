@@ -15,7 +15,9 @@ import { ack, enriched, frame, project } from './frame-command-fixtures';
 vi.mock('axios', () => ({ default: { post: vi.fn(), put: vi.fn(), delete: vi.fn(), get: vi.fn(), patch: vi.fn() } }));
 vi.mock('../storyboard-r2v/ShotCard', () => ({
     T2I_HISTORY_LIMIT: 10,
-    default: (p: ComponentProps<typeof ShotCard>) => <section aria-label={p.shot.id} />,
+    default: (p: ComponentProps<typeof ShotCard>) => <section aria-label={p.shot.id}>
+        <textarea aria-label="prompt" value={p.shot.prompt} onChange={event => p.onUpdatePrompt(event.target.value)} />
+    </section>,
 }));
 vi.mock('../storyboard-r2v/StoryboardGenerateDialog', () => ({ default: () => null }));
 vi.mock('../storyboard-r2v/AssetDrawer', () => ({ default: () => null }));
@@ -76,13 +78,18 @@ function installServer() {
     let revision = 3;
     let prompt = promptConfig();
     let settings = modelSettings();
+    let frames = [frame('f1')] as unknown as Array<Record<string, unknown>>;
+    const makeRaw = (patch: Record<string, unknown> = {}) => ({
+        ...raw(revision, { prompt_config: prompt, model_settings: settings, ...patch }),
+        frames,
+    });
     vi.mocked(axios.get).mockImplementation(async (url) => {
         const value = String(url);
         if (value.endsWith('/projects/a/prompt_config')) {
             return { data: { revision, prompt_config: prompt, defaults: {} } };
         }
         if (value.endsWith('/projects/a')) {
-            return { data: enriched(raw(revision, { prompt_config: prompt, model_settings: settings })) };
+            return { data: enriched(makeRaw()) };
         }
         return { data: {} };
     });
@@ -90,15 +97,21 @@ function installServer() {
         if (!String(url).endsWith('/projects/a/prompt_config')) throw new Error(`unexpected PUT ${url}`);
         revision += 1;
         prompt = { ...prompt, ...(body as Record<string, string>) };
-        return { data: raw(revision, { prompt_config: prompt, model_settings: settings }) };
+        return { data: makeRaw() };
     });
     vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/projects/a/frames/update')) {
+            const patch = body as Record<string, unknown>;
+            revision += 1;
+            frames = frames.map(item => item.id === patch.frame_id ? { ...item, ...patch } : item);
+            return { data: makeRaw() };
+        }
         if (!String(url).endsWith('/projects/a/model_settings')) throw new Error(`unexpected POST ${url}`);
         revision += 1;
         for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
             if (typeof value === 'string' && value) settings = { ...settings, [key]: value };
         }
-        return { data: raw(revision, { prompt_config: prompt, model_settings: settings }) };
+        return { data: makeRaw() };
     });
 }
 
@@ -111,6 +124,43 @@ beforeEach(() => {
 });
 
 describe('Storyboard step model selection', () => {
+    it('keeps all storyboard step model selectors enabled while frames or video tasks are pending', () => {
+        const busy: Project = {
+            ...project('a', 3),
+            frames: [{ ...frame('f1'), status: 'pending' } as any],
+            video_tasks: [{ id: 'v1', frame_id: 'f1', status: 'pending' } as any],
+            prompt_config: initialPrompt,
+            model_settings: initialSettings,
+        };
+        useProjectStore.setState({ projects: [busy], currentProject: busy });
+
+        renderWithIntl(<StoryboardR2V />);
+
+        expect(screen.getByTestId('step-model-storyboard')).toBeEnabled();
+        expect(screen.getByTestId('step-model-storyboard-image')).toBeEnabled();
+        expect(screen.getByTestId('step-model-video')).toBeEnabled();
+    });
+
+    it('flushes an unsaved frame edit before saving a step model', async () => {
+        renderWithIntl(<><StoryboardR2V /><ToastContainer /></>);
+        fireEvent.change(screen.getByLabelText('prompt'), { target: { value: 'edited prompt' } });
+        expect(screen.getByTestId('step-model-storyboard')).toBeEnabled();
+
+        fireEvent.change(screen.getByTestId('step-model-storyboard'), { target: { value: 'DeepSeek-Flash' } });
+
+        await waitFor(() => expect(axios.put).toHaveBeenCalledTimes(1));
+        expect(axios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/projects\/a\/frames\/update$/),
+            expect.objectContaining({ frame_id: 'f1', visual_description: 'edited prompt', expected_revision: 3 }),
+        );
+        const postCalls = vi.mocked(axios.post).mock.calls;
+        const frameCallIndex = postCalls.findIndex(([url]) => String(url).endsWith('/frames/update'));
+        expect(frameCallIndex).toBeGreaterThanOrEqual(0);
+        expect(vi.mocked(axios.put).mock.invocationCallOrder[0]).toBeGreaterThan(
+            vi.mocked(axios.post).mock.invocationCallOrder[frameCallIndex],
+        );
+    });
+
     it('saves storyboard_model without losing other prompt fields and shows the readback value', async () => {
         renderWithIntl(<><StoryboardR2V /><ToastContainer /></>);
         fireEvent.change(screen.getByTestId('step-model-storyboard'), { target: { value: 'DeepSeek-Flash' } });
