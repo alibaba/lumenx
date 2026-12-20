@@ -18,7 +18,9 @@ from src.apps.atelier.candidate_branch import (
     CandidateBranchNotSelectable,
 )
 from src.apps.atelier.candidate_branch_types import validate_branch_source
+from src.apps.atelier.generation_admission import AtelierGenerationAdmissionService
 from src.apps.atelier.generation_api import router
+from src.apps.atelier.generation_execution import AtelierGenerationExecutionService
 from src.apps.atelier.media_upload import ManagedUpload
 from src.apps.atelier.models import (
     AtelierGenerationAttempt,
@@ -30,15 +32,19 @@ from src.apps.atelier.models import (
 )
 from src.apps.atelier.storage import AtelierStorage
 from src.models import provider_recovery
+from src.models.provider_binding import ProviderCredentialStore
 from src.models.provider_execution import ProviderExecutionRecord
+from src.models.provider_runtime import ProviderRecoveryRuntime
 from src.models.provider_media_intents import build_accepted_sync_artifact_record, prepared_tts_intent_payload, sync_artifact_proof_from_record
 from src.models.provider_recovery import record_with_changes
-from src.models.provider_tasks import ProviderScope
+from src.models.provider_tasks import ProviderScope, ProviderTaskStatus
 from src.audio.tts import PreparedTTS
 from src.utils.generation_intent import normalize_generation_intent
 from src.utils.json_storage import DirectoryWriterLock, StorageConflictError, StorageError
 from src.utils.media_versions import freeze_media
 from tests.frozen_image_fixtures import rgb_png_bytes
+from tests.test_atelier_generation_execution import FakeProvider
+from tests.test_atelier_ordered_generation_admission import SCOPE as WORKSPACE_SCOPE, command, image, owner
 
 
 SCOPE = ProviderScope("dashscope", "dashscope", "dashscope", "https://dashscope.aliyuncs.com", "cn-beijing").to_dict()
@@ -835,6 +841,65 @@ def test_branch_imported_video_from_package_is_source_only_unavailable_imported(
     assert copied == [output]
     assert draft.data["branch_source"]["recipe_status"] == "unavailable_imported"
     assert "generation_draft" not in draft.data
+
+
+@pytest.mark.parametrize("model,count", [("happywan", 20), ("happywan", 21), ("happywan-prime", 50)])
+def test_branch_happywan_restores_all_ordered_images_without_resubmitting(owner, model, count):
+    _, store, _, root = owner
+    names = [f"ref{i}" for i in range(count)]
+
+    def attach(project):
+        for name in names:
+            (root / "uploads" / f"{name}.png").write_bytes(rgb_png_bytes(name))
+            project.nodes.append(AtelierNode(id=name, project_id="p", type="image", media_urls=[f"uploads/{name}.png"]))
+        next(n for n in project.nodes if n.id == "video").data["reference_node_ids"] = names
+
+    store.apply_project_command("p", expected_revision=0, command=attach)
+    credentials = ProviderCredentialStore(root, writer_lock=store._writer_lock, runtime_lock=store._lock)
+    admission = AtelierGenerationAdmissionService(
+        store, credential_provider=lambda **_: credentials.bind(WORKSPACE_SCOPE, "fake"),
+    )
+    request = command(model_id=f"happywan/{model}#video", mode="r2v", expected_revision=1,
+                      media=[image("reference_image", name, i) for i, name in enumerate(names)],
+                      params={"reference_task_type": "reference", "seed": 0})
+    accepted = admission.admit("p", "video", request)
+    provider = FakeProvider()
+    provider.fetch_bytes = _make_video(root / "output.mp4")
+    provider.query_status = ProviderTaskStatus.SUCCEEDED
+    provider.query_raw_status = "SUCCEEDED"
+    provider.query_video_url = "https://provider.example/video.mp4"
+    runtime = ProviderRecoveryRuntime(scope=WORKSPACE_SCOPE, secret_resolver=lambda: "fake", provider=provider)
+    execution = AtelierGenerationExecutionService(store, runtime_provider=lambda scope: runtime, credential_store=credentials)
+    for phase in ("submitted", "observed", "completed"):
+        result = execution.run_attempt("p", accepted.attempt.attempt_id)
+        assert result.attempt.provider_execution.phase == phase
+
+    before = store.get_project("p")
+    for name in names:
+        (root / "uploads" / f"{name}.png").unlink()
+    ack = AtelierCandidateBranchService(store).branch_from_candidate(
+        "p", "video", accepted.attempt.candidate_id, BranchCandidateCommand(expected_revision=before.revision),
+    )
+    assert len(provider.submits) == 1
+    assert ack.project.generation_attempts == before.generation_attempts
+    assert ack.project.nodes[:len(before.nodes)] == before.nodes
+    draft, *refs = ack.project.nodes[len(before.nodes):]
+    assert draft.data["branch_source"]["recipe_status"] == "available"
+    assert ack.node_ids == [draft.id, *draft.data["reference_node_ids"]]
+    assert len(refs) == count
+    recipe = draft.data["generation_draft"]
+    assert recipe["model_id"] == request.model_id and recipe["params"]["seed"] == 0
+    assert recipe["media"] == [
+        {"role": "reference_image", "ordinal": i, "node_id": ref.id, "media_url": ref.media_urls[0]}
+        for i, ref in enumerate(refs)
+    ]
+    assert [(root / ref.media_urls[0]).read_bytes() for ref in refs] == [rgb_png_bytes(name) for name in names]
+    store.close()
+    reopened = AtelierStorage(root)
+    try:
+        assert reopened.get_project("p") == ack.project
+    finally:
+        reopened.close()
 
 
 def test_branch_ordered_v2_video_materializes_three_reference_roles(tmp_path):

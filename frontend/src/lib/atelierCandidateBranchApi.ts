@@ -1,4 +1,6 @@
 import { AtelierProjectApiError, hasOwnAtelierField, isAtelierRecord, requestAtelierJson, requireAtelierProjectIdInput, requireAtelierRevisionInput } from "@/lib/atelierApi";
+import { parseAtelierGenerationDraft } from "@/lib/atelierGenerationApi";
+import { validateOrderedVideoRoles } from "@/lib/wan3GenerationParams";
 import { parseAtelierNodeCommandAck } from "@/lib/atelierNodeApi";
 import type { AtelierNode, AtelierNodeCommandAck, AtelierProject, JsonRecord } from "@/lib/atelierTypes";
 
@@ -80,9 +82,8 @@ const assertBranchAck = (
     candidateId: string,
     expectedRevision: number,
 ): AtelierNodeCommandAck => {
-    if (ack.project.revision !== expectedRevision + 1 || ack.node_ids.length < 1 || ack.node_ids.length > 21) fail();
-    const { mediaKind } = findSource(before, nodeId, candidateId);
-    assertOnlyAckNodesAdded(before, ack.project, ack.node_ids);
+    if (ack.project.revision !== expectedRevision + 1 || ack.node_ids.length < 1) fail();
+    const { mediaKind, candidate } = findSource(before, nodeId, candidateId);
     const draft = ack.project.nodes.find(item => item.id === ack.node_ids[0]) ?? fail();
     if (draft.project_id !== ack.project.id || draft.type !== mediaKind || draft.status !== "draft" || draft.media_urls.length !== 0) fail();
     const data = draft.data;
@@ -91,6 +92,22 @@ const assertBranchAck = (
     if (source.origin_project_id !== before.id || source.origin_node_id !== nodeId || source.origin_candidate_id !== candidateId
         || source.media_kind !== mediaKind) fail();
     if (source.recipe_status === "available" ? !hasOwnAtelierField(data, "generation_draft") : hasOwnAtelierField(data, "generation_draft")) fail();
+    const attempt = before.generation_attempts.find(item => item.node_id === nodeId
+        && item.candidate_id === candidateId && item.attempt_id === candidate.attempt_id);
+    const inputs = attempt && "input_media" in attempt ? attempt.input_media : [];
+    if (ack.node_ids.length > 21 || (source.recipe_status === "available" && inputs.length > 20)) {
+        // Validate both sides of the old limit, including a truncated receipt.
+        const recipe = parseAtelierGenerationDraft(data.generation_draft);
+        if (!attempt || mediaKind !== "video" || recipe.schema_version !== 2
+            || recipe.model_id !== attempt.provider_execution.intent.model_id || recipe.mode !== attempt.provider_execution.intent.mode
+            || recipe.media.length !== inputs.length || recipe.media.length + 1 !== ack.node_ids.length
+            || !validateOrderedVideoRoles(recipe.model_id, recipe.mode, recipe.media.map(item => item.role), recipe.params.reference_task_type)
+            || canonical(data.reference_node_ids) !== canonical(ack.node_ids.slice(1))
+            || recipe.media.some((item, index) => item.node_id !== ack.node_ids[index + 1]
+                || ack.project.nodes.find(ref => ref.id === item.node_id)?.media_urls[0] !== item.media_url
+                || item.role !== inputs[index].role || item.ordinal !== inputs[index].ordinal)) fail();
+    }
+    assertOnlyAckNodesAdded(before, ack.project, ack.node_ids);
     for (const referenceId of ack.node_ids.slice(1)) {
         const reference = ack.project.nodes.find(item => item.id === referenceId) ?? fail();
         if (reference.status !== "completed" || reference.media_urls.length === 0 || Array.isArray(reference.data.candidates)
