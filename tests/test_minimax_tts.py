@@ -252,7 +252,8 @@ def test_voice_preview_uses_minimax_voice_and_returns_cached_audio(preview_clien
     payload = response.json()
     assert payload["cached"] is False
     assert payload["url"].startswith("cache/voice_preview/")
-    assert Path(item.data_dir, payload["url"]).read_bytes() == b"minimax-mp3"
+    assert payload["url"].endswith("?v=2")
+    assert Path(item.data_dir, payload["url"].split("?", 1)[0]).read_bytes() == b"minimax-mp3"
     media = client.get(f"/files/{payload['url']}")
     assert media.status_code == 200, media.text
     assert media.content == b"minimax-mp3"

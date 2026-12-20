@@ -1454,7 +1454,12 @@ def create_app(
     async def add_runtime_cache_headers(request: Request, call_next):
         response = await call_next(request)
         if request.url.path.startswith("/files/"):
-            response.headers["Cache-Control"] = "public, max-age=86400"
+            if response.status_code in (200, 206, 304):
+                response.headers["Cache-Control"] = "public, max-age=86400"
+            else:
+                # Never let a browser cache a missing/forbidden media error and
+                # replay it after the file becomes available.
+                response.headers["Cache-Control"] = "no-store"
         return response
 
     @target_app.middleware("http")
@@ -7023,9 +7028,10 @@ def voice_preview(
             raise HTTPException(status_code=500, detail=f"TTS generation failed: {describe_tts_error(e)}")
 
     # Static mount /files maps to output/, so the relative path under output/
-    # becomes the URL path frontend can hit. signed_response wraps for OSS
-    # signing when configured, no-op otherwise.
-    url = f"cache/voice_preview/{cache_key}.mp3"
+    # becomes the URL path frontend can hit. Use a stable cache-busting query
+    # so browsers that cached an earlier 404 for the unversioned path fetch the
+    # now-present audio instead of replaying the old media error.
+    url = f"cache/voice_preview/{cache_key}.mp3?v=2"
     return signed_response({"url": url, "cached": cached}, runtime=active_pipeline)
 
 

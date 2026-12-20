@@ -70,10 +70,16 @@ def test_files_serves_voice_preview_cache_but_rejects_non_media(tmp_path):
         assert response.status_code == 200
         assert response.content == MP3_BYTES
         assert response.headers["content-type"].startswith("audio/mpeg")
+        assert response.headers["cache-control"] == "public, max-age=86400"
 
         blocked = client.get("/files/cache/voice_preview/state.json")
         assert blocked.status_code in {403, 404}
         assert blocked.content != b'{"secret":true}'
+        assert blocked.headers["cache-control"] == "no-store"
+
+        missing = client.get("/files/cache/voice_preview/missing.mp3")
+        assert missing.status_code == 404
+        assert missing.headers["cache-control"] == "no-store"
 
 
 def test_files_rejects_output_root_internal_state_and_hidden_files(tmp_path):

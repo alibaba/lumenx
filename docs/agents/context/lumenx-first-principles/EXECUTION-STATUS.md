@@ -1139,3 +1139,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `876779`→`877189`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与生产直连 `/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 调度库 `batches` 保持 12 行。
 - 验证边界：已确认部署文件/静态哈希、服务健康、OpenAPI 字段与日志；未登录生产写入，未调用真实供应商或产生扣费。
 - 回滚方式：将 `backend-before/` 三个后端文件原子恢复至生产路径并保持原属主/权限，将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 音色预览历史 404 缓存导致个别音色无法播放修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `b024c23` 工作树。责任文件：`src/apps/comic_gen/api.py`、`tests/test_minimax_tts.py`、`tests/test_media_access_boundary.py`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 现象：生产用户点击「MiniMax 语音」分组中的「青涩青年音色」时提示 `Failed to load because no supported source was found.`，大多数其他音色可正常试听。
+- 根因：该音色（`male-qn-qingse`）的预览缓存在 19:21 首次生成时，`/files/cache/voice_preview/250c3f2f...mp3` 因旧边界返回 404；`add_runtime_cache_headers` 中间件对所有 `/files/` 响应（包括 404）都设置 `Cache-Control: public, max-age=86400`，用户浏览器缓存了该 404。19:27 修复 `/files/cache` 后，20:08 再次点击时 `/voice/preview` 返回缓存命中 URL，但浏览器直接复用本地缓存的 404、未发出 `/files` 请求，`audio.play()` 抛出 `NotSupportedError: Failed to load because no supported source was found.`。
+- 修复：`/files/` 中间件仅对成功响应（200/206/304）设置 `public, max-age=86400`，缺失/拒绝等错误响应改为 `Cache-Control: no-store`；`/voice/preview` 返回的音频 URL 追加稳定缓存版本参数 `?v=2`，使已缓存旧无参数 404 的浏览器重新请求并获取现已存在的音频。
+- 验证：后端隔离回归（`test_minimax_tts.py`、`test_media_access_boundary.py`、`test_tts_error_messages.py`、`test_app_access_boundary.py`）62 项通过；`git diff --check` 通过。测试使用假供应商、假音频与临时目录，不调用真实 MiniMax，不产生扣费。本次修复待部署生产。
