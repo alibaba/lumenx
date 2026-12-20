@@ -991,3 +991,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 后端：请求级凭证绑定改为按供应商索引的映射，`current_provider_credential(provider)` 按需取对应供应商凭据；中间件新增 `X-LumenX-Credential-Refs`（逗号分隔凭证 ID，上限 50 个），逐个按当前登录用户校验归属、解密并绑定，保留单个 `X-LumenX-Credential-Ref` 兼容路径；缺失/不匹配提示列出已启用供应商。计费与凭证隔离契约不变，BYOK 仍不回退平台 Key。
 - 前端：`computePreference` 改为 `lumenx_credential_map`（供应商 → 凭证 ID），兼容迁移旧单凭证偏好；请求拦截器与 fetch 发送 `X-LumenX-Credential-Refs`（单条时同时保留旧 header）；设置页可同时为多个供应商点击「设为当前」启用，展示已启用凭证并支持按供应商停用，保存后同时生效；仙宫云 H3 绑定仍独立过滤；改写页按是否启用 MiniMax 凭证决定提示。
 - 验证：后端相关隔离回归 216 项通过（新增多凭证绑定集成测试与多供应商缺失提示）；前端 `appAccess.test.ts` 25 项、`ComputeHub.spec.tsx` 6 项、`ScriptRewriteModal.spec.tsx` 9 项通过，TypeScript 检查通过。测试使用临时 SQLite 与假 API，不调用真实供应商、不产生扣费。本次修复待部署生产。
+
+## 2026-12-20 多供应商统一 BYOK 凭证支持生产部署
+
+- 部署提交：`9491c20`（`feature/skill-runtime-production`，`feat: 支持按供应商同时启用多个 BYOK 凭证`）。发布目录 `/www/server/yingban-multi-byok-release-20261220T104233Z`，包含 `backend-before/` 三个后端文件、`candidate/` 候选包、`static-before.tar.gz` 全量静态备份与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。未执行数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/core/provider_credentials.py`、`src/apps/comic_gen/api.py`、`src/apps/comic_gen/llm_adapter.py` 基线哈希与 `9491c20` 父提交一致后原子替换，保留原属主/权限（`501:20 644`、`root:root 600`、`501:20 644`）；部署后 SHA-256 分别为 `8ec27cf0…`、`be6db2d6…`、`37dd7a2a…`，与候选一致。生产文件含 `x-lumenx-credential-refs` 与多供应商绑定实现。
+- 前端：在 `9491c20` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `08f79620…`，含 `X-LumenX-Credential-Refs` 的 chunk `/_next/static/chunks/4569-4095fb72aeb22986.js`（255,203 字节）SHA-256 `868412c8…`，含多凭证启用列表的 chunk `/_next/static/chunks/5546.cadfd9c1b6bf9672.js`（263,259 字节）SHA-256 `625a844e…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 重启与读回：`lumenx.service` MainPID `873088`→`874038`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
+- 验证仅做健康、OpenAPI、静态哈希/公网 200、SQLite 只读查询与日志检查；隔离回归覆盖多凭证绑定与请求头，未登录生产写入，未调用真实供应商或产生扣费。
+- 回滚方式：恢复 `backend-before/` 三个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
