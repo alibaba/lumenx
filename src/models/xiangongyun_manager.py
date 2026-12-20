@@ -315,6 +315,23 @@ class XiangongyunClient:
                 and model in {"rtx 4090 d", "rtx 4090 d 24g", "rtx 4090 d 48g"}
                 and cls._is_formal_single_card(instance, datacenter_id))
 
+    @classmethod
+    def is_formal_48g_starting_instance(cls, instance: Dict[str, Any], *, datacenter_id: int = 1) -> bool:
+        """A freshly deployed instance still starting; hardware is rechecked once running.
+
+        Provider deploy is asynchronous and auto-starts the instance. While it reports a
+        transitional status, no boot request or generation may be issued; callers wait and
+        then apply the strict running/stopped checks.
+        """
+        status = str(instance.get("status") or "").lower()
+        if status not in STARTING_STATES or cls.formal_datacenter_id(instance) != datacenter_id:
+            return False
+        model = str(instance.get("gpu_model") or "").strip().lower().removeprefix("nvidia geforce ")
+        if model and model != "rtx 4090 d 48g":
+            return False
+        count = instance.get("gpu_used")
+        return count is None or (type(count) is int and count == 1)
+
     def formal_48g_preflight(self, instance: Dict[str, Any], *, datacenter_id: int = 1) -> str | None:
         # A warm instance kept by the formal scheduler is already allocated and can be reused
         # without another stock check. Any other running state still requires a fresh boot.

@@ -779,6 +779,11 @@ class H3Queue:
         return client.formal_48g_preflight(instance, datacenter_id=datacenter_id)
 
     @staticmethod
+    def formal_starting(client, contract, instance_id, instance, *, datacenter_id=1):
+        return (instance.get('id') == instance_id and contract.accepts(instance)
+                and client.is_formal_48g_starting_instance(instance, datacenter_id=datacenter_id))
+
+    @staticmethod
     def formal_binding_active(env, row):
         if row.get('personal_formal_48g'):
             return (personal_formal_48g_enabled(env, row['project_id'])
@@ -865,6 +870,31 @@ class H3Queue:
         except Exception:
             instance = {}
         if formal:
+            try:
+                starting = (bool(row.get('personal_formal_48g'))
+                            and self.formal_starting(client, contract, iid, instance,
+                                                     datacenter_id=row.get('datacenter_id', 1)))
+            except Exception:
+                starting = False
+            if starting:
+                deadline = row.get('ready_deadline')
+                if not isinstance(deadline, (int, float)):
+                    deadline = time.time() + COMFY_READY_TIMEOUT_SEC
+                if time.time() >= deadline:
+                    status = str(instance.get('status') or '').lower()
+                    self.fail_unstarted(
+                        pipeline, row, client,
+                        f'H3 实例启动超时（{COMFY_READY_TIMEOUT_SEC} 秒，最后状态：{status or "未知"}）')
+                    return
+                self.update(row, phase='queued', status='queued', ready_deadline=deadline,
+                            current_step='等待 H3 实例启动完成')
+                return
+            if (row.get('personal_formal_48g') and instance.get('id') == iid and contract.accepts(instance)
+                    and str(instance.get('status') or '').lower() in {'error', 'failed', 'aborted'}):
+                self.fail_unstarted(
+                    pipeline, row, client,
+                    f'H3 实例启动失败：{str(instance.get("status") or "").lower()}')
+                return
             try:
                 reason = self.formal_blocker(client, contract, iid, instance, datacenter_id=row.get('datacenter_id', 1))
                 if not reason and (self.stop.is_set() or (admission_active and not admission_active())):

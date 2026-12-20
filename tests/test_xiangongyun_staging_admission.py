@@ -1026,6 +1026,7 @@ def test_personal_formal_auto_provision_creates_once_and_submits(setup, monkeypa
         formal_48g_stocked_datacenters = XiangongyunClient.formal_48g_stocked_datacenters
         is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
         is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+        is_formal_48g_starting_instance = XiangongyunClient.is_formal_48g_starting_instance
 
         def list_instances(self):
             return [dict(item) for item in state['instances']]
@@ -1091,6 +1092,123 @@ def test_personal_formal_auto_provision_creates_once_and_submits(setup, monkeypa
     assert status['capability']['personal_provisioning'] == {
         'available': False, 'reason': '已有可用实例'}
     assert [item['id'] for item in status['instances']] == ['new-gpu']
+
+
+def test_personal_formal_auto_provision_waits_for_async_start_then_reuses_warm_instance(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    state = {'deploy_calls': [], 'boot_calls': [], 'release_calls': []}
+
+    class Provider(XiangongyunClient):
+        def __init__(self):
+            self.instance = None
+
+        def list_instances(self):
+            return [dict(self.instance)] if self.instance else []
+
+        def get_instance(self, instance_id):
+            if self.instance and self.instance['id'] == instance_id:
+                return dict(self.instance)
+            return None
+
+        def list_gpus(self):
+            return [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48, price_per_hour=3.29,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])]
+
+        def get_balance(self):
+            return 10.0
+
+        def get_image_price_per_hour(self, image_id):
+            return 0.4
+
+        def deploy_instance(self, *, gpu_model, data_center_id=1, image_id=None, name=None):
+            state['deploy_calls'].append(name)
+            self.instance = dict(
+                id='async-gpu', name=name, status='deploying', gpu_model='RTX 4090 D 48G',
+                gpu_used=1, data_center_id=data_center_id, image_id=image_id, price_per_hour=3.69)
+            return 'async-gpu'
+
+        def boot_instance(self, instance_id, *, formal_48g=False):
+            state['boot_calls'].append(instance_id)
+
+        def wait_until_ready(self, instance_id, **kwargs):
+            return 'https://comfy.invalid'
+
+        def shutdown_release_gpu(self, instance_id, *, formal_48g=False):
+            assert (instance_id, formal_48g) == ('async-gpu', True)
+            state['release_calls'].append(instance_id)
+            self.instance['status'] = 'shutdown'
+            return {'success': True}
+
+    provider = Provider()
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    prompts = []
+
+    class ComfyFixture:
+        def __init__(self, endpoint, contract):
+            pass
+
+        def prepare(self, task, images):
+            return 'graph'
+
+        def submit(self, graph):
+            prompts.append(graph)
+            return 'prompt-async'
+
+        def result(self, receipt):
+            return 'mp4-async'
+
+        def download(self, descriptor, output):
+            output.write_bytes(descriptor.encode())
+
+    def writeback(project_id, task_id, *, h3_execute, h3_dimensions, **kwargs):
+        task = next(item for item in s.pipeline.get_script.return_value.video_tasks if item.id == task_id)
+        output = tmp_path / f'{task_id}.mp4'
+        h3_execute(task, output)
+        assert output.read_bytes() == b'mp4-async'
+        task.status = 'completed'
+        task.video_url = output.name
+
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', ComfyFixture)
+    s.pipeline.process_video_task.side_effect = writeback
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-async.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    payload = dict(
+        client_request_id='async-first', formal_mode='personal', auto_provision=True,
+        auto_shutdown=True, model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')],
+    )
+
+    response = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert state['deploy_calls'] == [provider.instance['name']]
+    batch_id = response.json()['batch_id']
+    row = s.app.state.h3_queue.get(batch_id)
+    assert row['requested_instance'] == 'async-gpu'
+    assert row['phase'] == 'queued'
+
+    resolve = lambda _: ('fixture', s.env.copy())
+    s.app.state.h3_queue.tick(s.pipeline, resolve)
+    waiting = s.app.state.h3_queue.get(batch_id)
+    assert waiting['phase'] == 'queued' and waiting['status'] == 'queued'
+    assert waiting['current_step'] == '等待 H3 实例启动完成'
+    assert state['boot_calls'] == []
+    assert prompts == []
+
+    provider.instance.update(status='running')
+    s.app.state.h3_queue.tick(s.pipeline, resolve)
+    assert state['boot_calls'] == []
+    assert prompts == ['graph']
+    assert s.app.state.h3_queue.get(batch_id)['reuse_warm'] is True
+    s.app.state.h3_queue.tick(s.pipeline, resolve)
+    assert s.app.state.h3_queue.get(batch_id)['release_status'] == 'released'
+    assert state['release_calls'] == ['async-gpu']
+    assert s.pipeline.get_script.return_value.video_tasks[0].status == 'completed'
 
 
 def test_personal_formal_auto_provision_uncertain_never_replays_create(setup, monkeypatch, tmp_path):
@@ -1160,6 +1278,7 @@ def test_personal_formal_auto_provision_uncertain_reconciles_created_instance(se
         formal_48g_stocked_datacenters = XiangongyunClient.formal_48g_stocked_datacenters
         is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
         is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+        is_formal_48g_starting_instance = XiangongyunClient.is_formal_48g_starting_instance
 
         def list_instances(self):
             return [dict(item) for item in state['instances']]

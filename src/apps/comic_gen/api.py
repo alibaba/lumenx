@@ -5300,7 +5300,8 @@ def _provision_personal_h3_instance(queue, client, env, actor_id, script_id, bat
                 or not contract.accepts(item)):
             return None
         if not (client.is_formal_48g_instance(item, datacenter_id=dc)
-                or client.is_formal_48g_stopped_instance(item, datacenter_id=dc)):
+                or client.is_formal_48g_stopped_instance(item, datacenter_id=dc)
+                or client.is_formal_48g_starting_instance(item, datacenter_id=dc)):
             return None
         return dc
 
@@ -6485,6 +6486,10 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                     blocker = "无法确认 H3 48G 实例位于已开放机房"
                 else:
                     blocker = queue.formal_blocker(client, contract, pilot, instance, datacenter_id=dc)
+                    if (blocker and provision and instance.get("id") == pilot
+                            and contract.accepts(instance)
+                            and client.is_formal_48g_starting_instance(instance, datacenter_id=dc)):
+                        blocker = None
                     if not blocker:
                         row["datacenter_id"] = dc
             elif formal_48g:

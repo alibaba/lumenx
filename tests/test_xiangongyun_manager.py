@@ -516,6 +516,22 @@ def test_is_formal_48g_instance_requires_running_exact_hardware(formal_48g_insta
     assert XiangongyunClient.is_formal_48g_instance(instance) is expected
 
 
+@pytest.mark.parametrize(("overrides", "expected"), [
+    ({"status": "deploying"}, True),
+    ({"status": "booting", "gpu_model": None, "gpu_used": None}, True),
+    ({"status": "starting", "data_center_id": None, "data_center_name": "浙江一区"}, True),
+    ({"status": "running"}, False),
+    ({"status": "shutdown"}, False),
+    ({"gpu_model": "RTX 4090 D 24G"}, False),
+    ({"gpu_used": 2}, False),
+    ({"gpu_used": True}, False),
+    ({"data_center_id": 2}, False),
+])
+def test_is_formal_48g_starting_instance_waits_for_provider_start(formal_48g_instance, overrides, expected):
+    instance = {**formal_48g_instance, **overrides}
+    assert XiangongyunClient.is_formal_48g_starting_instance(instance) is expected
+
+
 def test_formal_48g_release_does_not_follow_redirect(monkeypatch):
     client = XiangongyunClient("fixture", "https://provider.invalid")
     calls = []
