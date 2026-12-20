@@ -1034,3 +1034,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `874288`→`874643`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径且 `PromptConfig`/`UpdatePromptConfigRequest` 均包含 `analysis_model`，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证仅做静态哈希、离线假客户端检查、健康、OpenAPI、SQLite 只读查询与日志检查；未登录生产写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/` 四个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 TTS 音色预览错误诊断改进
+
+- 分支和基线为 `feature/skill-runtime-production` / `00e196c` 工作树。责任文件：`src/audio/tts.py`、`src/apps/comic_gen/audio.py`、`src/apps/comic_gen/api.py`、`tests/test_tts_error_messages.py`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 问题：生产 19:04-19:05 音色预览失败。日志显示首次请求 `voice=loongbella_v2`（CosyVoice）返回 DashScope `http_code: 44 error_name: Arrearage`（平台账户欠费/余额不足）；随后 `longxiu_v2`、`longnan_v2` 返回底层 WebSocket 连接已关闭错误，前端直接展示难以理解的 `WebSocket connection is not established...`。TTS 音色预览当前使用平台 `DASHSCOPE_API_KEY`，与用户 BYOK MiniMax 凭证无关。
+- 实现：新增 `describe_tts_error`，将 DashScope 欠费/余额不足、未开通模型、凭证失效、限流、超时与 WebSocket 连接失败转换为可操作且不泄露 `request_id` 的错误说明；`/voice/preview` 与逐句音频失败状态统一使用该说明，后端日志仍保留原始错误。
+- 验证：隔离后端回归 224 项通过（新增 TTS 错误映射与 `/voice/preview` 欠费响应测试，并回归 `test_tts_environment.py`、`test_tts_prepared_parameters.py`、`test_tts_sdk_parameters.py`、`test_dialogue_audio_parameters.py`、`test_dialogue_audio_state.py`、`test_voice_clone_commands.py`、`test_audio_generation_commands.py`）。测试使用假 `SpeechSynthesizer.call`，不调用真实 DashScope，不产生扣费。本次修复待部署生产。

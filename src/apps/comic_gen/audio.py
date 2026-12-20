@@ -5,7 +5,7 @@ from types import MappingProxyType
 from typing import Callable, Dict, Any, List, Optional
 from .models import StoryboardFrame, Character, GenerationStatus, DialogueAudioOptions
 from ...utils import get_logger
-from ...audio.tts import TTSProcessor, PreparedTTS
+from ...audio.tts import TTSProcessor, PreparedTTS, describe_tts_error
 from ...utils.json_storage import StorageError
 
 logger = get_logger(__name__)
@@ -282,7 +282,7 @@ class AudioGenerator:
         except Exception as e:
             logger.error(f"TTS generation failed for frame {frame.id}: {e}")
             frame.status = GenerationStatus.FAILED
-            frame.audio_error = f"TTS generation failed: {str(e)}"
+            frame.audio_error = f"TTS generation failed: {describe_tts_error(e)}"
 
         return frame
 

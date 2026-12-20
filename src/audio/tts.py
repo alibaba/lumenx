@@ -22,6 +22,55 @@ _MISSING = object()
 _DEFAULT_DASHSCOPE_WEBSOCKET_API_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
 
 
+def describe_tts_error(error: Exception) -> str:
+    """Translate provider failures into actionable, secret-free user guidance."""
+    raw = str(error) or error.__class__.__name__
+    lowered = raw.lower()
+    if (
+        'arrearage' in lowered
+        or 'account is in good standing' in lowered
+        or 'insufficient balance' in lowered
+        or 'insufficient_quota' in lowered
+        or '欠费' in raw
+    ):
+        return (
+            'DashScope 语音服务账户欠费或余额不足（Arrearage），'
+            '请为平台 DashScope 账户充值或更换有效的 DASHSCOPE_API_KEY 后重试。'
+        )
+    if (
+        'accessdenied.unpurchased' in lowered
+        or 'access to model denied' in lowered
+        or 'not eligible' in lowered
+        or 'not purchased' in lowered
+        or 'model_not_found' in lowered
+    ):
+        return '当前平台 DashScope 账户未开通或无权使用所选语音模型，请检查账号权限或更换语音模型后重试。'
+    if (
+        'invalidapikey' in lowered
+        or 'invalid api key' in lowered
+        or 'incorrect api key' in lowered
+        or 'unauthorized' in lowered
+        or 'authentication' in lowered
+        or 'http_code: 401' in lowered
+    ):
+        return '平台 DashScope API Key 无效或已过期，请更新有效的 DASHSCOPE_API_KEY 后重试。'
+    if 'websocket' in lowered and (
+        'not established' in lowered
+        or 'has been closed' in lowered
+        or 'could not established' in lowered
+        or 'connection' in lowered
+    ):
+        return (
+            'DashScope 语音合成连接失败，可能是平台账户欠费、凭证无效、所选语音模型未开通或网络异常，'
+            '请检查平台 DASHSCOPE_API_KEY 与账户状态后重试。'
+        )
+    if 'rate limit' in lowered or 'throttl' in lowered or 'too many requests' in lowered:
+        return 'DashScope 语音合成请求过于频繁，请稍后重试。'
+    if 'timeout' in lowered or 'timed out' in lowered:
+        return 'DashScope 语音合成超时，请稍后重试。'
+    return raw
+
+
 # Voice registry: key -> {model_id, name, gender, model}
 # model_id must match the model version (v2 voices for cosyvoice-v2, v3 for cosyvoice-v3-*)
 # Reference: https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list

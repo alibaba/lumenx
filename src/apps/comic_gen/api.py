@@ -7013,8 +7013,9 @@ def voice_preview(
                 family_override=family_override,
             )
         except Exception as e:
+            from ...audio.tts import describe_tts_error
             logger.error(f"[/voice/preview] TTS error voice={request.voice_id}: {e}")
-            raise HTTPException(status_code=500, detail=f"TTS generation failed: {e}")
+            raise HTTPException(status_code=500, detail=f"TTS generation failed: {describe_tts_error(e)}")
 
     # Static mount /files maps to output/, so the relative path under output/
     # becomes the URL path frontend can hit. signed_response wraps for OSS
