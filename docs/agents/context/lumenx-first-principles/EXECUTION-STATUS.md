@@ -1041,3 +1041,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：生产 19:04-19:05 音色预览失败。日志显示首次请求 `voice=loongbella_v2`（CosyVoice）返回 DashScope `http_code: 44 error_name: Arrearage`（平台账户欠费/余额不足）；随后 `longxiu_v2`、`longnan_v2` 返回底层 WebSocket 连接已关闭错误，前端直接展示难以理解的 `WebSocket connection is not established...`。TTS 音色预览当前使用平台 `DASHSCOPE_API_KEY`，与用户 BYOK MiniMax 凭证无关。
 - 实现：新增 `describe_tts_error`，将 DashScope 欠费/余额不足、未开通模型、凭证失效、限流、超时与 WebSocket 连接失败转换为可操作且不泄露 `request_id` 的错误说明；`/voice/preview` 与逐句音频失败状态统一使用该说明，后端日志仍保留原始错误。
 - 验证：隔离后端回归 224 项通过（新增 TTS 错误映射与 `/voice/preview` 欠费响应测试，并回归 `test_tts_environment.py`、`test_tts_prepared_parameters.py`、`test_tts_sdk_parameters.py`、`test_dialogue_audio_parameters.py`、`test_dialogue_audio_state.py`、`test_voice_clone_commands.py`、`test_audio_generation_commands.py`）。测试使用假 `SpeechSynthesizer.call`，不调用真实 DashScope，不产生扣费。本次修复待部署生产。
+
+## 2026-12-20 TTS 音色预览错误诊断改进生产部署
+
+- 部署提交：`c1ab353`（`feature/skill-runtime-production`，`fix: 音色预览 TTS 错误返回可操作说明`）。发布目录 `/www/server/yingban-tts-error-release-20261220T110815Z`，包含 `backend-before/` 三个后端文件与 `candidate/` 候选包。本次仅后端三文件变更，无数据库迁移、无前端静态变更，未改写项目数据与 H3 队列。
+- 后端：核对生产 `src/audio/tts.py`、`src/apps/comic_gen/audio.py`、`src/apps/comic_gen/api.py` 基线哈希与 `c1ab353` 父提交一致后原子替换，保留原属主/权限（`501:20 644`、`501:20 644`、`root:root 600`）；部署后 SHA-256 分别为 `6a1a2b27…`、`9edaebb2…`、`fa13ec9b…`，与候选一致。
+- 生产离线验证：使用生产 `.venv`、已部署模块与假 `SpeechSynthesizer.call` 离线调用 `/voice/preview`，模拟 DashScope `Arrearage` 时返回 500 且 detail 为 `TTS generation failed: DashScope 语音服务账户欠费或余额不足（Arrearage），请为平台 DashScope 账户充值或更换有效的 DASHSCOPE_API_KEY 后重试。`，不再暴露 `WebSocket connection...` 或 `request_id`；未调用真实 DashScope 或产生扣费。
+- 重启与读回：`lumenx.service` MainPID `874643`→`874886`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
+- 根因与运营动作：平台 DashScope 账户欠费（`Arrearage`）；音色预览固定使用平台 `DASHSCOPE_API_KEY`，用户 BYOK MiniMax 凭证不能用于 CosyVoice/Qwen3 TTS。需为平台 DashScope 账户充值或更换有余额且已开通语音模型的 `DASHSCOPE_API_KEY` 后，系统音色预览与逐句音频才能恢复合成。
+- 回滚方式：将 `backend-before/` 三个后端文件原子恢复至生产路径并重启 `lumenx.service`；本次未触发回滚。
