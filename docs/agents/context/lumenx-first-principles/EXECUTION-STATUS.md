@@ -823,3 +823,18 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 缺失任务/文件、无效视频、本地路径越界、远程 URL 与抽取工具不可用均逐镜降级并列出问题，不下载远程视频、不创建任务、不触发付费重拍。前端“镜头衔接”面板新增“证据帧审片（试验）”区域，按镜头展示证据帧、时间点、帧校验、来源视频与降级原因，并明确显示视觉模型未接入及无自动重拍。
 - 验证：`tests/test_shot_continuity.py` 12 项通过（新增合成视频抽帧与帧哈希校验、远程/缺失/损坏/抽取器不可用降级且无网络重拍、跨账号与匿名访问 404 用例）；前端 `ShotContinuityPanel.spec.tsx`、`StoryboardContinuityEntry.spec.tsx` 6 项通过，TypeScript 检查通过。未调用真实视觉模型、供应商或付费接口，未部署生产。
 - 已知边界：尚未接入视觉模型或评估画面语义；证据帧只覆盖本地已选视频，远程视频明确不抽取。是否接入视觉模型、人工审片记录持久化与真实样本质量评估留待下一轮决策。
+
+## 2026-12-20 证据帧审片试验生产部署
+
+- 部署提交：`7aff640`（`feature/skill-runtime-production`）。发布目录 `/www/server/yingban-evidence-release-20261220T080435Z`，包含 `backend-before/` 原 `api.py` 与 `continuity.py`、在线备份的 `platform.db`（970,752 字节）与 `.h3-scheduler.sqlite3`、`static-before/` 全量静态备份及候选包。未执行数据库迁移，未改写项目数据与队列。
+- 后端仅原子替换 `src/apps/comic_gen/api.py` 与 `continuity.py`，部署后线上 SHA-256 与 `7aff640` 候选一致。前端在 `7aff640` 独立工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件，入口资源校验 49 项通过，归档无 AppleDouble/DS_Store，解包后以 rsync 同步至 `/www/wwwroot/yingban.renban.net`。
+- 重启与读回：`lumenx.service` MainPID `870281`→`870669`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`，重启后日志无 traceback/exception/error。本机与公网 `/health` 正常（`studio_projects=26`）；OpenAPI 共 334 条路径，新增 `GET /projects/{script_id}/continuity/evidence` 已注册；公网 `/static/index.html` 返回 200，含证据帧审片标记的 chunk `/_next/static/chunks/5668.3a96c40c9a5844d8.js` 经 `/static/` 返回 200（833,305 字节），两者 SHA-256 与本地候选一致；未登录访问不存在项目的证据帧接口返回 404。部署前后 H3 批次均为 `completed=10`、`failed=2`，无在途批次。
+- 验证仅做只读健康、OpenAPI、静态哈希与队列计数检查；未登录生产工作区写入，未调用真实视觉模型、供应商、GPU 或付费接口。
+- 回滚方式：恢复 `backend-before/` 两个后端文件、将 `static-before/` 同步回站点根目录并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
+
+## 2026-12-20 剧本改写按任务选择模型
+
+- 分支和基线为 `feature/skill-runtime-production` / `7aff640` 工作树。责任文件：`frontend/src/components/modules/ScriptRewriteModal.tsx`、`frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx`、`frontend/messages/{zh,en}.json`、`src/apps/comic_gen/api.py`、`tests/test_script_rewrite_api.py`。
+- 剧本智能改写弹窗新增“本次任务模型”下拉框，默认“系统默认（自动选择）”，可按本次调用选择 `qwen3.7-plus`、`qwen3.6-plus`、`qwen3.6-flash` 或 `kimi-k2.6`，仅随当前请求的 `model` 字段提交，不写入项目或全局配置；结果区展示后端返回的实际选用模型。后端对模型名去空白并限制长度 128，空白模型回退到 `LLMAdapter` 默认模型。
+- 验证：隔离后端 `tests/test_script_rewrite_api.py` 6 项与 `tests/test_llm_environment.py` 11 项通过；前端 `ScriptRewriteModal.spec.tsx` 5 项通过，TypeScript 检查通过。未部署生产，未调用真实 LLM 或付费接口。
+- 已知边界：模型选择只改变调用模型名，不补齐缺失的 LLM API Key；当前线上出现“LLM 服务未配置或 API Key 缺失”时，仍需配置平台 LLM 凭证或启用匹配的个人 BYOK 凭证。`kimi-k2.6` 等非 DashScope 官方模型是否可用取决于实际配置的兼容端点。

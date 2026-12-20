@@ -1850,7 +1850,7 @@ class UpdateScriptTextRequest(BaseModel):
 class RewriteScriptRequest(BaseModel):
     script_text: str
     skill_prompt: str
-    model: Optional[str] = ""
+    model: Optional[str] = Field("", max_length=128)
 
 
 @router.put("/projects/{script_id}/text", response_model=Script)
@@ -1966,7 +1966,7 @@ async def _execute_script_rewrite(
         {"role": "user", "content": user_message},
     ]
 
-    model = request.model or adapter._get_default_model()
+    model = (request.model or "").strip() or adapter._get_default_model()
     try:
         # to_thread copies the request context, so the adapter keeps the caller's credentials.
         result = await asyncio.to_thread(

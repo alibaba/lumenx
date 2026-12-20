@@ -83,3 +83,37 @@ def test_project_scoped_script_rewrite_success(rewrite_client):
     assert response.status_code == 200
     runtime.get_script.assert_called_with("proj-1")
     assert response.json()["rewritten_text"] == "第1场 咖啡厅"
+
+
+def test_project_scoped_script_rewrite_forwards_selected_model(rewrite_client):
+    _, client = rewrite_client
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_configured", True), \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat", return_value="改写结果") as chat:
+        response = client.post(
+            "/projects/proj-1/rewrite_script",
+            json={
+                "script_text": "原稿",
+                "skill_prompt": "指令",
+                "model": "  qwen3.6-flash  ",
+            },
+        )
+    assert response.status_code == 200
+    assert chat.call_args.kwargs["model"] == "qwen3.6-flash"
+    assert response.json()["model"] == "qwen3.6-flash"
+
+
+def test_script_rewrite_blank_model_falls_back_to_default(rewrite_client):
+    _, client = rewrite_client
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_configured", True), \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat", return_value="改写结果") as chat:
+        response = client.post(
+            "/script/rewrite",
+            json={
+                "script_text": "原稿",
+                "skill_prompt": "指令",
+                "model": "   ",
+            },
+        )
+    assert response.status_code == 200
+    assert chat.call_args.kwargs["model"] == "qwen3.7-plus"
+    assert response.json()["model"] == "qwen3.7-plus"

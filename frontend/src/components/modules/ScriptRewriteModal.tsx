@@ -16,6 +16,7 @@ import {
     Clapperboard,
     Video,
     SlidersHorizontal,
+    Cpu,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
@@ -29,6 +30,19 @@ export interface RewriteSkill {
     icon: typeof Wand2;
     prompt: string;
 }
+
+export interface RewriteModelOption {
+    id: string;
+    label: string;
+}
+
+export const REWRITE_MODEL_OPTIONS: RewriteModelOption[] = [
+    { id: "", label: "系统默认（自动选择）" },
+    { id: "qwen3.7-plus", label: "qwen3.7-plus · 通义千问 3.7 Plus（最新）" },
+    { id: "qwen3.6-plus", label: "qwen3.6-plus · 通义千问 3.6 Plus" },
+    { id: "qwen3.6-flash", label: "qwen3.6-flash · 通义千问 3.6 Flash（更快）" },
+    { id: "kimi-k2.6", label: "kimi-k2.6 · Moonshot Kimi K2.6" },
+];
 
 export const PRESET_REWRITE_SKILLS: RewriteSkill[] = [
     {
@@ -120,6 +134,8 @@ export default function ScriptRewriteModal({
     const t = useTranslations("script");
     const [selectedSkillId, setSelectedSkillId] = useState<string>(PRESET_REWRITE_SKILLS[0].id);
     const [editedPrompt, setEditedPrompt] = useState<string>(PRESET_REWRITE_SKILLS[0].prompt);
+    const [selectedModel, setSelectedModel] = useState<string>("");
+    const [usedModel, setUsedModel] = useState<string>("");
     const [isRewriting, setIsRewriting] = useState(false);
     const [rewrittenText, setRewrittenText] = useState<string>("");
     const [copied, setCopied] = useState(false);
@@ -154,10 +170,13 @@ export default function ScriptRewriteModal({
 
         setIsRewriting(true);
         setErrorMsg(null);
+        setUsedModel("");
         try {
-            const res = await api.rewriteScript(projectId, scriptText, editedPrompt);
+            const modelOverride = selectedModel.trim() || undefined;
+            const res = await api.rewriteScript(projectId, scriptText, editedPrompt, modelOverride);
             if (res && res.rewritten_text) {
                 setRewrittenText(res.rewritten_text);
+                setUsedModel(typeof res.model === "string" && res.model.trim() ? res.model.trim() : (modelOverride || ""));
                 toast.success("AI 改写完成！请在下方预览并采纳");
             } else {
                 throw new Error("返回改写内容为空");
@@ -332,6 +351,42 @@ export default function ScriptRewriteModal({
                             </div>
                         </div>
 
+                        {/* Section 2b: Per-task model selection */}
+                        <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-3">
+                                <label
+                                    htmlFor="rewrite-model-select"
+                                    className="text-xs font-semibold text-text-primary uppercase tracking-wider flex items-center gap-1.5"
+                                >
+                                    <Cpu size={13} className="text-primary" />
+                                    <span>{t("rewriteModelLabel") || "本次任务模型"}</span>
+                                </label>
+                                <span className="text-[0.7rem] text-text-muted">
+                                    {t("rewriteModelScopeHint") || "仅对本次改写生效，不修改全局配置"}
+                                </span>
+                            </div>
+                            <select
+                                id="rewrite-model-select"
+                                data-testid="rewrite-model-select"
+                                value={selectedModel}
+                                onChange={(e) => setSelectedModel(e.target.value)}
+                                disabled={isRewriting}
+                                className="w-full rounded-xl border border-glass-border bg-black/25 px-3 py-2 text-xs text-text-secondary focus:border-primary/60 focus:outline-none disabled:opacity-60"
+                            >
+                                {REWRITE_MODEL_OPTIONS.map((option) => (
+                                    <option key={option.id || "default"} value={option.id}>
+                                        {option.id === ""
+                                            ? (t("rewriteModelDefault") || option.label)
+                                            : option.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <p className="text-[0.7rem] text-text-muted leading-relaxed">
+                                {t("rewriteModelHint") ||
+                                    "模型可用性取决于当前 LLM 服务配置；切换模型不会补齐缺失的 API Key。"}
+                            </p>
+                        </div>
+
                         {/* Error Message */}
                         {errorMsg && (
                             <div className="p-3 rounded-xl bg-status-failed/10 border border-status-failed/30 text-xs text-status-failed-fg">
@@ -350,6 +405,14 @@ export default function ScriptRewriteModal({
                                         <span className="rounded-full bg-emerald-500/15 border border-emerald-500/25 px-2 py-0.5 text-[0.7rem] text-emerald-400 font-mono">
                                             {scriptText?.length || 0} 字 → {rewrittenText.length} 字
                                         </span>
+                                        {usedModel && (
+                                            <span
+                                                data-testid="rewrite-used-model"
+                                                className="rounded-full bg-primary/10 border border-primary/25 px-2 py-0.5 text-[0.7rem] text-primary font-mono"
+                                            >
+                                                {t("rewriteModelUsed", { model: usedModel }) || `本次使用模型：${usedModel}`}
+                                            </span>
+                                        )}
                                     </div>
                                     <button
                                         type="button"

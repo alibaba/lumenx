@@ -13,14 +13,15 @@ describe('ScriptRewriteModal', () => {
         requests = [];
         originalAdapter = axios.defaults.adapter;
         const adapter: AxiosAdapter = async (config) => {
+            const body = config.data ? JSON.parse(config.data) : {};
             requests.push({
                 url: config.url,
-                body: config.data ? JSON.parse(config.data) : {},
+                body,
             });
             return {
                 data: {
                     rewritten_text: '第1场 咖啡馆 日 外\n阳光透过玻璃窗洒在桌面上。\n小猫端坐桌前，好奇地眨着眼睛。',
-                    model: 'qwen3.6-plus',
+                    model: typeof body.model === 'string' && body.model ? body.model : 'qwen3.7-plus',
                 },
                 status: 200,
                 statusText: '200',
@@ -131,6 +132,36 @@ describe('ScriptRewriteModal', () => {
             skill_prompt: PRESET_REWRITE_SKILLS[0].prompt,
             model: undefined,
         });
+    });
+
+    it('sends a per-task model override and shows the model used', async () => {
+        renderWithIntl(
+            <ScriptRewriteModal
+                isOpen={true}
+                scriptText="一只猫在探店咖啡馆"
+                projectId="proj-model"
+                onClose={vi.fn()}
+                onApply={vi.fn()}
+            />
+        );
+
+        const modelSelect = screen.getByTestId('rewrite-model-select') as HTMLSelectElement;
+        expect(modelSelect.value).toBe('');
+        fireEvent.change(modelSelect, { target: { value: 'qwen3.6-flash' } });
+        expect(modelSelect.value).toBe('qwen3.6-flash');
+
+        fireEvent.click(screen.getByRole('button', { name: 'start-rewrite' }));
+
+        await waitFor(() => {
+            expect(requests.length).toBe(1);
+        });
+        expect(requests[0].body).toEqual({
+            script_text: '一只猫在探店咖啡馆',
+            skill_prompt: PRESET_REWRITE_SKILLS[0].prompt,
+            model: 'qwen3.6-flash',
+        });
+
+        expect(await screen.findByText('本次使用模型：qwen3.6-flash')).toBeTruthy();
     });
 
     it('formats timeout error into user-friendly message', async () => {
