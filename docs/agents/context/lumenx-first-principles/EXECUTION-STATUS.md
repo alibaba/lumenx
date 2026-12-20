@@ -792,3 +792,9 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - GPT Image 2 平台通道缺口：生产 `data/config.json` 中 `MULEROUTER_API_KEY` 与 `MULERUN_TOKEN` 均为空，`MULEROUTER_SITE`/`MULEROUTER_BASE_URL` 使用默认 `mulerouter`/官方地址；`mulerun` CLI 可执行文件在服务 PATH 中存在，但未验证登录态或真实供应商调用。即使补齐媒体单价，平台 GPT Image 2 仍需补齐平台供应商凭证/通道后才能真实执行。
 - H3 配置现状：`XIANGONGYUN_H3_COMFYUI_FORMAL_48G_ENABLED=1`、`PERSONAL_ENABLED=1`，已配置固定 `PROJECT`、`ACTOR` 和单个 `INSTANCE`，`PILOT_ENABLED=0`；未配置 `INSTANCES` 实例池、`MAX_CONCURRENCY`、`WARM_IDLE_SEC`，因此当前为单实例、并发上限 1、保温默认 600 秒；如需 5 路并发仍需运营准备并配置 5 个实例池。`XIANGONGYUN_H3_BATCH_PROTOCOL` 与 `XIANGONGYUN_H3_ENDPOINT` 未在运行时配置中显式设置。
 - 结论：05/06 部署后的静态资源、健康检查、任务中心路由合同和分镜参考图热修复均通过只读验收；上线商业闭环剩余配置集中在支付宝商户参数、GPT Image 2 平台凭证/通道及 `mulerouter` 图片积分单价，H3 当前保持单实例可用。真实付费灰度仍需单独授权。
+
+## 2026-12-20 历史视频任务素材摘要缺口只读盘点
+
+- 方式：只读加载生产 `data/output/projects.json` 与 `series.json` 聚合计数字段，不输出项目 ID、标题、提示词、素材地址或用户内容，不写入任何文件、数据库或队列。
+- 盘点结果：共 25 个项目，其中 16 个项目含视频任务；`video_tasks` 共 75 条（`failed` 58、`completed` 16、`needs_confirmation` 1）。75 条均无 `reference_media_digests`，其中 16 条已完成任务全部缺少摘要；分镜当前选中 `selected_video_id` 共 11 处，对应任务全部缺少摘要；`final_take_id` 为 0；无导入视频任务；按模型粗分含 `h3`/`seedance`/`xiangongyun` 的任务 41 条、其他 34 条。1 个系列项目无独立视频任务。
+- 结论：全部存量已完成/已选用视频都属于“缺少素材版本证据”的旧结果，按当前预检规则不会自动复用；用户在旧项目中选择这些镜头提交正式 H3 批次时会出现 `reuse_evidence="missing"` 提示，保留旧版本需取消选择该镜头，重拍则保持选中并按新请求生成。未尝试用当前参考图回填摘要，避免参考图变更后把旧结果误标为可复用；历史数据保持原样。
