@@ -238,7 +238,8 @@ describe('ScriptRewriteModal', () => {
             const hint = screen.getByTestId('rewrite-byok-minimax-hint');
             expect(hint.textContent).toContain('BYOK');
             expect(hint.textContent).toContain('平台积分');
-            expect(screen.getByRole('button', { name: '前往算力设置' })).toBeTruthy();
+            expect(hint.className).toContain('text-status-processing-fg');
+            expect(screen.getByRole('button', { name: '前往算力设置' }).className).toContain('text-status-processing-fg');
 
             fireEvent.change(modelSelect, { target: { value: 'qwen3.6-flash' } });
             expect(screen.queryByTestId('rewrite-byok-minimax-hint')).toBeNull();

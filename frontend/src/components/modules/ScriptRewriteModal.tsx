@@ -403,7 +403,7 @@ export default function ScriptRewriteModal({
                             {selectedModelIsMinimax && billingMode === "byok" && (
                                 <div
                                     data-testid="rewrite-byok-minimax-hint"
-                                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.7rem] text-amber-300 leading-relaxed flex items-start justify-between gap-3"
+                                    className="rounded-lg border border-status-processing-border bg-status-processing-bg px-3 py-2 text-[0.7rem] text-status-processing-fg leading-relaxed flex items-start justify-between gap-3"
                                 >
                                     <span>
                                         {t("rewriteByokMinimaxHint") ||
@@ -415,7 +415,7 @@ export default function ScriptRewriteModal({
                                             onClose();
                                             window.location.hash = "#/platform?section=compute";
                                         }}
-                                        className="shrink-0 rounded-md border border-amber-500/40 px-2 py-0.5 text-[0.7rem] font-medium text-amber-200 hover:bg-amber-500/15 transition-colors"
+                                        className="shrink-0 rounded-md border border-status-processing-border px-2 py-0.5 text-[0.7rem] font-medium text-status-processing-fg hover:bg-status-processing-bg transition-colors"
                                     >
                                         {t("rewriteGoComputeSettings") || "前往算力设置"}
                                     </button>

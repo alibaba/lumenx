@@ -936,3 +936,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `872814`→`873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 验证仅做健康、OpenAPI、静态哈希/公网 200、SQLite 只读查询与日志检查；未登录生产写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/src/apps/platform/api.py`、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 剧本改写 BYOK 提示文字对比度修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `19be577` 工作树。责任文件：`frontend/src/components/modules/ScriptRewriteModal.tsx`、`frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx` 与测试矩阵。
+- 问题：BYOK 模式下选择 MiniMax 模型时的提示条使用固定 `text-amber-300` / `text-amber-200` 浅黄色文字与浅琥珀背景，亮色主题下对比度不足，用户反馈字体颜色看不清。
+- 实现：提示条与「前往算力设置」按钮改用主题语义色 `text-status-processing-fg`、`border-status-processing-border`、`bg-status-processing-bg`，在亮色和暗色主题下分别使用高对比度前景色；保留原有文案与跳转行为。
+- 验证：`ScriptRewriteModal.spec.tsx` 8 项通过（新增提示与按钮语义前景色断言），TypeScript 检查通过。本次为纯前端样式修复，待部署静态资源。
