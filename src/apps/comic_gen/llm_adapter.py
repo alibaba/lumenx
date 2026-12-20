@@ -139,13 +139,22 @@ class LLMAdapter:
             expected_provider = self._credential_provider(self.provider)
             selected_providers = [str(item.get("provider")) for item in credentials if item.get("provider")]
             selected_provider = "、".join(selected_providers)
+            model_label = (model or "").strip() or "所选模型"
             if credentials and selected_provider and expected_provider not in selected_providers:
                 return (
-                    f"当前算力来源为个人凭证（BYOK，{selected_provider}），与所选模型所需供应商 {expected_provider} 不匹配；"
+                    f"当前算力来源为个人凭证（BYOK，{selected_provider}），与{model_label}所需供应商 {expected_provider} 不匹配；"
                     "请在「算力中心 → 算力与凭证」启用对应凭证，或切换为平台积分后重试。"
                 )
-            return "当前算力来源为个人凭证（BYOK），所选模型需要对应的有效个人凭证；请在「算力中心 → 算力与凭证」重新启用凭证，或切换为平台积分后重试。"
-        return "LLM 服务未配置或 API Key 缺失"
+            return (
+                f"当前算力来源为个人凭证（BYOK），{model_label}需要对应的有效个人凭证；"
+                "请在「算力中心 → 算力与凭证」重新启用凭证，或切换为平台积分后重试。"
+            )
+        if self.provider == "openai":
+            return "平台未配置 OpenAI API Key（OPENAI_API_KEY）；请管理员在管理后台「供应商凭证（平台）」配置 OpenAI Key。"
+        return (
+            "平台未配置 DashScope API Key（DASHSCOPE_API_KEY）；请管理员在管理后台「供应商凭证（平台）」"
+            "配置 DashScope Key，或选择已配置凭证的 MiniMax 模型后重试。"
+        )
 
     def _get_client(self):
         """Never cache a request-bound credential on the shared adapter."""

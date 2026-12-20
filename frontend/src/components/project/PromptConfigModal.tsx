@@ -265,6 +265,7 @@ export default function PromptConfigModal({ isOpen, onClose }: PromptConfigModal
                                         </p>
                                     </div>
                                     <select
+                                        data-testid="prompt-polish-model"
                                         value={config.polish_model || "qwen3.7-plus"}
                                         onChange={(e) => setConfig(prev => ({ ...prev, polish_model: e.target.value }))}
                                         className="w-full bg-surface border border-glass-border rounded-lg px-3 py-2 text-sm text-foreground focus:outline-none focus:border-purple-500/50"

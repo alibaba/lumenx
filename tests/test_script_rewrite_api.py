@@ -87,7 +87,7 @@ def test_project_scoped_script_rewrite_success(rewrite_client):
 
 def test_project_scoped_script_rewrite_forwards_selected_model(rewrite_client):
     _, client = rewrite_client
-    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_configured", True), \
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_model_configured", return_value=True), \
          patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat", return_value="改写结果") as chat:
         response = client.post(
             "/projects/proj-1/rewrite_script",
@@ -201,3 +201,57 @@ def test_script_rewrite_byok_mismatched_credential_explains_how_to_fix():
     assert "BYOK" in detail
     assert "dashscope" in detail
     assert "平台积分" in detail
+
+
+def test_script_rewrite_byok_explicit_dashscope_model_reports_provider_mismatch():
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+    from src.core.provider_credentials import bind_provider_credential, reset_provider_credential
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def bind_byok_minimax(request, call_next):
+        billing_token = bind_compute_billing({"mode": "byok"})
+        credential_token = bind_provider_credential({"provider": "minimax", "secret": "minimax-key"})
+        try:
+            return await call_next(request)
+        finally:
+            reset_provider_credential(credential_token)
+            reset_compute_billing(billing_token)
+
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        response = client.post(
+            "/script/rewrite",
+            json={"script_text": "原稿", "skill_prompt": "指令", "model": "qwen3.6-flash"},
+        )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "BYOK" in detail and "minimax" in detail and "dashscope" in detail
+    assert "qwen3.6-flash" in detail
+
+
+def test_script_rewrite_platform_missing_dashscope_key_is_explicit(rewrite_client):
+    from src.core.compute_billing import bind_compute_billing, reset_compute_billing
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def bind_platform(request, call_next):
+        token = bind_compute_billing({"mode": "platform_credits"})
+        try:
+            return await call_next(request)
+        finally:
+            reset_compute_billing(token)
+
+    app.include_router(api.router)
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter._provider_configured", return_value=False), \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat") as chat:
+        with TestClient(app) as client:
+            response = client.post(
+                "/script/rewrite",
+                json={"script_text": "原稿", "skill_prompt": "指令", "model": "qwen3.6-flash"},
+            )
+    assert response.status_code == 502
+    assert "DASHSCOPE_API_KEY" in response.json()["detail"]
+    chat.assert_not_called()

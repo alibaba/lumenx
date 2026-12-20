@@ -1957,7 +1957,10 @@ async def _execute_script_rewrite(
     env = getattr(http_request.app.state, "runtime_environment", None)
     adapter = LLMAdapter(env=env.snapshot() if env else None)
     requested_model = (request.model or "").strip()
-    if requested_model and adapter.is_minimax_model(requested_model):
+    if requested_model:
+        # Always validate the explicitly selected model against its provider.
+        # is_configured may be true via BYOK MiniMax default routing even when
+        # the caller selected a DashScope model without a DashScope credential.
         if not adapter.is_model_configured(requested_model):
             raise HTTPException(status_code=502, detail=adapter.missing_credential_detail(requested_model))
     elif not adapter.is_configured:
@@ -6837,7 +6840,8 @@ class UpdatePromptConfigRequest(BaseModel):
     entity_extraction: str = ""
     style_analysis: str = ""
     storyboard_extraction: str = ""
-    analysis_model: str = Field("", max_length=128)
+    polish_model: Optional[str] = Field(None, max_length=128)
+    analysis_model: Optional[str] = Field(None, max_length=128)
 
 
 @router.get("/projects/{script_id}/prompt_config")
@@ -6873,7 +6877,7 @@ def update_prompt_config(script_id: str, request: UpdatePromptConfigRequest,
 ):
     """Updates project custom prompt configuration. Empty string = use system default."""
     try:
-        script = pipeline.update_prompt_config(script_id, request.model_dump())
+        script = pipeline.update_prompt_config(script_id, request.model_dump(exclude_none=True))
         return {"prompt_config": script.prompt_config.model_dump(), "revision": script.revision}
     except ValueError as exc:
         raise _setting_http_error(exc) from exc

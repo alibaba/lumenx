@@ -215,6 +215,37 @@ def test_prompt_http_replacement_preserves_polish_model(runtime):
         assert value["polish_model"] == "custom-polish"
 
 
+def test_prompt_http_updates_selected_models_and_preserves_when_omitted(runtime):
+    runtime.scripts["p"].prompt_config.polish_model = "old-polish"
+    runtime.scripts["p"].prompt_config.analysis_model = "old-analysis"
+    runtime._save_data()
+    app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
+    payload = {
+        "storyboard_polish": "new",
+        "video_polish": "",
+        "r2v_polish": "",
+        "entity_extraction": "",
+        "style_analysis": "",
+        "storyboard_extraction": "",
+        "polish_model": "qwen3.6-flash",
+        "analysis_model": "DeepSeek-Flash",
+    }
+    with TestClient(app) as client:
+        response = client.put("/projects/p/prompt_config", json=payload)
+        assert response.status_code == 200, response.text
+        value = response.json()["prompt_config"]
+        assert value["polish_model"] == "qwen3.6-flash"
+        assert value["analysis_model"] == "DeepSeek-Flash"
+        assert runtime.scripts["p"].prompt_config.polish_model == "qwen3.6-flash"
+        assert runtime.scripts["p"].prompt_config.analysis_model == "DeepSeek-Flash"
+
+        partial = client.put("/projects/p/prompt_config", json={"storyboard_polish": "partial"})
+        assert partial.status_code == 200, partial.text
+        value = partial.json()["prompt_config"]
+        assert value["polish_model"] == "qwen3.6-flash"
+        assert value["analysis_model"] == "DeepSeek-Flash"
+
+
 @pytest.mark.parametrize("kind", ["character", "scene", "prop"])
 def test_series_create_http_retains_requested_shape_and_sheet(runtime, kind):
     import json

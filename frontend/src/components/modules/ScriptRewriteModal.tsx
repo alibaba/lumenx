@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
-import { getBillingMode, getCredentialRef, type BillingMode } from "@/lib/computePreference";
+import { getBillingMode, getCredentialMap, type BillingMode } from "@/lib/computePreference";
 import { toast } from "@/store/toastStore";
 
 export interface RewriteSkill {
@@ -148,13 +148,16 @@ export default function ScriptRewriteModal({
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [billingMode, setBillingMode] = useState<BillingMode>("platform_credits");
     const [hasMinimaxCredential, setHasMinimaxCredential] = useState(false);
+    const [enabledCredentialProviders, setEnabledCredentialProviders] = useState<string[]>([]);
     const selectedModelIsMinimax = selectedModel.startsWith("MiniMax-") || selectedModel === "DeepSeek-Flash";
     const showByokMinimaxHint = selectedModelIsMinimax && billingMode === "byok" && !hasMinimaxCredential;
 
     useEffect(() => {
         if (isOpen) {
+            const credentialMap = getCredentialMap();
             setBillingMode(getBillingMode());
-            setHasMinimaxCredential(Boolean(getCredentialRef("minimax")));
+            setHasMinimaxCredential(Boolean(credentialMap.minimax));
+            setEnabledCredentialProviders(Object.keys(credentialMap));
         }
     }, [isOpen]);
 
@@ -411,6 +414,9 @@ export default function ScriptRewriteModal({
                                     className="rounded-lg border border-status-processing-border bg-status-processing-bg px-3 py-2 text-[0.7rem] text-status-processing-fg leading-relaxed flex items-start justify-between gap-3"
                                 >
                                     <span>
+                                        {enabledCredentialProviders.length > 0 && (
+                                            <>当前已启用个人凭证：{enabledCredentialProviders.join("、")}。</>
+                                        )}
                                         {t("rewriteByokMinimaxHint") ||
                                             "当前算力来源为个人凭证（BYOK）。MiniMax 模型需要 MiniMax 个人凭证；可在「算力中心 → 算力与凭证」选择 MiniMax 凭证，或切换为平台积分后重试。"}
                                     </span>

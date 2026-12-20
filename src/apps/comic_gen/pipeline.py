@@ -2636,16 +2636,24 @@ class ComicGenPipeline:
             return self.read_committed_script(script_id)
 
     def update_prompt_config(self, script_id: str, prompts: Dict[str, str]) -> Script:
-        """Replace editable prompt/model fields, retaining the separately selected polish model."""
+        """Replace editable prompt/model fields; omitted model fields retain their saved values."""
         with self._save_lock:
             self.assert_storage_available()
             script = self.scripts.get(script_id)
             if script is None:
                 raise ValueError("Script not found")
-            fields = {"storyboard_polish", "video_polish", "r2v_polish", "entity_extraction", "style_analysis", "storyboard_extraction", "analysis_model"}
+            fields = {
+                "storyboard_polish", "video_polish", "r2v_polish", "entity_extraction",
+                "style_analysis", "storyboard_extraction", "polish_model", "analysis_model",
+            }
             if set(prompts) - fields:
                 raise ValueError("Unknown editable prompt field")
-            candidate = PromptConfig(**deepcopy(prompts), polish_model=script.prompt_config.polish_model)
+            values = deepcopy(prompts)
+            for field in ("polish_model", "analysis_model"):
+                if values.get(field) is None:
+                    values.pop(field, None)
+                    values[field] = getattr(script.prompt_config, field)
+            candidate = PromptConfig(**values)
             _validate_setting_value(candidate)
             script.prompt_config = candidate
             self._save_data()

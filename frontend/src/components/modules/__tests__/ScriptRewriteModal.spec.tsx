@@ -222,7 +222,7 @@ describe('ScriptRewriteModal', () => {
     });
 
     it('warns when a MiniMax model is selected in BYOK mode and clears warning when switching models', () => {
-        window.localStorage.setItem('lumenx_billing_mode', 'byok');
+        saveComputePreference('byok', 'dash-ref', 'dashscope');
         try {
             renderWithIntl(
                 <ScriptRewriteModal
@@ -239,6 +239,7 @@ describe('ScriptRewriteModal', () => {
             const hint = screen.getByTestId('rewrite-byok-minimax-hint');
             expect(hint.textContent).toContain('BYOK');
             expect(hint.textContent).toContain('平台积分');
+            expect(hint.textContent).toContain('当前已启用个人凭证：dashscope');
             expect(hint.className).toContain('text-status-processing-fg');
             expect(screen.getByRole('button', { name: '前往算力设置' }).className).toContain('text-status-processing-fg');
 
