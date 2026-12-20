@@ -519,3 +519,62 @@ it('asks for a manual choice when an old result lacks media version evidence', a
         items: [expect.objectContaining({ frame_id: 'a' })],
     })));
 });
+
+it('confirms personal instance creation and submits auto_provision without an instance id', async () => {
+    const preview = vi.spyOn(api, 'previewXiangongyunBatch').mockResolvedValue({
+        ...formalPreview,
+        formal_mode: 'personal',
+        auto_provision: true,
+        billing: {
+            ...formalPreview.billing,
+            note: '确认后将按所选机房和 GPU 创建一台 H3 实例，并按仙宫云实际使用计费。',
+        },
+    });
+    vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
+        ...formalStatus,
+        instances: [],
+        capability: {
+            ...formalStatus.capability,
+            personal_formal_48g: true,
+            admission_open: false,
+            reservation_blocked: false,
+            pilot_blocker: '未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交',
+            personal_provisioning: {
+                available: true,
+                gpu_model: 'NVIDIA GeForce RTX 4090 D 48G',
+                image_id: '4750495f-12bf-4bd7-93f4-f05b20dcbb77',
+                auto_shutdown: true,
+                data_center_id: 1,
+                data_center_name: '浙江一区',
+                price_per_hour: 3.29,
+                balance: 10,
+            },
+        },
+    });
+    const submit = vi.spyOn(api, 'batchGenerateXiangongyun').mockResolvedValue(formalResponse);
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} accountId="new-user" />);
+    const group = await screen.findByRole('group', { name: 'H3 实例创建确认' });
+    expect(group).toHaveTextContent('NVIDIA GeForce RTX 4090 D 48G');
+    expect(group).toHaveTextContent('浙江一区');
+    expect(group).toHaveTextContent('约 ¥3.29/小时');
+    expect(group).toHaveTextContent('当前余额 ¥10.00');
+    expect(screen.getByText(/可创建实例/)).toBeVisible();
+    expect(screen.queryByText('未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交')).toBeNull();
+    const confirm = screen.getByRole('checkbox', { name: /我确认创建 H3 实例并承担仙宫云实际费用/ });
+    const button = screen.getByRole('button', { name: /创建实例并提交 H3 48G 批次/ });
+    expect(button).toBeDisabled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(preview).toHaveBeenLastCalledWith('formal-p', expect.objectContaining({
+        formal_mode: 'personal',
+        auto_provision: true,
+    })));
+    fireEvent.click(button);
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith('formal-p', expect.objectContaining({
+        formal_mode: 'personal',
+        auto_provision: true,
+        auto_shutdown: true,
+        client_request_id: expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i),
+    })));
+    expect(submit.mock.calls[0][1]).not.toHaveProperty('instance_id');
+});

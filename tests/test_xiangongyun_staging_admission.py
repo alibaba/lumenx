@@ -976,6 +976,275 @@ def test_personal_formal_status_explains_reserved_and_mismatched_instances(setup
     )
 
 
+def test_personal_formal_status_offers_instance_creation_for_empty_account(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    provider = SimpleNamespace(
+        list_instances=lambda: [],
+        list_gpus=lambda: [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48,
+                                price_per_hour=3.29,
+                                data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])],
+        get_balance=lambda: 10.0,
+        formal_48g_provision_offer=lambda datacenters: (
+            dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
+                 data_center_name='浙江一区', price_per_hour=3.29)
+            if 1 in datacenters else None),
+    )
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-offer.sqlite3')
+    response = TestClient(s.app).get('/projects/p/xiangongyun/status',
+                                     headers={'Authorization': 'Bearer actor'})
+    assert response.status_code == 200, response.text
+    capability = response.json()['capability']
+    assert capability['personal_provisioning'] == {
+        'available': True, 'gpu_model': 'NVIDIA GeForce RTX 4090 D 48G',
+        'image_id': batch_contract(s.env, selected='comfyui')[1].image_id,
+        'auto_shutdown': True, 'data_center_id': 1, 'data_center_name': '浙江一区',
+        'price_per_hour': 3.29, 'balance': 10.0,
+    }
+    assert capability['admission_open'] is False
+    assert capability['pilot_blocker'] == '未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交'
+
+
+def test_personal_formal_auto_provision_creates_once_and_submits(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    state = {'instances': [], 'deploy_calls': []}
+    gpus = [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48, price_per_hour=3.29,
+                 data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])]
+
+    class Provider:
+        formal_datacenter_id = staticmethod(XiangongyunClient.formal_datacenter_id)
+        formal_48g_preflight = XiangongyunClient.formal_48g_preflight
+        formal_48g_stock_blocker = XiangongyunClient.formal_48g_stock_blocker
+        formal_48g_stocked_datacenters = XiangongyunClient.formal_48g_stocked_datacenters
+        is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+        is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+
+        def list_instances(self):
+            return [dict(item) for item in state['instances']]
+
+        def get_instance(self, instance_id):
+            return next((item for item in state['instances'] if item['id'] == instance_id), None)
+
+        def list_gpus(self):
+            return gpus
+
+        def get_balance(self):
+            return 10.0
+
+        def formal_48g_provision_offer(self, datacenters):
+            return (dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
+                         data_center_name='浙江一区', price_per_hour=3.29)
+                    if 1 in datacenters else None)
+
+        def deploy_instance(self, *, gpu_model, data_center_id=1, image_id=None, name=None):
+            state['deploy_calls'].append(name)
+            state['instances'].append(dict(
+                id='new-gpu', name=name, status='shutdown', gpu_model='RTX 4090 D 48G',
+                gpu_used=1, data_center_id=data_center_id, image_id=image_id, price_per_hour=3.29))
+            return 'new-gpu'
+
+    provider = Provider()
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-create.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    payload = dict(
+        client_request_id='new-user-first', formal_mode='personal', auto_provision=True,
+        auto_shutdown=True, model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')],
+    )
+    preview = client.post('/projects/p/xiangongyun/batch_preview', headers=headers, json=payload)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['can_submit'] is True
+    assert preview.json()['auto_provision'] is True
+    assert preview.json()['items'][0]['reference_count'] == 1
+    assert state['deploy_calls'] == []
+
+    first = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert first.status_code == 200, first.text
+    batch_id = first.json()['batch_id']
+    row = s.app.state.h3_queue.get(batch_id)
+    assert row['requested_instance'] == 'new-gpu'
+    assert row['datacenter_id'] == 1
+    assert row['personal_formal_48g'] is True
+    assert len(state['deploy_calls']) == 1
+
+    replay = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['batch_id'] == batch_id
+    assert len(state['deploy_calls']) == 1
+
+    s.app.state.h3_queue.update(row, phase='done', status='completed', release_status='released')
+    status = client.get('/projects/p/xiangongyun/status', headers=headers).json()
+    assert status['capability']['admission_open'] is True, status['capability']
+    assert status['capability']['personal_provisioning'] == {
+        'available': False, 'reason': '已有可用实例'}
+    assert [item['id'] for item in status['instances']] == ['new-gpu']
+
+
+def test_personal_formal_auto_provision_uncertain_never_replays_create(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    calls = []
+
+    class Provider:
+        formal_datacenter_id = staticmethod(XiangongyunClient.formal_datacenter_id)
+        formal_48g_preflight = XiangongyunClient.formal_48g_preflight
+        formal_48g_stock_blocker = XiangongyunClient.formal_48g_stock_blocker
+        formal_48g_stocked_datacenters = XiangongyunClient.formal_48g_stocked_datacenters
+        is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+        is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+
+        def list_instances(self):
+            return []
+
+        def list_gpus(self):
+            return [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48, price_per_hour=3.29,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])]
+
+        def get_balance(self):
+            return 10.0
+
+        def formal_48g_provision_offer(self, datacenters):
+            return dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
+                        data_center_name='浙江一区', price_per_hour=3.29)
+
+        def deploy_instance(self, **kwargs):
+            calls.append(kwargs)
+            raise manager.H3ProvisionUncertain('timeout')
+
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: Provider())
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-uncertain.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    payload = dict(
+        client_request_id='uncertain-create', formal_mode='personal', auto_provision=True,
+        auto_shutdown=True, model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')],
+    )
+    first = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert first.status_code == 503
+    assert '不会重复创建' in first.json()['detail']
+    second = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert second.status_code == 503
+    assert len(calls) == 1
+
+
+def test_personal_formal_auto_provision_uncertain_reconciles_created_instance(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    state = {'instances': [], 'calls': 0}
+
+    class Provider:
+        formal_datacenter_id = staticmethod(XiangongyunClient.formal_datacenter_id)
+        formal_48g_preflight = XiangongyunClient.formal_48g_preflight
+        formal_48g_stock_blocker = XiangongyunClient.formal_48g_stock_blocker
+        formal_48g_stocked_datacenters = XiangongyunClient.formal_48g_stocked_datacenters
+        is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+        is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+
+        def list_instances(self):
+            return [dict(item) for item in state['instances']]
+
+        def get_instance(self, instance_id):
+            return next((item for item in state['instances'] if item['id'] == instance_id), None)
+
+        def list_gpus(self):
+            return [dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', gpu_memory=48, price_per_hour=3.29,
+                         data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])]
+
+        def get_balance(self):
+            return 10.0
+
+        def formal_48g_provision_offer(self, datacenters):
+            return dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
+                        data_center_name='浙江一区', price_per_hour=3.29)
+
+        def deploy_instance(self, **kwargs):
+            state['calls'] += 1
+            state['instances'].append(dict(
+                id='recovered-gpu', name=kwargs.get('name'), status='shutdown',
+                gpu_model='RTX 4090 D 48G', gpu_used=1,
+                data_center_id=kwargs.get('data_center_id', 1),
+                image_id=kwargs.get('image_id'), price_per_hour=3.29))
+            raise manager.H3ProvisionUncertain('response lost')
+
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: Provider())
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-recover.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    payload = dict(
+        client_request_id='recover-create', formal_mode='personal', auto_provision=True,
+        auto_shutdown=True, model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')],
+    )
+    response = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert state['calls'] == 1
+    row = s.app.state.h3_queue.get(response.json()['batch_id'])
+    assert row['requested_instance'] == 'recovered-gpu'
+
+
+@pytest.mark.parametrize('case,expected_reason', [
+    ('balance', '仙宫云余额不足 1 小时实例费用，请先充值'),
+    ('stock', '开放机房暂无 RTX 4090 D 48G 库存，暂时无法自动创建实例'),
+])
+def test_personal_formal_auto_provision_reports_unavailable_offer(setup, monkeypatch, tmp_path, case, expected_reason):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    provider = SimpleNamespace(
+        list_instances=lambda: [],
+        list_gpus=lambda: [],
+        get_balance=lambda: 10.0 if case == 'stock' else 1.0,
+        formal_48g_provision_offer=lambda datacenters: (
+            None if case == 'stock' else
+            dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
+                 data_center_name='浙江一区', price_per_hour=3.29)),
+    )
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: provider)
+    s.app.state.h3_queue = H3Queue(tmp_path / f'personal-offer-{case}.sqlite3')
+    client = TestClient(s.app)
+    headers = {'Authorization': 'Bearer actor'}
+    status = client.get('/projects/p/xiangongyun/status', headers=headers)
+    assert status.status_code == 200, status.text
+    capability = status.json()['capability']
+    assert capability['personal_provisioning']['available'] is False
+    assert capability['personal_provisioning']['reason'] == expected_reason
+    assert capability['pilot_blocker'] == expected_reason
+    response = client.post('/projects/p/xiangongyun/batch_generate', headers=headers, json=dict(
+        client_request_id=f'blocked-{case}', formal_mode='personal', auto_provision=True,
+        auto_shutdown=True, model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')]))
+    assert response.status_code == 422
+    assert response.json()['detail'] == expected_reason
+
+
+def test_personal_formal_auto_provision_requires_idempotency_key(setup, tmp_path):
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal-key.sqlite3')
+    client = TestClient(s.app)
+    response = client.post('/projects/p/xiangongyun/batch_generate',
+                           headers={'Authorization': 'Bearer actor'}, json=dict(
+        formal_mode='personal', auto_provision=True, auto_shutdown=True,
+        model='xiangongyun-h3-r2v',
+        items=[dict(frame_id='f', duration=15, resolution='768p', generation_mode='r2v')]))
+    assert response.status_code == 422
+    assert '幂等键' in response.json()['detail']
+
+
 def test_formal_48g_instance_pool_configuration():
     from src.models.xiangongyun_comfyui import (
         formal_48g_concurrency_limit, formal_48g_instance, formal_48g_instances,
@@ -1319,7 +1588,7 @@ def test_same_project_formal_48g_runs_concurrent_batches_and_rejects_overlap(set
     assert overlap.status_code == 409 and '分镜' in overlap.json()['detail'], overlap.text
     status = client.get(base + '/status', headers=headers).json()
     assert status['capability']['concurrency_limit'] == 5
-    assert status['capability']['admission_open'] is True
+    assert status['capability']['admission_open'] is True, status['capability']
     assert status['capability']['reservation_blocked'] is False
     assert [batch['frame_ids'] for batch in status['active_batches']] == [['f1']]
     assert status['active_batch']['batch_id'] == first.json()['batch_id']

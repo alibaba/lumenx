@@ -5197,6 +5197,7 @@ class XiangongyunBatchGenerateRequest(BaseModel):
     model: str = "xiangongyun-h3-r2v"
     client_request_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
     formal_mode: Literal["personal"] | None = None
+    auto_provision: bool = False
 
     def request_fingerprint(self):
         from .xiangongyun_scheduler import digest
@@ -5212,11 +5213,146 @@ class XiangongyunBatchPreviewRequest(BaseModel):
     auto_shutdown: bool = True
     model: str = "xiangongyun-h3-r2v"
     formal_mode: Literal["personal"] | None = None
+    auto_provision: bool = False
     regenerate_frame_ids: List[StrictStr] = Field(default_factory=list)
 
 
 class XiangongyunShutdownRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
+
+
+def _personal_h3_provision_offer(client, env, contract):
+    """Build the explicit cost/stock offer shown before creating a personal H3 instance."""
+    from ...models.xiangongyun_comfyui import personal_formal_48g_datacenters
+    offer = {"available": False, "gpu_model": "NVIDIA GeForce RTX 4090 D 48G",
+             "image_id": contract.image_id, "auto_shutdown": True}
+    try:
+        option = client.formal_48g_provision_offer(personal_formal_48g_datacenters(env))
+    except Exception:
+        offer["reason"] = "无法读取仙宫云 GPU 库存，暂时无法确认自动创建条件"
+        return offer
+    if not option:
+        offer["reason"] = "开放机房暂无 RTX 4090 D 48G 库存，暂时无法自动创建实例"
+        return offer
+    offer.update(option)
+    try:
+        balance = float(client.get_balance())
+    except Exception:
+        offer["reason"] = "无法读取仙宫云余额，暂时无法确认自动创建条件"
+        return offer
+    offer["balance"] = balance
+    if balance <= 0 or balance < option["price_per_hour"]:
+        offer["reason"] = "仙宫云余额不足 1 小时实例费用，请先充值"
+        return offer
+    offer["available"] = True
+    return offer
+
+
+def _provision_personal_h3_instance(queue, client, env, actor_id, script_id, batch_req, contract, fingerprint):
+    """Create the confirmed personal instance once; never replay an uncertain provider write."""
+    from ...models.xiangongyun_comfyui import personal_formal_48g_datacenters, personal_formal_48g_instance_allowed
+    from ...models.xiangongyun_manager import H3ProvisionUncertain, XiangongyunManagerError
+    from .xiangongyun_scheduler import H3QueueConflict, digest
+
+    datacenters = personal_formal_48g_datacenters(env)
+
+    def summarize(item, dc):
+        return {
+            "instance_id": item["id"],
+            "datacenter_id": dc,
+            "data_center_name": str(item.get("data_center_name") or ("浙江一区" if dc == 1 else f"机房 {dc}")),
+            "price_per_hour": item.get("price_per_hour"),
+            "gpu_model": str(item.get("gpu_model") or "NVIDIA GeForce RTX 4090 D 48G"),
+        }
+
+    def eligible(item):
+        dc = client.formal_datacenter_id(item)
+        if (dc not in datacenters or not personal_formal_48g_instance_allowed(env, item.get("id"))
+                or not contract.accepts(item)):
+            return None
+        if not (client.is_formal_48g_instance(item, datacenter_id=dc)
+                or client.is_formal_48g_stopped_instance(item, datacenter_id=dc)):
+            return None
+        return dc
+
+    try:
+        instances = client.list_instances()
+    except XiangongyunManagerError as exc:
+        raise HTTPException(status_code=502, detail="无法读取仙宫云实例") from exc
+    for item in instances:
+        dc = eligible(item)
+        if dc is not None:
+            return summarize(item, dc)
+
+    offer = _personal_h3_provision_offer(client, env, contract)
+    if not offer.get("available"):
+        raise HTTPException(status_code=422, detail=offer.get("reason") or "当前无法自动创建 H3 实例")
+
+    key = digest({"actor": actor_id, "project": script_id, "key": batch_req.client_request_id})
+    name = f"LumenX-H3-P-{key[:12]}"
+    try:
+        record, fresh = queue.provision_claim(key, fingerprint, name)
+    except H3QueueConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    def observe_existing():
+        try:
+            items = client.list_instances()
+        except Exception:
+            return None
+        for item in items:
+            if str(item.get("name") or "") == record["name"]:
+                dc = eligible(item)
+                if dc is not None:
+                    return item, dc
+        return None
+
+    def finish(record_fields, item, dc):
+        updated = queue.provision_update(key, **record_fields)
+        return summarize(item, dc) if item is not None else {
+            "instance_id": updated["instance_id"], "datacenter_id": updated.get("datacenter_id", 1),
+            "data_center_name": updated.get("data_center_name"), "price_per_hour": updated.get("price_per_hour"),
+            "gpu_model": updated.get("gpu_model"),
+        }
+
+    if not fresh:
+        if record.get("status") == "created" and record.get("instance_id"):
+            return {
+                "instance_id": record["instance_id"], "datacenter_id": record.get("datacenter_id", 1),
+                "data_center_name": record.get("data_center_name"),
+                "price_per_hour": record.get("price_per_hour"), "gpu_model": record.get("gpu_model"),
+            }
+        if record.get("status") == "failed":
+            raise HTTPException(status_code=422, detail=record.get("error") or "上次创建 H3 实例失败，请重新提交")
+        observed = observe_existing()
+        if observed:
+            item, dc = observed
+            return finish({"status": "created", "instance_id": item["id"], "datacenter_id": dc}, item, dc)
+        raise HTTPException(status_code=503, detail="H3 实例创建结果待确认，请刷新页面核对；不会重复创建实例")
+
+    try:
+        instance_id = client.deploy_instance(
+            gpu_model=offer["gpu_model"], data_center_id=offer["data_center_id"],
+            image_id=contract.image_id, name=name)
+    except H3ProvisionUncertain as exc:
+        observed = observe_existing()
+        if observed:
+            item, dc = observed
+            return finish({"status": "created", "instance_id": item["id"], "datacenter_id": dc}, item, dc)
+        queue.provision_update(key, status="uncertain", error=str(exc))
+        raise HTTPException(status_code=503, detail="H3 实例创建结果待确认，请稍后刷新核对；不会重复创建实例") from exc
+    except XiangongyunManagerError as exc:
+        queue.provision_update(key, status="failed", error=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    updated = queue.provision_update(
+        key, status="created", instance_id=instance_id,
+        datacenter_id=offer["data_center_id"], data_center_name=offer["data_center_name"],
+        price_per_hour=offer["price_per_hour"], gpu_model=offer["gpu_model"])
+    return {
+        "instance_id": instance_id, "datacenter_id": offer["data_center_id"],
+        "data_center_name": offer["data_center_name"], "price_per_hour": offer["price_per_hour"],
+        "gpu_model": offer["gpu_model"],
+    }
 
 
 def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=False, status=None):
@@ -5329,6 +5465,16 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
                     blocker = "个人仙宫云账号的关机实例镜像不符合 H3 预装镜像要求；请使用相同预装镜像准备实例"
                 else:
                     blocker = "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
+                if instances:
+                    capability["personal_provisioning"] = {"available": False, "reason": "已有可用实例"}
+                else:
+                    provisioning = _personal_h3_provision_offer(client, env, contract)
+                    capability["personal_provisioning"] = provisioning
+                    if provisioning.get("available"):
+                        blocker = "未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交"
+                    elif (blocker == "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
+                          and provisioning.get("reason")):
+                        blocker = provisioning["reason"]
             else:
                 available = queue.formal_available_instances(actor, credential, pool)
                 if not available:
@@ -5523,6 +5669,7 @@ def create_xiangongyun_batch(
     actor = get_request_user(request)
     formal_instance = None
     formal_instances = None
+    auto_provision = False
     personal = batch_req.formal_mode == "personal"
     platform = getattr(request.app.state, "platform_service", None)
     actor_id = actor["id"] if actor else None
@@ -5544,9 +5691,16 @@ def create_xiangongyun_batch(
         if (platform is None or not personal_formal_48g_enabled(env, script_id)
                 or not _h3_actor_can_execute(platform, script, script_id, actor_id)):
             raise HTTPException(status_code=409, detail="H3 48G 正式入口已停接或当前账号未获授权")
-        if not personal_formal_48g_instance_allowed(env, batch_req.instance_id):
-            raise HTTPException(status_code=422, detail="请选择本人账号下可用的 H3 48G 实例")
-        formal_instance = batch_req.instance_id
+        if batch_req.instance_id:
+            if not personal_formal_48g_instance_allowed(env, batch_req.instance_id):
+                raise HTTPException(status_code=422, detail="请选择本人账号下可用的 H3 48G 实例")
+            formal_instance = batch_req.instance_id
+        elif batch_req.auto_provision:
+            if not (batch_req.client_request_id or "").strip():
+                raise HTTPException(status_code=422, detail="自动创建 H3 实例需要幂等键")
+            auto_provision = True
+        else:
+            raise HTTPException(status_code=422, detail="请选择本人账号下可用的 H3 48G 实例，或确认自动创建实例")
     token = _xiangongyun_token(request)
 
     if not token:
@@ -5555,11 +5709,11 @@ def create_xiangongyun_batch(
     if batch_req.model not in {"xiangongyun-h3-i2v", "xiangongyun-h3-r2v"}:
         raise HTTPException(status_code=422, detail="此批次仅支持仙宫云 H3 模型")
     try:
-        if formal_instance or formal_instances:
+        if formal_instance or formal_instances or auto_provision:
             protocol, contract = batch_contract(env, selected="comfyui")
             return _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
                                            env, protocol, contract, formal_instance, formal_48g=True,
-                                           formal_instances=formal_instances)
+                                           formal_instances=formal_instances, auto_provision=auto_provision)
         protocol, contract, pilot = _xiangongyun_route(request, script_id, env)
     except XiangongyunManagerError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -5723,9 +5877,9 @@ def preview_xiangongyun_batch(
             limit = formal_48g_concurrency_limit(env, personal=True)
         except XiangongyunManagerError as exc:
             add_reason("invalid_concurrency", str(exc))
-        if not instance_id:
+        if not instance_id and not batch_req.auto_provision:
             add_reason("instance_required", "请选择本人账号下可用的 H3 48G 实例")
-        elif not personal_formal_48g_instance_allowed(env, instance_id):
+        elif instance_id and not personal_formal_48g_instance_allowed(env, instance_id):
             add_reason("instance_not_allowed", "请选择本人账号下可用的 H3 48G 实例")
     else:
         if platform is None:
@@ -5955,6 +6109,7 @@ def preview_xiangongyun_batch(
         "definition": "H3 48G formal batch preview v1",
         "formal_48g": True,
         "formal_mode": "personal" if personal else "pool",
+        "auto_provision": bool(personal and batch_req.auto_provision and not instance_id),
         "model": batch_req.model,
         "can_submit": can_submit,
         "selected_shot_count": len(batch_req.items),
@@ -5969,7 +6124,10 @@ def preview_xiangongyun_batch(
         "billing": {
             "platform_credits": None,
             "gpu_billing": "separate",
-            "note": "H3 48G 由仙宫云按实例实际使用计费；本预览不将平台积分或 GPU 费用估算为确定金额。",
+            "note": ("H3 48G 由仙宫云按实例实际使用计费；确认后将使用你的仙宫云凭证创建一台新实例，"
+                     "完成后自动释放 GPU，关机实例可能产生存储费用。"
+                     if (personal and batch_req.auto_provision and not instance_id)
+                     else "H3 48G 由仙宫云按实例实际使用计费；本预览不将平台积分或 GPU 费用估算为确定金额。"),
         },
     }, runtime=active_pipeline)
 
@@ -6032,7 +6190,8 @@ def create_xiangongyun_staging_admission(
 
 def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, script, token,
                             env, protocol, contract, pilot, *, staging_queue=None, readonly=None,
-                            budget_limits=None, formal_48g=False, formal_instances=None):
+                            budget_limits=None, formal_48g=False, formal_instances=None,
+                            auto_provision=False):
     from decimal import Decimal
     from ...models.xiangongyun_manager import XiangongyunClient, XiangongyunManagerError
     from ...models.xiangongyun_comfyui import (
@@ -6237,15 +6396,25 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
                 raise HTTPException(status_code=422, detail="ComfyUI 仅接受当前分镜或项目资产已保存的本地参考图") from exc
         created_tasks.append(task)
 
+    queue = staging_queue if staging_queue is not None else request.app.state.h3_queue
+    provision = None
+    if formal_48g and batch_req.formal_mode == "personal" and auto_provision and not pilot:
+        base = env.get("XIANGONGYUN_OPEN_API_BASE")
+        client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
+        provision = _provision_personal_h3_instance(
+            queue, client, env, actor["id"] if actor else None, script_id,
+            batch_req, contract, fingerprint)
+        pilot = provision["instance_id"]
     row = dict(batch_id=batch_id, project_id=script_id, instance_id=None, frame_ids=frame_ids,
                task_ids=[t.id for t in created_tasks], auto_shutdown=batch_req.auto_shutdown,
                actor=actor["id"] if actor else None, credential=credential, contract=native_key,
                fingerprint=fingerprint, key=batch_req.client_request_id or batch_id,
                requested_instance=pilot or batch_req.instance_id, phase="admitting", status="queued",
                current_step="等待兼容的 H3 算力", total_count=len(created_tasks), completed_count=0)
+    if provision:
+        row["datacenter_id"] = provision["datacenter_id"]
     if protocol == "comfyui":
         row.update(protocol=protocol, references=references, fingerprint=digest([fingerprint, native_key]))
-    queue = staging_queue if staging_queue is not None else request.app.state.h3_queue
     if getattr(request.app.state, "platform_service", None) is not None:
         row["platform_scoped"] = True
     if formal_48g:

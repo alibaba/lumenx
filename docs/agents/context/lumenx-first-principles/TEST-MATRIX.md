@@ -129,6 +129,7 @@ GPT Image 2 平台积分扣费：`test_studio_gpt_image_requires_pricing_reserve
 支付宝充值：`test_platform_alipay_recharge.py` 覆盖页面支付链接签名与金额、合法回调一次性入账、重复通知幂等、篡改金额/未支付状态不扣不入账、未配置通道 503 与配置完整性/HTTPS 校验；`test_platform_db.py` 校验迁移 030；`ComputeHub.spec.tsx` 覆盖创建订单、打开收银台链接与支付后刷新到账。
 
 H3 个人入口实例筛选提示：`test_personal_formal_status_explains_reserved_and_mismatched_instances` 验证状态接口在镜像匹配实例被正式/灰度入口保留、其他实例镜像不匹配时返回包含数量与准备建议的阻塞原因；测试使用假供应商与临时队列，不调用真实供应商或启动实例。
+H3 个人入口确认创建实例：`test_personal_formal_status_offers_instance_creation_for_empty_account`、`test_personal_formal_auto_provision_creates_once_and_submits`、`test_personal_formal_auto_provision_uncertain_never_replays_create`、`test_personal_formal_auto_provision_uncertain_reconciles_created_instance`、`test_personal_formal_auto_provision_reports_unavailable_offer` 与 `test_personal_formal_auto_provision_requires_idempotency_key` 验证空账号报价、余额/库存阻塞、预览与自动创建提交、持久幂等重放不重复部署、结果未知时不重发及按确定性实例名核对恢复；`test_deploy_instance_posts_confirmed_image_and_gpu` 等客户端测试验证部署请求与不确定结果分类；前端 `XiangongyunBatchDuration.spec.tsx` 验证费用确认框、未确认禁用和 `auto_provision` 提交载荷。使用假供应商与临时队列，不调用真实供应商、不创建真实实例或产生扣费。
 
 H3 48G 多实例并发：`test_formal_48g_instance_pool_configuration` 校验实例池、项目列表、个人入口排除与并发上限配置；`test_personal_formal_48g_runs_five_batches_concurrently` 与 `test_fixed_formal_48g_pool_assigns_five_instances_and_boots_in_parallel` 使用假供应商与假 ComfyUI 验证最多 5 个批次分配不同实例、同一轮调度并行开机与提交、第 6 个批次返回 409，以及状态接口返回并发上限和占用阻塞。测试不调用真实供应商、不启动 GPU，也不证明真实并发开机耗时或成本。
 

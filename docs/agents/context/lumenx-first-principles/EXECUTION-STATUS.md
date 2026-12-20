@@ -1212,3 +1212,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `878766`→`879557`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception；站点 `/` 返回 302（登录跳转），静态资源未变更。
 - 验证边界：已确认部署文件哈希、权限、服务健康、公开读回与数据计数；未登录生产写入，未重新扫描用户实例，未调用真实供应商或产生扣费。用户刷新页面后，原有个人 H3 48G 状态轮询会显示新版诊断提示。
 - 回滚方式：将 `backend-before/api.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/api.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 H3 个人入口确认创建实例（方案 A）
+
+- 分支和基线为 `feature/skill-runtime-production` 工作树。责任文件：`src/models/xiangongyun_manager.py`、`src/apps/comic_gen/xiangongyun_scheduler.py`、`src/apps/comic_gen/api.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`tests/test_xiangongyun_manager.py`、`tests/test_xiangongyun_staging_admission.py`、`frontend/src/components/modules/__tests__/XiangongyunBatchDuration.spec.tsx`、H3 API 文档与本矩阵。
+- 问题：个人 H3 48G 正式入口原先只接受已有合规关机实例，新注册用户没有实例时始终被阻塞，无法完成首次视频生成。
+- 实现：状态接口在无可用实例时返回 `capability.personal_provisioning` 只读报价（GPU、镜像、机房、小时价、余额），开放机房库存且余额至少覆盖 1 小时费用时才可创建；调度台展示费用并强制用户勾选确认；提交支持 `formal_mode: "personal"` + `auto_provision: true` + 幂等键，后端按账号/项目/幂等键持久化 `provisions` 记录、生成确定性实例名，确认后调用供应商部署接口创建实例并复用既有开机、推理、写回和自动释放流程。已有合规实例优先复用；结果未知时按实例名只读核对，不重放创建请求，再次提交返回待确认提示。预览支持 `auto_provision` 且仍保持只读。
+- 验证：后端隔离回归四套 157 项通过（`tests/test_xiangongyun_staging_admission.py` 61 项、`tests/test_xiangongyun_manager.py` 69 项、`tests/test_xiangongyun_comfyui.py`、`tests/test_xiangongyun_scheduler.py`）；前端 `XiangongyunBatchDuration.spec.tsx` 21 项通过；`tsc --noEmit` 通过。测试使用假供应商、假部署/临时 SQLite 和合成素材，不调用真实供应商、不创建真实实例、不产生扣费。本次改动待提交与生产部署。

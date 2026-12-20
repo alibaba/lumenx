@@ -5,6 +5,7 @@ import requests
 
 from src.models.xiangongyun_manager import (
     H3BootStockRejected,
+    H3ProvisionUncertain,
     XiangongyunClient,
     XiangongyunManagerError,
     XiangongyunBatchRegistry,
@@ -238,19 +239,83 @@ def test_ensure_h3_instance_refuses_auto_deploy_when_empty(monkeypatch):
     assert deploy_calls == []
 
 
-def test_deploy_instance_is_disabled_and_sends_no_request(monkeypatch):
+def test_deploy_instance_posts_confirmed_image_and_gpu(monkeypatch):
     client = XiangongyunClient("fixture", "https://provider.invalid")
     calls = []
 
     def post(*args, **kwargs):
         calls.append((args, kwargs))
-        raise AssertionError("disabled auto-deploy must not call the provider")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"success": True, "data": {"id": "new-gpu"}}).encode()
+        response._content_consumed = True
+        return response
 
     monkeypatch.setattr(requests, "post", post)
+    assert client.deploy_instance(
+        gpu_model="NVIDIA GeForce RTX 4090 D 48G", data_center_id=1,
+        image_id="4750495f-12bf-4bd7-93f4-f05b20dcbb77", name="LumenX-H3-P-test") == "new-gpu"
+    assert calls == [(("https://provider.invalid/open/instance/deploy",), {
+        "json": {
+            "image_id": "4750495f-12bf-4bd7-93f4-f05b20dcbb77", "image_type": "community",
+            "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_used": 1,
+            "data_center_id": 1, "name": "LumenX-H3-P-test",
+        },
+        "headers": client._headers(), "timeout": 20,
+    })]
 
-    with pytest.raises(XiangongyunManagerError, match="自动部署已关闭"):
+
+@pytest.mark.parametrize("status_code,payload,error_type", [
+    (200, {"success": False, "message": "库存不足"}, XiangongyunManagerError),
+    (400, {"success": False, "message": "invalid image"}, XiangongyunManagerError),
+    (502, {"error": "gateway"}, H3ProvisionUncertain),
+])
+def test_deploy_instance_classifies_rejection_and_uncertain_outcome(monkeypatch, status_code, payload, error_type):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+
+    def post(*args, **kwargs):
+        response = requests.Response()
+        response.status_code = status_code
+        response._content = json.dumps(payload).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(error_type):
         client.deploy_instance(gpu_model="NVIDIA GeForce RTX 4090 D 48G")
-    assert calls == []
+
+
+def test_deploy_instance_network_error_is_uncertain(monkeypatch):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+
+    def post(*args, **kwargs):
+        raise requests.Timeout("timed out")
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(H3ProvisionUncertain, match="网络异常"):
+        client.deploy_instance(gpu_model="NVIDIA GeForce RTX 4090 D 48G")
+
+
+def test_formal_48g_provision_offer_requires_matching_48g_stock(monkeypatch):
+    client = XiangongyunClient("fixture")
+    monkeypatch.setattr(client, "list_gpus", lambda: [
+        {"gpu_model": "NVIDIA GeForce RTX 4090 48G", "gpu_memory": 48, "price_per_hour": 3.79,
+         "data_centers": [{"data_center_id": 1, "name": "浙江一区", "available": 5}]},
+        {"gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_memory": 48, "price_per_hour": 3.29,
+         "data_centers": [{"data_center_id": 1, "name": "浙江一区", "available": 1},
+                          {"data_center_id": 2, "name": "测试二区", "available": 4}]},
+    ])
+    assert client.formal_48g_provision_offer({1}) == {
+        "gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "data_center_id": 1,
+        "data_center_name": "浙江一区", "price_per_hour": 3.29,
+    }
+    assert client.formal_48g_provision_offer({2})["data_center_id"] == 2
+    assert client.formal_48g_provision_offer({3}) is None
+    monkeypatch.setattr(client, "list_gpus", lambda: [
+        {"gpu_model": "NVIDIA GeForce RTX 4090 D 48G", "gpu_memory": 48, "price_per_hour": 3.29,
+         "data_centers": [{"data_center_id": 1, "name": "浙江一区", "available": 0}]},
+    ])
+    assert client.formal_48g_provision_offer({1}) is None
 
 
 @pytest.mark.parametrize("http", [302, 404, 405, 502])

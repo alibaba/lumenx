@@ -134,6 +134,7 @@ class H3Queue:
         self.thread = None
         with self.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS provisions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
 
     @contextmanager
     def db(self):
@@ -297,6 +298,37 @@ class H3Queue:
         with self.db() as db:
             rows = self.rows(db)
         return self._formal_instance_available(rows, instance_id, actor, credential)
+
+    @staticmethod
+    def _provision_row(db, key):
+        row = db.execute('SELECT payload FROM provisions WHERE id=?', (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def provision_get(self, key):
+        with self.db() as db:
+            return self._provision_row(db, key)
+
+    def provision_claim(self, key, fingerprint, name):
+        with self.lock, self.db() as db:
+            row = self._provision_row(db, key)
+            if row:
+                if row.get('fingerprint') != fingerprint:
+                    raise H3QueueConflict('实例创建请求与原请求不一致')
+                return row, False
+            row = {'key': key, 'fingerprint': fingerprint, 'name': name,
+                   'status': 'creating', 'created_at': time.time()}
+            db.execute('INSERT INTO provisions VALUES (?, ?)', (key, json.dumps(row)))
+            return row, True
+
+    def provision_update(self, key, **fields):
+        with self.lock, self.db() as db:
+            row = self._provision_row(db, key)
+            if row is None:
+                raise KeyError(key)
+            row.update(fields)
+            row['updated_at'] = time.time()
+            db.execute('UPDATE provisions SET payload=? WHERE id=?', (json.dumps(row), key))
+            return row
 
     def formal_replay(self, project, actor, key, fingerprint):
         if not actor or not key:

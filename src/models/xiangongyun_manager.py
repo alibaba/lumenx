@@ -35,6 +35,10 @@ class H3BootStockRejected(XiangongyunManagerError):
     """The provider explicitly rejected allocation; no GPU was acquired."""
 
 
+class H3ProvisionUncertain(XiangongyunManagerError):
+    """Instance creation outcome is unknown; callers must observe before retrying."""
+
+
 STARTING_STATES = {"booting", "starting", "deploying", "creating"}
 STOPPED_STATES = {"shutdown", "stopped"}
 
@@ -316,6 +320,49 @@ class XiangongyunClient:
         location = "浙江一区" if datacenter_id == 1 else f"机房 {datacenter_id}"
         return f"{location} RTX 4090 D 48G 无可核实库存"
 
+    def formal_48g_provision_offer(self, datacenters) -> Optional[dict]:
+        """Return the cheapest in-stock 48 GB single-card option in an allowed datacenter."""
+        from decimal import Decimal, InvalidOperation
+
+        allowed = {int(dc) for dc in datacenters if type(dc) is int and dc > 0}
+        if not allowed:
+            return None
+        options = []
+        for gpu in self.list_gpus():
+            model_raw = str(gpu.get("gpu_model") or "").strip()
+            model = model_raw.lower().removeprefix("nvidia geforce ")
+            memory = gpu.get("gpu_memory")
+            if model != "rtx 4090 d 48g" or type(memory) is not int or memory != 48:
+                continue
+            try:
+                price = Decimal(str(gpu.get("price_per_hour")))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            if not price.is_finite() or price <= 0:
+                continue
+            centers = gpu.get("data_centers")
+            if not isinstance(centers, list):
+                continue
+            for center in centers:
+                if not isinstance(center, dict):
+                    continue
+                dc = center.get("data_center_id")
+                available = center.get("available")
+                if type(dc) is not int or dc not in allowed or type(available) is not int or available <= 0:
+                    continue
+                name = str(center.get("name") or center.get("data_center_name")
+                           or ("浙江一区" if dc == 1 else f"机房 {dc}"))
+                options.append({
+                    "gpu_model": model_raw or "NVIDIA GeForce RTX 4090 D 48G",
+                    "data_center_id": dc,
+                    "data_center_name": name,
+                    "price_per_hour": float(price),
+                })
+        if not options:
+            return None
+        options.sort(key=lambda item: (item["price_per_hour"], item["data_center_id"]))
+        return options[0]
+
     def pilot_preflight(self, instance, *, trial_48g=False):
         """Gate one pilot boot on instance facts, the hourly cap, balance and same-datacenter stock.
 
@@ -428,10 +475,44 @@ class XiangongyunClient:
         image_id: str = DEFAULT_H3_IMAGE_ID,
         name: Optional[str] = None,
     ) -> str:
-        """Automatic deployment is disabled; users must bind an existing instance."""
-        raise XiangongyunManagerError(
-            "仙宫云自动部署已关闭，请在仙宫云控制台创建并启动 H3 实例后再使用。"
+        """Create one stopped instance in the caller's account; the user must confirm first."""
+        payload: Dict[str, Any] = {
+            "image_id": image_id,
+            "image_type": "community",
+            "gpu_model": gpu_model,
+            "gpu_used": 1,
+            "data_center_id": data_center_id,
+            "name": name or f"LumenX-H3-{int(time.time())}",
+        }
+        try:
+            resp = self._post(
+                f"{self.open_api_base}/open/instance/deploy",
+                json=payload,
+                headers=self._headers(),
+                timeout=20,
+            )
+        except Exception as exc:
+            raise H3ProvisionUncertain(f"仙宫云创建实例网络异常: {exc}") from exc
+        if resp.status_code != 200:
+            message = f"仙宫云创建实例失败 (HTTP {resp.status_code}): {resp.text[:200]}"
+            if resp.status_code >= 500:
+                raise H3ProvisionUncertain(message)
+            raise XiangongyunManagerError(message)
+        try:
+            result = resp.json()
+        except Exception as exc:
+            raise H3ProvisionUncertain("仙宫云创建实例返回格式异常") from exc
+        if isinstance(result, dict) and result.get("success") is False:
+            msg = result.get("message") or result.get("msg") or "未知错误"
+            raise XiangongyunManagerError(f"仙宫云创建实例拒绝: {msg}")
+        data = result.get("data") if isinstance(result, dict) else None
+        inst_id = (
+            data.get("id") if isinstance(data, dict)
+            else (result.get("id") if isinstance(result, dict) else None)
         )
+        if not isinstance(inst_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", inst_id):
+            raise H3ProvisionUncertain("仙宫云创建实例返回格式异常（未包含有效实例 ID）")
+        return inst_id
 
     def list_running_endpoints(self) -> List[str]:
         """Return all currently running instance endpoint URLs."""

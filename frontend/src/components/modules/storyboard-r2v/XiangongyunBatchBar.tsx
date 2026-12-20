@@ -116,6 +116,7 @@ export default function XiangongyunBatchBar({
     const [formalPreview, setFormalPreview] = useState<XiangongyunBatchPreviewResponse | null>(null);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [regenerateFrameIds, setRegenerateFrameIds] = useState<Set<string>>(new Set());
+    const [provisionConfirmed, setProvisionConfirmed] = useState(false);
 
     const statusSequence = useRef(0);
     const submissionLock = useRef(false);
@@ -161,7 +162,17 @@ export default function XiangongyunBatchBar({
             const refs = selectedFormalRefs.get(shot.id) ?? [];
             return refs.length === 1 && Boolean(refs[0]?.trim());
         });
+    const provisioning = personalFormal ? capability?.personal_provisioning : undefined;
+    const provisionRequired = Boolean(personalFormal && (instances?.length ?? 0) === 0
+        && provisioning?.available === true);
+    const canProvisionSubmit = provisionRequired && provisionConfirmed;
     const admissionReady = capability?.admission_open === true && capability.reservation_blocked === false;
+    const formalReady = canProvisionSubmit || (admissionReady && !capability?.pilot_blocker);
+    const personalPayload = personalFormal ? {
+        formal_mode: "personal" as const,
+        ...(formalInstanceId ? { instance_id: formalInstanceId } : {}),
+        ...(provisionRequired ? { auto_provision: true } : {}),
+    } : {};
     const selectedInstance = instances?.find(instance => instance.id === formalInstanceId);
     const selectedActiveOverlap = formalConcurrent && selectedShotIds.some(id =>
         activeBatches.some(batch => batchInProgress(batch, false, true) && (batch.frame_ids ?? []).includes(id)));
@@ -170,9 +181,10 @@ export default function XiangongyunBatchBar({
         && !submitting && !(formalConcurrent ? false : isBatchActive) && !formalPending && uncertainProject !== projectId
         && !previewBlocked
         && selectedShotIds.length > 0 && selectedShotIds.length <= limit
-        && (!personalFormal || (Boolean(accountId && formalInstanceId) && selectedInstance?.available !== false))
+        && (!personalFormal || (Boolean(accountId) && (formalInstanceId
+            ? selectedInstance?.available !== false : canProvisionSubmit)))
         && (!staging || (capability.admission_open && !capability.reservation_blocked && currentModel === H3_R2V_MODEL))
-        && (!formal || (!loadingStatus && admissionReady && !capability.pilot_blocker && currentModel === H3_R2V_MODEL
+        && (!formal || (!loadingStatus && formalReady && currentModel === H3_R2V_MODEL
             && formalReferencesReady && !selectedActiveOverlap)));
 
     const refreshServerStatus = useCallback(async () => {
@@ -238,6 +250,10 @@ export default function XiangongyunBatchBar({
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
+
+    useEffect(() => {
+        if (!provisionRequired) setProvisionConfirmed(false);
+    }, [provisionRequired]);
 
     useEffect(() => {
         refreshServerStatus();
@@ -313,7 +329,7 @@ export default function XiangongyunBatchBar({
                 model: currentModel,
                 auto_shutdown: true,
                 regenerate_frame_ids: selectedShots.filter(shot => regenerateFrameIds.has(shot.id)).map(shot => shot.id),
-                ...(personalFormal ? { formal_mode: "personal" as const, instance_id: formalInstanceId || undefined } : {}),
+                ...personalPayload,
             }
             : null;
     const formalPreviewKey = formalPreviewPayload ? JSON.stringify(formalPreviewPayload) : "";
@@ -370,7 +386,7 @@ export default function XiangongyunBatchBar({
             client_request_id: requestId,
             auto_shutdown: release,
             model: currentModel,
-            ...(personalFormal ? { formal_mode: "personal", instance_id: formalInstanceId } : {}),
+            ...personalPayload,
         };
         submissionLock.current = true;
         setSubmitting(true);
@@ -484,7 +500,7 @@ export default function XiangongyunBatchBar({
                     <span className="font-semibold text-slate-100">仙宫云算力调度台</span>
                     {restricted ? (
                         <span role="status" className="text-xs text-slate-300">
-                            {formal ? `H3 48G · ${selectedShots.length > 1 ? "多镜" : "单镜"} R2V${selectedShots.length === 0 ? "" : selectedShots.length === 1 ? ` · ${selectedFormalDurations.get(selectedShots[0].id)} 秒` : ` · 共 ${selectedFormalTotalDuration} 秒（${selectedShots.map(shot => selectedFormalDurations.get(shot.id)).join("+")}）`} · 768p` : "H3 预发布"} · {(formal ? serverStatus?.verified && admissionReady && !capability.pilot_blocker : capability?.admission_open) ? "接纳开放" : "暂停接纳"}
+                            {formal ? `H3 48G · ${selectedShots.length > 1 ? "多镜" : "单镜"} R2V${selectedShots.length === 0 ? "" : selectedShots.length === 1 ? ` · ${selectedFormalDurations.get(selectedShots[0].id)} 秒` : ` · 共 ${selectedFormalTotalDuration} 秒（${selectedShots.map(shot => selectedFormalDurations.get(shot.id)).join("+")}）`} · 768p` : "H3 预发布"} · {(formal ? serverStatus?.verified && formalReady : capability?.admission_open) ? "接纳开放" : provisionRequired ? "可创建实例" : "暂停接纳"}
                         </span>
                     ) : serverStatus?.verified ? (
                         <>
@@ -544,7 +560,27 @@ export default function XiangongyunBatchBar({
             {(formalPending || uncertainProject === projectId) && <p role="status">正在核对原批次接纳结果，重复提交已暂停。</p>}
             {formal && (!serverStatus?.verified || !capability.contract_configured) && <p role="status">无法核验 H3 48G 算力配置。</p>}
             {formal && capability.reservation_blocked && !capability.pilot_blocker && <p role="status">H3 48G 算力正在保留，待确认释放后可提交。</p>}
-            {formal && capability.pilot_blocker && <p role="status">{capability.pilot_blocker}</p>}
+            {formal && capability.pilot_blocker && !provisionRequired && <p role="status">{capability.pilot_blocker}</p>}
+            {provisionRequired && provisioning && (
+                <div role="group" aria-label="H3 实例创建确认"
+                    className="my-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-xs text-amber-100">
+                    <p>当前账号没有可用的 H3 48G 实例。确认后将使用你的仙宫云凭证创建一台新实例：</p>
+                    <p className="mt-1 text-amber-200">
+                        {provisioning.gpu_model}
+                        {provisioning.data_center_name ? ` · ${provisioning.data_center_name}` : ""}
+                        {typeof provisioning.price_per_hour === "number" ? ` · 约 ¥${provisioning.price_per_hour.toFixed(2)}/小时` : ""}
+                        （以仙宫云实际账单为准）
+                        {typeof provisioning.balance === "number" ? ` · 当前余额 ¥${provisioning.balance.toFixed(2)}` : ""}
+                    </p>
+                    <p className="mt-1 text-amber-200/80">生成完成后自动关机释放 GPU；实例保留在仙宫云账号中，关机实例可能产生存储费用。</p>
+                    <label className="mt-2 flex items-center gap-1.5 text-amber-100">
+                        <input type="checkbox" checked={provisionConfirmed}
+                            onChange={event => setProvisionConfirmed(event.target.checked)}
+                            disabled={submitting || formalPending} />
+                        我确认创建 H3 实例并承担仙宫云实际费用
+                    </label>
+                </div>
+            )}
             {personalFormal && capability.formal_blocker_code === "credential_required" && (
                 <a className="text-sm text-emerald-300 underline" href="#/platform?section=xiangongyun">绑定仙宫云账号</a>
             )}
@@ -754,7 +790,7 @@ export default function XiangongyunBatchBar({
                         ) : (
                             <>
                                 <Play className="w-3.5 h-3.5 fill-current" />
-                                {formal ? "提交 H3 48G 批次" : staging ? "提交 H3 预发布批次" : "启动服务器并批量生成"} ({selectedShotIds.length}/{limit})
+                                {provisionRequired ? "创建实例并提交 H3 48G 批次" : formal ? "提交 H3 48G 批次" : staging ? "提交 H3 预发布批次" : "启动服务器并批量生成"} ({selectedShotIds.length}/{limit})
                             </>
                         )}
                     </button>

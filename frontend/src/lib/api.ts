@@ -463,9 +463,21 @@ export interface XiangongyunBatchStatus {
     timings?: Record<string, number>;
 }
 
+export interface XiangongyunPersonalProvisioning {
+    available: boolean;
+    reason?: string;
+    gpu_model?: string;
+    image_id?: string;
+    auto_shutdown?: boolean;
+    data_center_id?: number;
+    data_center_name?: string;
+    price_per_hour?: number;
+    balance?: number;
+}
+
 export interface XiangongyunServerStatusResponse {
     capability?: { account_bound: boolean; contract_configured: boolean; matching_instance: boolean; inference_ready: boolean | null; standalone: boolean;
-        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null; warm_idle_sec?: number; concurrency_limit?: number };
+        staging?: boolean; formal_48g?: boolean; personal_formal_48g?: boolean; personal_provisioning?: XiangongyunPersonalProvisioning; formal_blocker_code?: "credential_required"; admission_open?: boolean; reservation_blocked?: boolean; pilot_blocker?: string | null; warm_idle_sec?: number; concurrency_limit?: number };
     verified: boolean;
     balance: number | null;
     instances: XiangongyunInstance[];
@@ -767,6 +779,7 @@ export interface XiangongyunBatchGenerateRequest {
     client_request_id?: string;
     instance_id?: string;
     auto_shutdown?: boolean;
+    auto_provision?: boolean;
     model?: string;
 }
 
@@ -809,6 +822,7 @@ export interface XiangongyunBatchPreviewResponse {
     definition: string;
     formal_48g: boolean;
     formal_mode: "pool" | "personal";
+    auto_provision?: boolean;
     model: string;
     can_submit: boolean;
     selected_shot_count: number;
