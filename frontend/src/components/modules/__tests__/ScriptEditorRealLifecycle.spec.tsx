@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { EditorContent, type Editor } from '@tiptap/react';
+import { EditorContent, type Editor, type JSONContent } from '@tiptap/react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import axios, { type AxiosAdapter } from 'axios';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -229,7 +229,7 @@ describe('storyboard edits in the structured document', () => {
         expect(panel.container).toHaveTextContent('镜头 (2)');
         expect(grid.order()).toEqual(['Detail', 'Wide']);
         const [action, first, second] = editor.getJSON().content!;
-        expect(action.content?.[0].text).toBe('Preserve this action');
+        expect(action.content).toEqual([{ type: 'text', text: 'Preserve this action' }]);
         expect(first.attrs?.id).toBeTruthy();
         expect(second.attrs?.id).toBeTruthy();
         expect(first.attrs?.id).not.toBe(second.attrs?.id);
@@ -244,7 +244,7 @@ describe('storyboard edits in the structured document', () => {
         const first = renderWithIntl(<Harness id="real-edit" />);
         await waitFor(() => expect(activeEditor).not.toBeNull());
         await act(async () => { load.resolve(envelope('real-edit', 3, script)); });
-        const original = activeEditor!.getJSON();
+        const original: JSONContent = activeEditor!.getJSON();
         const [a, action, section, ...tail] = original.content!;
         const [b, c] = section.content!;
         const grid = storyboard();
