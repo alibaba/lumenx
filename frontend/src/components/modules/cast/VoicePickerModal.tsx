@@ -32,8 +32,8 @@ import VoiceDesignModal from "./VoiceDesignModal";
 // L1.5 推荐: gender-based curated 4 voices (Q4 推荐)
 // Hard-coded "通用最不会出错"组合。LLM-based L4 推荐 stub for future PR.
 const RECOMMENDED_BY_GENDER: Record<string, string[]> = {
-    Male: ["longcheng_v2", "longze_v2", "longshu_v2", "longxiaocheng_v2"],
-    Female: ["longxiaochun_v2", "longyue_v2", "longfeifei_v2", "longwan_v2"],
+    Male: ["male-qn-qingse", "male-qn-jingying", "Chinese (Mandarin)_Gentleman", "Chinese (Mandarin)_Male_Announcer"],
+    Female: ["female-shaonv", "female-yujie", "Chinese (Mandarin)_Sweet_Lady", "Chinese (Mandarin)_Warm_Girl"],
 };
 
 interface VoicePickerModalProps {
@@ -258,11 +258,12 @@ export default function VoicePickerModal({
     // Group system voices by sub-category for the catalog area
     const groups = useMemo(() => {
         const systemVoices = voices.filter((v) => v.origin === "system");
+        const minimax = systemVoices.filter((v) => v.family === "minimax");
         const cosy = systemVoices.filter((v) => v.family === "cosyvoice");
         const qwenStandard = systemVoices.filter((v) => v.family === "qwen3" && !v.dialect && !v.lang_primary);
         const qwenDialect = systemVoices.filter((v) => v.family === "qwen3" && v.dialect);
         const qwenIntl = systemVoices.filter((v) => v.family === "qwen3" && v.lang_primary);
-        return { cosy, qwenStandard, qwenDialect, qwenIntl };
+        return { minimax, cosy, qwenStandard, qwenDialect, qwenIntl };
     }, [voices]);
 
     if (!isOpen) return null;
@@ -362,6 +363,7 @@ export default function VoicePickerModal({
                             )}
 
                             {/* Grouped catalog */}
+                            <VoiceGroup label={t("groupMiniMax")} voices={groups.minimax} selectedId={selectedId} playingId={playingId} previewingId={previewingId} onSelect={setSelectedId} onPreview={handlePreview} />
                             <VoiceGroup label={t("groupCosyvoice")} voices={groups.cosy} selectedId={selectedId} playingId={playingId} previewingId={previewingId} onSelect={setSelectedId} onPreview={handlePreview} />
                             <VoiceGroup label={t("groupStandardZh")} voices={groups.qwenStandard} selectedId={selectedId} playingId={playingId} previewingId={previewingId} onSelect={setSelectedId} onPreview={handlePreview} />
                             <VoiceGroup label={t("groupDialect")} voices={groups.qwenDialect} selectedId={selectedId} playingId={playingId} previewingId={previewingId} onSelect={setSelectedId} onPreview={handlePreview} />

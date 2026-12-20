@@ -14,18 +14,45 @@ from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from src.utils.endpoints import get_provider_base_url
+from src.core.compute_billing import current_compute_billing
+from src.core.provider_credentials import current_provider_credential
 
 logger = logging.getLogger(__name__)
 
 _DASHSCOPE_TTS_CONSTRUCTOR_LOCK = RLock()
 _MISSING = object()
 _DEFAULT_DASHSCOPE_WEBSOCKET_API_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
+_DEFAULT_MINIMAX_TTS_MODEL = 'speech-2.8-hd'
+
+
+class TTSError(RuntimeError):
+    """Provider-scoped TTS failure with an actionable, secret-free user message."""
+
+    def __init__(self, message: str, *, provider: Optional[str] = None,
+                 code: Optional[object] = None, user_message: Optional[str] = None):
+        super().__init__(message)
+        self.provider = provider
+        self.code = code
+        self.user_message = user_message
 
 
 def describe_tts_error(error: Exception) -> str:
     """Translate provider failures into actionable, secret-free user guidance."""
+    user_message = getattr(error, 'user_message', None)
+    if isinstance(user_message, str) and user_message:
+        return user_message
     raw = str(error) or error.__class__.__name__
     lowered = raw.lower()
+    if getattr(error, 'provider', None) == 'minimax' or 'minimax' in lowered:
+        if 'balance' in lowered or 'insufficient' in lowered or 'quota' in lowered or '欠费' in raw or '余额' in raw:
+            return 'MiniMax 语音服务账户余额不足或当前套餐不支持语音合成，请检查平台 MiniMax 账户或已启用的个人凭证后重试。'
+        if 'auth' in lowered or 'unauthorized' in lowered or 'invalid api key' in lowered or '401' in lowered:
+            return 'MiniMax 语音合成凭证无效或已过期，请检查平台 MINIMAX_API_KEY 或当前启用的 MiniMax 个人凭证后重试。'
+        if 'rate limit' in lowered or 'too many requests' in lowered or '429' in lowered:
+            return 'MiniMax 语音合成请求过于频繁，请稍后重试。'
+        if 'timeout' in lowered or 'timed out' in lowered or '1001' in lowered:
+            return 'MiniMax 语音合成超时，请稍后重试。'
+        return 'MiniMax 语音合成失败，请检查 MiniMax 账户状态、语音模型权限与网络连接后重试。'
     if (
         'arrearage' in lowered
         or 'account is in good standing' in lowered
@@ -167,6 +194,59 @@ VOICES = {
 }
 
 
+# MiniMax T2A v2 system voices (curated from GET /v1/get_voice system catalog).
+# Kept separate from VOICES so Atelier's DashScope-only builtin voice contract
+# remains unchanged; Studio's voice picker merges both catalogs.
+MINIMAX_VOICES = {
+    'male-qn-qingse': {'model_id': 'male-qn-qingse', 'name': '青涩青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'male-qn-jingying': {'model_id': 'male-qn-jingying', 'name': '精英青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'male-qn-badao': {'model_id': 'male-qn-badao', 'name': '霸道青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'male-qn-daxuesheng': {'model_id': 'male-qn-daxuesheng', 'name': '青年大学生音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'female-shaonv': {'model_id': 'female-shaonv', 'name': '少女音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'female-yujie': {'model_id': 'female-yujie', 'name': '御姐音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'female-chengshu': {'model_id': 'female-chengshu', 'name': '成熟女性音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'female-tianmei': {'model_id': 'female-tianmei', 'name': '甜美女性音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Reliable_Executive': {'model_id': 'Chinese (Mandarin)_Reliable_Executive', 'name': '沉稳高管', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_News_Anchor': {'model_id': 'Chinese (Mandarin)_News_Anchor', 'name': '新闻女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Mature_Woman': {'model_id': 'Chinese (Mandarin)_Mature_Woman', 'name': '傲娇御姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Unrestrained_Young_Man': {'model_id': 'Chinese (Mandarin)_Unrestrained_Young_Man', 'name': '不羁青年', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Kind-hearted_Antie': {'model_id': 'Chinese (Mandarin)_Kind-hearted_Antie', 'name': '热心大婶', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_HK_Flight_Attendant': {'model_id': 'Chinese (Mandarin)_HK_Flight_Attendant', 'name': '港普空姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Humorous_Elder': {'model_id': 'Chinese (Mandarin)_Humorous_Elder', 'name': '搞笑大爷', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Gentleman': {'model_id': 'Chinese (Mandarin)_Gentleman', 'name': '温润男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Warm_Bestie': {'model_id': 'Chinese (Mandarin)_Warm_Bestie', 'name': '温暖闺蜜', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Male_Announcer': {'model_id': 'Chinese (Mandarin)_Male_Announcer', 'name': '播报男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Sweet_Lady': {'model_id': 'Chinese (Mandarin)_Sweet_Lady', 'name': '甜美女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Southern_Young_Man': {'model_id': 'Chinese (Mandarin)_Southern_Young_Man', 'name': '南方小哥', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Wise_Women': {'model_id': 'Chinese (Mandarin)_Wise_Women', 'name': '阅历姐姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Gentle_Youth': {'model_id': 'Chinese (Mandarin)_Gentle_Youth', 'name': '温润青年', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Warm_Girl': {'model_id': 'Chinese (Mandarin)_Warm_Girl', 'name': '温暖少女', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Kind-hearted_Elder': {'model_id': 'Chinese (Mandarin)_Kind-hearted_Elder', 'name': '花甲奶奶', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Cute_Spirit': {'model_id': 'Chinese (Mandarin)_Cute_Spirit', 'name': '憨憨萌兽', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Radio_Host': {'model_id': 'Chinese (Mandarin)_Radio_Host', 'name': '电台男主播', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Lyrical_Voice': {'model_id': 'Chinese (Mandarin)_Lyrical_Voice', 'name': '抒情男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Straightforward_Boy': {'model_id': 'Chinese (Mandarin)_Straightforward_Boy', 'name': '率真弟弟', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Sincere_Adult': {'model_id': 'Chinese (Mandarin)_Sincere_Adult', 'name': '真诚青年', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Gentle_Senior': {'model_id': 'Chinese (Mandarin)_Gentle_Senior', 'name': '温柔学姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Stubborn_Friend': {'model_id': 'Chinese (Mandarin)_Stubborn_Friend', 'name': '嘴硬竹马', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Crisp_Girl': {'model_id': 'Chinese (Mandarin)_Crisp_Girl', 'name': '清脆少女', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Pure-hearted_Boy': {'model_id': 'Chinese (Mandarin)_Pure-hearted_Boy', 'name': '清澈邻家弟弟', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Chinese (Mandarin)_Soft_Girl': {'model_id': 'Chinese (Mandarin)_Soft_Girl', 'name': '软软女孩', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
+    'Cantonese_GentleLady': {'model_id': 'Cantonese_GentleLady', 'name': '粤语·温柔女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
+    'Cantonese_PlayfulMan': {'model_id': 'Cantonese_PlayfulMan', 'name': '粤语·活泼男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
+    'Cantonese_CuteGirl': {'model_id': 'Cantonese_CuteGirl', 'name': '粤语·可爱女孩', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
+    'Cantonese_KindWoman': {'model_id': 'Cantonese_KindWoman', 'name': '粤语·善良女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
+    'English_expressive_narrator': {'model_id': 'English_expressive_narrator', 'name': 'Expressive Narrator', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Trustworthy_Man': {'model_id': 'English_Trustworthy_Man', 'name': 'Trustworthy Man', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Graceful_Lady': {'model_id': 'English_Graceful_Lady', 'name': 'Graceful Lady', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Deep-VoicedGentleman': {'model_id': 'English_Deep-VoicedGentleman', 'name': 'Deep-Voiced Gentleman', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Wiselady': {'model_id': 'English_Wiselady', 'name': 'Wise Lady', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_CalmWoman': {'model_id': 'English_CalmWoman', 'name': 'Calm Woman', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Gentle-voiced_man': {'model_id': 'English_Gentle-voiced_man', 'name': 'Gentle-voiced Man', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+    'English_Upbeat_Woman': {'model_id': 'English_Upbeat_Woman', 'name': 'Upbeat Woman', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
+}
+
+
 TTS_RULES_VERSION = 'tts-parameters-v1'
 TTSScalar = str | int | float | bool | None
 
@@ -222,13 +302,17 @@ class PreparedTTS:
     rules_version: str = field(default=TTS_RULES_VERSION, init=False)
 
     def __post_init__(self):
-        if self.family not in ('cosyvoice', 'qwen3'):
+        if self.family not in ('cosyvoice', 'qwen3', 'minimax'):
             raise ValueError('Unsupported TTS family')
         parameters = tuple((key, value) for key, value in self.parameters)
         required = {'model', 'voice', 'text'}
-        allowed = required | ({'speech_rate', 'pitch_rate', 'volume', 'instruction'}
-                              if self.family == 'cosyvoice' else
-                              {'language_type', 'stream', 'instructions', 'optimize_instructions'})
+        if self.family == 'cosyvoice':
+            family_fields = {'speech_rate', 'pitch_rate', 'volume', 'instruction'}
+        elif self.family == 'qwen3':
+            family_fields = {'language_type', 'stream', 'instructions', 'optimize_instructions'}
+        else:
+            family_fields = {'speed', 'vol', 'pitch'}
+        allowed = required | family_fields
         keys = [key for key, _ in parameters]
         if len(set(keys)) != len(keys) or not required <= set(keys) or not set(keys) <= allowed:
             raise ValueError('Invalid prepared TTS parameter fields')
@@ -377,7 +461,7 @@ class TTSProcessor:
         # Copy registry metadata now; execute must never resolve it again.
         meta = dict(self._voice_meta(voice))
         family = meta.get('family', 'cosyvoice') if family_override is None else family_override
-        if family not in ('cosyvoice', 'qwen3'):
+        if family not in ('cosyvoice', 'qwen3', 'minimax'):
             raise ValueError('Unsupported TTS family')
         model = _text_value(
             meta.get('model', self.model) if model_override is None else model_override,
@@ -404,7 +488,7 @@ class TTSProcessor:
                 params['instruction'] = instructions
             elif instructions:
                 unsupported.append(TTSParameterNotice('instructions', 'voice_or_model_not_supported', instructions))
-        else:
+        elif family == 'qwen3':
             unsupported.extend(TTSParameterNotice(key, 'transport_not_supported', value)
                                for key, value in numbers.items())
             voice_supports = meta.get('family') == 'qwen3' and meta.get('supports_instruction') is True
@@ -421,6 +505,21 @@ class TTSProcessor:
                 params.update(instructions=instructions, optimize_instructions=True)
             elif instructions:
                 unsupported.append(TTSParameterNotice('instructions', 'voice_or_model_not_supported', instructions))
+        else:
+            speed = max(0.5, min(2.0, speech_rate))
+            if speed != speech_rate:
+                adjustments.append(TTSParameterNotice('speech_rate', 'clamped', speech_rate, speed))
+            raw_volume = volume / 50.0
+            vol = max(0.1, min(10.0, raw_volume))
+            if vol != raw_volume:
+                adjustments.append(TTSParameterNotice('volume', 'mapped_clamped', volume, vol))
+            clamped_pitch_rate = max(0.5, min(2.0, pitch_rate))
+            pitch = int(round(12 * math.log2(clamped_pitch_rate)))
+            if clamped_pitch_rate != pitch_rate:
+                adjustments.append(TTSParameterNotice('pitch_rate', 'clamped', pitch_rate, clamped_pitch_rate))
+            params.update(speed=speed, vol=vol, pitch=pitch)
+            if instructions:
+                unsupported.append(TTSParameterNotice('instructions', 'transport_not_supported', instructions))
         return PreparedTTS(family, tuple(params.items()), tuple(adjustments), tuple(unsupported))
 
     def execute(self, prepared: PreparedTTS, output_path: str) -> Tuple[str, float, str]:
@@ -429,6 +528,8 @@ class TTSProcessor:
             raise ValueError('Expected a prepared TTS input')
         if prepared.family == 'qwen3':
             return self._execute_qwen3(prepared, output_path)
+        if prepared.family == 'minimax':
+            return self._execute_minimax(prepared, output_path)
         return self._execute_cosyvoice(prepared, output_path)
 
     def _execute_cosyvoice(self, prepared: PreparedTTS, output_path: str) -> Tuple[str, float, str]:
@@ -502,14 +603,218 @@ class TTSProcessor:
                     request_id, time.time() - start_time, output_path)
         return output_path, 0.0, request_id
 
+    def _minimax_tts_credentials(self) -> tuple[str, bool]:
+        billing = current_compute_billing() or {}
+        byok = billing.get('mode') == 'byok'
+        if byok:
+            credential = current_provider_credential('minimax') or {}
+            api_key = str(credential.get('secret') or '').strip()
+            if not api_key:
+                raise TTSError(
+                    'MiniMax TTS credential missing in BYOK mode',
+                    provider='minimax',
+                    code='credential_missing',
+                    user_message=(
+                        '当前为个人凭证（BYOK）模式，使用 MiniMax 音色需要先在'
+                        '「算力中心 → 算力与凭证」启用 MiniMax 个人凭证；BYOK 不会回退平台 Key。'
+                    ),
+                )
+            return api_key, True
+        api_key = str(self._env_value('MINIMAX_API_KEY') or '').strip()
+        if not api_key:
+            raise TTSError(
+                'MiniMax TTS platform API key missing',
+                provider='minimax',
+                code='credential_missing',
+                user_message=(
+                    '平台未配置 MiniMax API Key（MINIMAX_API_KEY）；'
+                    '请管理员在管理后台「供应商凭证（平台）」配置 MiniMax Key。'
+                ),
+            )
+        return api_key, False
+
+    def _minimax_base_urls(self, api_key: str) -> list[str]:
+        configured = str(self._env_value('MINIMAX_BASE_URL') or '').strip().rstrip('/')
+        if configured:
+            return [configured[:-3] if configured.endswith('/v1') else configured]
+        if api_key.startswith('sk-cp-'):
+            return ['https://api.minimaxi.com', 'https://api.minimax.io']
+        return ['https://api.minimaxi.com', 'https://api.minimaxi.chat', 'https://api.minimax.io']
+
+    @staticmethod
+    def _minimax_t2a_url(base_url: str) -> str:
+        base = base_url.rstrip('/')
+        return f'{base}/t2a_v2' if base.endswith('/v1') else f'{base}/v1/t2a_v2'
+
+    @staticmethod
+    def _minimax_http_error(status: int) -> TTSError:
+        if status in (401, 403):
+            user_message = (
+                'MiniMax 语音合成凭证无效或认证失败，请检查平台 MINIMAX_API_KEY '
+                '或当前启用的 MiniMax 个人凭证后重试。'
+            )
+        elif status == 402:
+            user_message = (
+                'MiniMax 账户余额不足或当前套餐不支持语音合成，'
+                '请检查平台 MiniMax 账户或已启用的个人凭证后重试。'
+            )
+        elif status == 429:
+            user_message = 'MiniMax 语音合成请求过于频繁，请稍后重试。'
+        elif status >= 500:
+            user_message = 'MiniMax 语音服务暂时不可用，请稍后重试。'
+        else:
+            user_message = f'MiniMax 语音合成请求失败（HTTP {status}），请检查语音模型与账户状态后重试。'
+        return TTSError(
+            f'MiniMax TTS HTTP {status}',
+            provider='minimax',
+            code=status,
+            user_message=user_message,
+        )
+
+    @staticmethod
+    def _minimax_api_error(code, message: str) -> TTSError:
+        lowered = (message or '').lower()
+        if code == 1008 or 'insufficient' in lowered or 'balance' in lowered or '余额' in (message or ''):
+            user_message = (
+                'MiniMax 账户余额不足或当前套餐不支持语音合成，'
+                '请检查平台 MiniMax 账户或已启用的个人凭证后重试。'
+            )
+        elif code == 1004 or 'auth' in lowered or 'unauthorized' in lowered or 'api key' in lowered:
+            user_message = (
+                'MiniMax 语音合成凭证无效或认证失败，请检查平台 MINIMAX_API_KEY '
+                '或当前启用的 MiniMax 个人凭证后重试。'
+            )
+        elif code in (1002, 2045) or 'rate' in lowered or 'frequency' in lowered:
+            user_message = 'MiniMax 语音合成请求过于频繁，请稍后重试。'
+        elif code == 1001 or 'timeout' in lowered:
+            user_message = 'MiniMax 语音合成超时，请稍后重试。'
+        elif code == 2038:
+            user_message = 'MiniMax 账户尚未完成实名认证，请完成认证后重试。'
+        elif code in (1042, 2013, 1026, 1027) or 'parameter' in lowered or 'invalid' in lowered:
+            user_message = 'MiniMax 语音合成请求参数或文本内容不被接受，请检查输入文本后重试。'
+        else:
+            user_message = f'MiniMax 语音合成失败（错误码 {code}），请检查 MiniMax 账户状态与语音模型配置后重试。'
+        return TTSError(
+            f'MiniMax TTS error {code}: {message}',
+            provider='minimax',
+            code=code,
+            user_message=user_message,
+        )
+
+    def _execute_minimax(self, prepared: PreparedTTS, output_path: str) -> Tuple[str, float, str]:
+        import time
+        import requests
+
+        start_time = time.time()
+        api_key, _ = self._minimax_tts_credentials()
+        kwargs = prepared.sdk_kwargs()
+        body = {
+            'model': kwargs['model'],
+            'text': kwargs['text'],
+            'stream': False,
+            'output_format': 'hex',
+            'voice_setting': {
+                'voice_id': kwargs['voice'],
+                'speed': kwargs.get('speed', 1.0),
+                'vol': kwargs.get('vol', 1.0),
+                'pitch': kwargs.get('pitch', 0),
+            },
+            'audio_setting': {
+                'sample_rate': 32000,
+                'bitrate': 128000,
+                'format': 'mp3',
+                'channel': 1,
+            },
+        }
+        headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
+        bases = self._minimax_base_urls(api_key)
+        logger.info('MiniMax synth: model=%s, voice=%s', prepared.model, prepared.voice)
+        last_error: Optional[TTSError] = None
+        for index, base in enumerate(bases):
+            url = self._minimax_t2a_url(base)
+            try:
+                response = requests.post(url, headers=headers, json=body, timeout=60)
+            except requests.RequestException:
+                last_error = TTSError(
+                    f'MiniMax TTS request failed for {url}',
+                    provider='minimax',
+                    code='network',
+                    user_message='MiniMax 语音合成连接失败，请检查网络连接或稍后重试。',
+                )
+                if index < len(bases) - 1:
+                    continue
+                raise last_error
+            if response.status_code in (401, 403, 404) and index < len(bases) - 1:
+                last_error = self._minimax_http_error(response.status_code)
+                continue
+            if response.status_code >= 400:
+                raise self._minimax_http_error(response.status_code)
+            try:
+                payload = response.json()
+            except ValueError:
+                raise TTSError(
+                    'MiniMax TTS returned invalid JSON',
+                    provider='minimax',
+                    code='invalid_json',
+                    user_message='MiniMax 语音服务返回了无法解析的响应，请稍后重试。',
+                )
+            base_resp = payload.get('base_resp') or {}
+            code = base_resp.get('status_code')
+            message = base_resp.get('status_msg') or ''
+            if code not in (None, 0, 1):
+                error = self._minimax_api_error(code, message)
+                if code == 1004 and index < len(bases) - 1:
+                    last_error = error
+                    continue
+                raise error
+            data = payload.get('data') or {}
+            audio_hex = data.get('audio')
+            if not isinstance(audio_hex, str) or not audio_hex:
+                raise TTSError(
+                    'MiniMax TTS returned no audio',
+                    provider='minimax',
+                    code='empty_audio',
+                    user_message='MiniMax 语音合成未返回音频数据，请检查 MiniMax 账户与语音模型状态后重试。',
+                )
+            try:
+                audio_bytes = bytes.fromhex(audio_hex)
+            except ValueError:
+                raise TTSError(
+                    'MiniMax TTS returned invalid hex audio',
+                    provider='minimax',
+                    code='invalid_audio',
+                    user_message='MiniMax 语音合成返回了无效音频数据，请稍后重试。',
+                )
+            if not audio_bytes:
+                raise TTSError(
+                    'MiniMax TTS returned empty audio bytes',
+                    provider='minimax',
+                    code='empty_audio',
+                    user_message='MiniMax 语音合成未返回音频数据，请检查 MiniMax 账户与语音模型状态后重试。',
+                )
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            with open(output_path, 'wb') as f:
+                f.write(audio_bytes)
+            trace_id = str(payload.get('trace_id') or '')
+            logger.info('MiniMax audio synthesized: trace_id=%s, total=%.2fs -> %s',
+                        trace_id, time.time() - start_time, output_path)
+            return output_path, 0.0, trace_id
+        raise last_error or TTSError(
+            'MiniMax TTS failed without endpoint response',
+            provider='minimax',
+            code='no_endpoint',
+            user_message='MiniMax 语音合成服务暂不可用，请稍后重试。',
+        )
+
     def _voice_meta(self, voice_id: str) -> dict:
         """Return registry metadata for a voice_id (matched via model_id field)."""
-        for meta in VOICES.values():
-            if meta['model_id'] == voice_id:
-                return meta
+        for registry in (VOICES, MINIMAX_VOICES):
+            for meta in registry.values():
+                if meta['model_id'] == voice_id:
+                    return meta
         return {}
 
     @staticmethod
     def list_voices():
         """List available voices with metadata"""
-        return VOICES
+        return {**VOICES, **MINIMAX_VOICES}

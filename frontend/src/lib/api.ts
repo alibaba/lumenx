@@ -141,14 +141,14 @@ async function errorFromResponse(response: Response, fallback: string) {
  *   Tab 1 系统音色 → origin === "system"
  *   Tab 2 我的复刻 → origin === "clone"   (PR-3h)
  *   Tab 3 我的设计 → origin === "design"  (PR-3i)
- * Inside Tab 1, group by family (cosyvoice / qwen3) + dialect markers.
+ * Inside Tab 1, group by family (minimax / cosyvoice / qwen3) + dialect markers.
  */
 export interface VoiceMeta {
     id: string;
     name: string;
     gender: "Male" | "Female" | "Neutral" | "Unknown";
-    model: string;                                            // backend model id (cosyvoice-v3-flash / qwen3-tts-flash / ...)
-    family: "cosyvoice" | "qwen3";
+    model: string;                                            // backend model id (speech-2.8-hd / cosyvoice-v3-flash / qwen3-tts-flash / ...)
+    family: "cosyvoice" | "qwen3" | "minimax";
     supports_instruction: boolean;
     dialect?: string | null;                                  // 'shanghai' | 'beijing' | 'sichuan' | 'cantonese' | etc.
     lang_primary?: string | null;                             // 'es' | 'ru' | 'it' | 'ko' | 'ja' | 'de' | 'fr' for international

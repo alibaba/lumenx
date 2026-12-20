@@ -85,6 +85,7 @@
     "tabDesign": "My Designs",
     "recommended": "Recommended",
     "basedOnCharacter": "based on character ({gender})",
+    "groupMiniMax": "MiniMax Speech",
     "groupCosyvoice": "CosyVoice standard",
     "groupStandardZh": "Qwen3-TTS standard",
     "groupDialect": "Dialect",

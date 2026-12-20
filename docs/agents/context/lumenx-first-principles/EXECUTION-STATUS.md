@@ -1050,3 +1050,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `874643`→`874886`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，H3 `batches` 保持 12 行。
 - 根因与运营动作：平台 DashScope 账户欠费（`Arrearage`）；音色预览固定使用平台 `DASHSCOPE_API_KEY`，用户 BYOK MiniMax 凭证不能用于 CosyVoice/Qwen3 TTS。需为平台 DashScope 账户充值或更换有余额且已开通语音模型的 `DASHSCOPE_API_KEY` 后，系统音色预览与逐句音频才能恢复合成。
 - 回滚方式：将 `backend-before/` 三个后端文件原子恢复至生产路径并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 MiniMax TTS 音色预览接入
+
+- 分支和基线为 `feature/skill-runtime-production` / `06c0ccd` 工作树。责任文件：`src/audio/tts.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/cast/VoicePickerModal.tsx`、`frontend/messages/zh.json`、`frontend/messages/en.json`、`tests/test_minimax_tts.py`、`VoicePickerMiniMax.spec.tsx`、`docs/1-api-reference/minimax-tts.md`、`PRODUCT-CONTRACT.md` 与测试矩阵。
+- 背景：平台 DashScope 账户欠费期间，Studio 音色选择器仅提供 CosyVoice/Qwen3 音色，无法使用平台已配置的 MiniMax Key 或用户已启用的 MiniMax 个人凭证试听与选择系统音色。
+- 后端：`src/audio/tts.py` 新增 46 个精选 MiniMax 系统音色（`MINIMAX_VOICES`，普通话/粤语/英语，默认 `speech-2.8-hd`），与 DashScope `VOICES` 分离以保持 Atelier 内置音色契约；Studio `list_voices()` 合并两组音色。`TTSProcessor` 支持 `minimax` family 的准备与执行：参数映射为 `speed`/`vol`/`pitch`，通过 `POST /v1/t2a_v2` 请求 hex 音频并写入缓存；支持 `sk-cp-` 订阅 Key 的端点回退与 `MINIMAX_BASE_URL` 覆盖；平台模式使用 `MINIMAX_API_KEY`，BYOK 模式仅使用请求级绑定的 `minimax` 个人凭证，缺失时在调用供应商前拒绝且不回退平台 Key；HTTP/业务错误转换为可操作中文说明。
+- 前端：`VoiceMeta.family` 增加 `minimax`；音色选择器新增「MiniMax 语音」分组，并将推荐音色更新为 MiniMax 候选；保留既有 DashScope 分组与试听流程。
+- 验证：后端隔离回归 236 项通过（新增 `test_minimax_tts.py`，覆盖音色目录、Atelier 隔离、参数映射、T2A v2 请求/缓存、BYOK 凭证隔离、错误映射、端点回退与 `/voice/preview`）；前端 `VoicePickerMiniMax.spec.tsx` 2 项通过，`npm run typecheck` 通过，生产静态构建成功；`git diff --check` 通过。测试使用假 `requests.post`、假 `SpeechSynthesizer`、假音频对象与临时目录，不调用真实 MiniMax/DashScope，不产生扣费。本次功能待部署生产。
