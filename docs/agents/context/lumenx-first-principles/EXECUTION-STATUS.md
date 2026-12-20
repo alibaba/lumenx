@@ -958,3 +958,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：用户已保存 MiniMax 个人凭证，但「选择激活的自备 API-Key」仍为仙宫云 H3，且 BYOK 卡片与改写页提示未显示当前激活凭证，用户误以为添加后即生效；同时改写页提示仅判断 BYOK 模式，即使已启用 MiniMax 凭证仍继续显示。
 - 实现：偏好存储新增当前凭证供应商；`ComputeSettings` 在 BYOK 卡片展示当前激活凭证，在已保存凭证列表提供「设为当前」显式启用入口，保存偏好时记录供应商，并在读取旧偏好时补全供应商；`ScriptRewriteModal` 仅在 BYOK 且当前激活凭证供应商不是 `minimax` 时展示 MiniMax 凭证提示。
 - 验证：`ComputeHub.spec.tsx` 5 项与 `ScriptRewriteModal.spec.tsx` 9 项通过（新增「设为当前」激活 MiniMax 凭证、保存偏好记录供应商及已启用 MiniMax 时隐藏提示用例），TypeScript 检查通过。本次为前端修复，待部署静态资源。
+
+## 2026-12-20 BYOK 当前凭证激活与提示准确性修复生产部署
+
+- 部署提交：`0db7103`（`feature/skill-runtime-production`，`fix: 明确 BYOK 当前凭证激活与 MiniMax 提示`）。发布目录 `/www/server/yingban-byok-activate-release-20261220T101622Z`，包含 `static-before.tar.gz` 全量静态备份、`static-candidate/` 候选静态与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。本次无后端与数据库变更，未重启 `lumenx.service`。
+- 根因核对：生产 18:00:55 已成功保存个人 `minimax` 凭证（200），18:02:18 改写请求仍返回 502；用户截图显示「选择激活的自备 API-Key」仍为「仙宫云 H3（xiangongyun）」，保存 MiniMax 凭证后未显式设为当前 BYOK 凭证，且改写页提示仅按 BYOK 模式展示，未反映当前激活凭证供应商。
+- 前端：在 `0db7103` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `5b98ddb5…`，含「设为当前」与供应商偏好的 chunk `/_next/static/chunks/5546.4730b532c66b0f52.js`（262,165 字节）SHA-256 `e741ee98…`，含供应商提示逻辑的 chunk `/_next/static/chunks/5575.d0bf0315f96a0772.js`（837,428 字节）SHA-256 `3ab30743…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
+- 验证仅做静态哈希/公网 200、健康与日志检查；未登录生产写入，未调用真实 MiniMax 接口或产生扣费。
+- 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
