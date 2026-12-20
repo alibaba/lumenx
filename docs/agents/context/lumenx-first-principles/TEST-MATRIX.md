@@ -124,7 +124,7 @@ H3 48G 时长回归：`XiangongyunBatchDuration.spec.tsx` 覆盖默认跟随逐�
 
 GPT Image 2 平台积分扣费：`test_studio_gpt_image_requires_pricing_reserves_and_settles_platform_credits` 覆盖无单价拒绝、零余额 402 不提交、成功按张结算、记录持久化、幂等重放不重复扣费及重放时核对未落盘结算状态；`studio-gpt-reference-request.test.ts` 覆盖前端错误提示映射；`ComputeHub.spec.tsx` 覆盖个人面板媒体单价与积分流水展示。
 
-媒体扣费供应商开关：`test_media_billing_providers_default_to_mulerouter_and_validate_env` 验证默认白名单、大小写解析和非法值拒绝；`test_platform_media_billing_allowlist_reserves_dashscope_images` 与 `test_platform_media_billing_defaults_to_mulerouter_only` 验证 DashScope 仅显式开启时预扣且默认不扣费。
+媒体扣费供应商开关：`test_media_billing_providers_default_include_mulerouter_and_minimax` 验证默认白名单为 `mulerouter` 与 `minimax`、大小写解析和非法值拒绝；`test_platform_media_billing_allowlist_reserves_dashscope_images` 与 `test_platform_media_billing_defaults_to_mulerouter_only` 验证 DashScope 仅显式开启时预扣且默认不扣费。
 
 支付宝充值：`test_platform_alipay_recharge.py` 覆盖页面支付链接签名与金额、合法回调一次性入账、重复通知幂等、篡改金额/未支付状态不扣不入账、未配置通道 503 与配置完整性/HTTPS 校验；`test_platform_db.py` 校验迁移 030；`ComputeHub.spec.tsx` 覆盖创建订单、打开收银台链接与支付后刷新到账。
 
@@ -147,5 +147,7 @@ Studio 项目任务视图：`test_project_task_center_restores_batches_and_separ
 剧本改写按任务选择模型：`test_project_scoped_script_rewrite_forwards_selected_model` 验证显式模型去空白后传给 `LLMAdapter.chat` 并回传实际模型名，`test_script_rewrite_blank_model_falls_back_to_default` 验证空白模型回退默认；[ScriptRewriteModal.spec.tsx](../../../../frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx) 覆盖下拉选择随请求发送模型并展示结果所用模型。测试使用 LLM 替身，不调用真实供应商；模型选择不代表已配置 API Key。
 
 剧本改写 MiniMax 文本模型：`tests/test_llm_minimax.py` 覆盖 `MiniMax-*` 路由、请求不带 DashScope `enable_thinking`、平台积分预扣/结算与用量 provider 标记、订阅 Key 端点回退、自定义 Base URL 与模型前缀规范化、BYOK 凭证隔离与缺失匹配凭证拒绝、鉴权错误脱敏；`test_script_rewrite_minimax_model_forwards_normalized_model` 与 `test_script_rewrite_minimax_model_reports_missing_key` 覆盖改写接口转发规范化模型及缺失 MiniMax 凭证的 502；`test_platform_db.py` 校验迁移 `031_minimax_llm_pricing.sql`，`test_platform_service.py` 校验 MiniMax 积分估算；[ScriptRewriteModal.spec.tsx](../../../../frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx) 覆盖下拉选择 `MiniMax-M4` 并回显本次使用模型；[minimax-key-settings.test.tsx](../../../../frontend/src/__tests__/minimax-key-settings.test.tsx) 覆盖平台与设置页文案。测试使用 LLM 替身和假客户端，不调用真实 MiniMax/DashScope，不产生真实扣费。
+
+MiniMax 文本与图像平台积分计费：`tests/test_platform_minimax_billing.py` 覆盖 `H3-Image`（30 积分/张）、`H3-Image-Highspeed`（15 积分/张）、`image-01`（4 积分/张）按冻结价预扣/结算、供应商失败释放预扣、积分不足在调用供应商前拒绝、未开启 `minimax` 媒体白名单不扣费，以及 MiniMax 文本模型按 token 预扣/结算与模型名规范化；`test_minimax_text_and_image_pricing_are_seeded` 校验迁移 `031`～`033` 的文本与图像定价估算；`test_platform_db.py` 校验迁移 `033_minimax_image_pricing.sql`。测试使用假 HTTP 客户端与真实临时 SQLite 账本，不调用真实 MiniMax 接口、不产生真实扣费。
 
 MiniMax 托管 DeepSeek-Flash：`tests/test_llm_minimax.py` 新增 `test_deepseek_flash_is_routed_through_minimax_platform` 覆盖 `DeepSeek-Flash` / `minimax/deepseek-v4.1-flash-1214` 归属 MiniMax 托管模型、模型 ID 规范化、官方端点优先、无 DashScope `enable_thinking` 与凭证复用；`test_script_rewrite_deepseek_flash_uses_minimax_configuration` 覆盖改写接口按 MiniMax 凭证校验并转发精确模型 ID；`test_platform_db.py` 校验迁移 `032_deepseek_flash_minimax_pricing.sql`，`test_platform_service.py` 校验 DeepSeek-Flash 积分估算；[ScriptRewriteModal.spec.tsx](../../../../frontend/src/components/modules/__tests__/ScriptRewriteModal.spec.tsx) 覆盖选择 `DeepSeek-Flash` 并提交/回显。测试使用 LLM 替身，不调用真实 MiniMax。

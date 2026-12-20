@@ -884,3 +884,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `871807`→`872175`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径与两条改写路由正常，重启后 journal 无 traceback/exception/error；H3 `batches` 保持 12 行。
 - 验证仅做健康、OpenAPI、静态哈希/200、SQLite 只读查询与日志检查；未登录写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/llm_adapter.py`、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；迁移 032 为附加定价行，旧代码可忽略，如需完全还原可使用 `platform.db.before` 并先确认无新增业务写入。本次未触发回滚。
+
+## 2026-12-20 MiniMax 文本与图像模型接入平台积分计费
+
+- 分支和基线为 `feature/skill-runtime-production` / `d63c5ef` 工作树。责任文件：`src/apps/platform/config.py`、`src/apps/comic_gen/api.py`、`src/models/minimax_image.py`、`src/apps/platform/migrations/033_minimax_image_pricing.sql`、`tests/test_platform_minimax_billing.py`、`tests/test_platform_service.py`、`tests/test_platform_admin_api.py`、`tests/test_platform_db.py` 与测试矩阵。
+- 背景：MiniMax 文本模型此前已通过 `LLMAdapter` 与迁移 031/032 接入平台积分，但图像模型（`H3-Image`、`H3-Image-Highspeed`、`image-01`）未进入平台媒体扣费白名单且无媒体定价行；Studio 旧生图/分镜入口直接调用 `MinimaxImageModel.generate`，没有预扣钩子。
+- 实现：`PlatformConfig.media_billing_providers` 默认加入 `minimax`，`LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS` 允许 `dashscope,mulerouter,minimax`（默认 `mulerouter,minimax`），`api.py` 上下文回退同步更新。`MinimaxImageModel.generate` 在平台积分模式且 `minimax` 在白名单时，于请求前通过 `current_compute_billing()` 的 `media_reserve` 按张预扣，成功调用 `media_settle` 按实际 1 张结算，任意异常 `media_release` 释放；积分不足或缺少定价直接抛出，不调用供应商、不落盘。文本模型继续走 `LLMAdapter` 的预扣/结算/释放与 `provider=minimax` 用量标记。
+- 定价：新增迁移 `033_minimax_image_pricing.sql`，写入默认定价版本 `2026-12-20.3`：`MiniMax-H3-Image` 30 积分/张、`MiniMax-H3-Image-Highspeed` 15 积分/张、`image-01` 4 积分/张；管理员可通过媒体定价接口发布新版本。迁移尚未部署到生产。
+- 验证：隔离后端回归 107 项通过（新增 MiniMax 图像三模型预扣/结算、失败释放、积分不足阻断、白名单关闭跳过，以及 MiniMax 文本预扣/结算用例；既有 MiniMax 图像/文本、平台服务/迁移/管理 API 与 Studio 核心图像接纳回归通过）。测试使用假 HTTP 客户端与临时 SQLite，不调用真实 MiniMax 接口、不产生扣费。本次未部署生产。
+- 部署边界：生产需应用迁移 033；若生产显式设置 `LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS` 且只包含 `mulerouter`/`dashscope`，需加入 `minimax` 才会启用图像积分扣费。

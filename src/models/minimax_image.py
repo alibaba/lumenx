@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 import time
+import uuid
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -19,6 +20,15 @@ except Exception:
         from src.core.provider_credentials import current_provider_credential
     except Exception:
         def current_provider_credential(_provider: str):
+            return None
+
+try:
+    from ..core.compute_billing import current_compute_billing
+except Exception:
+    try:
+        from src.core.compute_billing import current_compute_billing
+    except Exception:
+        def current_compute_billing():
             return None
 
 from .image import ImageGenModel
@@ -215,6 +225,80 @@ class MinimaxImageModel(ImageGenModel):
 
         effective_model_name = model_name or self.model_name
         api_model_id = map_model_name_to_api_id(effective_model_name)
+        reservation = self._reserve_platform_credits(api_model_id)
+        try:
+            self._generate_remote(
+                prompt,
+                output_path,
+                api_key=api_key,
+                api_model_id=api_model_id,
+                ref_image_path=ref_image_path,
+                ref_image_paths=ref_image_paths,
+                size=size,
+                **kwargs,
+            )
+        except BaseException:
+            self._release_platform_credits(reservation)
+            raise
+        self._settle_platform_credits(reservation)
+        return output_path, time.time() - start_time
+
+    @staticmethod
+    def _reserve_platform_credits(api_model_id: str) -> Optional[Dict[str, str]]:
+        """Reserve one image of platform credits when the request uses platform billing."""
+        context = current_compute_billing() or {}
+        if context.get("mode") != "platform_credits":
+            return None
+        if "minimax" not in (context.get("media_billing_providers") or frozenset()):
+            return None
+        reserve = context.get("media_reserve")
+        if not callable(reserve):
+            return None
+        key = f"minimax-image:{uuid.uuid4()}"
+        reservation = reserve("minimax", api_model_id, "image", 1, key, key)
+        reservation_id = reservation.get("reservation_id") if isinstance(reservation, dict) else None
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise RuntimeError("MiniMax image platform billing reservation failed")
+        return {"reservation_id": reservation_id, "model": api_model_id}
+
+    @staticmethod
+    def _settle_platform_credits(reservation: Optional[Dict[str, str]]) -> None:
+        if not reservation:
+            return
+        context = current_compute_billing() or {}
+        settle = context.get("media_settle")
+        if not callable(settle):
+            return
+        try:
+            settle(reservation["reservation_id"], "minimax", reservation["model"], "image", 1)
+        except Exception:
+            logger.warning("MiniMax image platform billing settlement deferred", exc_info=True)
+
+    @staticmethod
+    def _release_platform_credits(reservation: Optional[Dict[str, str]]) -> None:
+        if not reservation:
+            return
+        context = current_compute_billing() or {}
+        release = context.get("media_release")
+        if not callable(release):
+            return
+        try:
+            release(reservation["reservation_id"])
+        except Exception:
+            logger.warning("MiniMax image platform billing release failed", exc_info=True)
+
+    def _generate_remote(
+        self,
+        prompt: str,
+        output_path: str,
+        *,
+        api_key: str,
+        api_model_id: str,
+        ref_image_path: Optional[str] = None,
+        ref_image_paths: Optional[list] = None,
+        size: Optional[str] = None,
+        **kwargs,
+    ) -> None:
         aspect_ratio = map_size_to_aspect_ratio(size or self.params.get("size"))
 
         # Collect reference images (up to 16 supported by H3-Image)
@@ -376,6 +460,3 @@ class MinimaxImageModel(ImageGenModel):
 
         if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError("MiniMax image generation produced an empty image file")
-
-        elapsed = time.time() - start_time
-        return output_path, elapsed

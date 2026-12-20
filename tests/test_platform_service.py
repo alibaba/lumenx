@@ -115,6 +115,22 @@ def test_media_pricing_estimate_supports_model_fallback(tmp_path):
     assert estimate["credits_per_unit"] == 4
 
 
+def test_minimax_text_and_image_pricing_are_seeded(tmp_path):
+    svc = service(tmp_path)
+    for model, expected in (
+        ("MiniMax-M4", 6), ("MiniMax-M4-Highspeed", 6), ("MiniMax-M3.1-Flash", 5),
+        ("MiniMax-M3", 6), ("DeepSeek-Flash", 5),
+    ):
+        assert svc.estimate_credits("minimax", model, 1200, 800)["estimated_credits"] == expected
+    for model, expected_per_unit in (
+        ("MiniMax-H3-Image", 30), ("MiniMax-H3-Image-Highspeed", 15), ("image-01", 4),
+    ):
+        estimate = svc.estimate_media_credits("minimax", model, "image", 2)
+        assert estimate["credits_per_unit"] == expected_per_unit
+        assert estimate["estimated_credits"] == expected_per_unit * 2
+        assert estimate["pricing_version"] == "2026-12-20.3"
+
+
 def test_media_credit_reservation_uses_pricing_version_and_is_idempotent(tmp_path):
     svc = service(tmp_path)
     admin = svc.register("admin", "a" * 12, role="admin")

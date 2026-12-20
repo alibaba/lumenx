@@ -117,11 +117,13 @@ def test_admin_media_pricing_is_role_gated_versioned_and_audited(tmp_path):
     assert any(item["event_type"] == "media_pricing.published" for item in events)
 
 
-def test_media_billing_providers_default_to_mulerouter_and_validate_env(monkeypatch):
+def test_media_billing_providers_default_include_mulerouter_and_minimax(monkeypatch):
     monkeypatch.delenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", raising=False)
-    assert PlatformConfig.from_env().media_billing_providers == frozenset({"mulerouter"})
+    assert PlatformConfig.from_env().media_billing_providers == frozenset({"mulerouter", "minimax"})
     monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", " DASHSCOPE, mulerouter ")
     assert PlatformConfig.from_env().media_billing_providers == frozenset({"dashscope", "mulerouter"})
+    monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "minimax")
+    assert PlatformConfig.from_env().media_billing_providers == frozenset({"minimax"})
     monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "dashscope,unknown")
-    with pytest.raises(ValueError, match="only dashscope and mulerouter"):
+    with pytest.raises(ValueError, match="only dashscope, mulerouter and minimax"):
         PlatformConfig.from_env()

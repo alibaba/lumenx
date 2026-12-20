@@ -1354,7 +1354,7 @@ def create_app(
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
             "credit_balance": (lambda: platform.credit_balance(actor)["available_credits"])
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else None,
-            "media_billing_providers": (getattr(getattr(platform, "config", None), "media_billing_providers", frozenset({"mulerouter"}))
+            "media_billing_providers": (getattr(getattr(platform, "config", None), "media_billing_providers", frozenset({"mulerouter", "minimax"}))
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else frozenset()),
         })
         recorder_token = bind_token_usage_recorder(

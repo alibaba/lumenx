@@ -30,7 +30,7 @@ class PlatformConfig:
     skill_redis_url: str | None = None
     skill_postgres_url: str | None = None
     registration_invite_required: bool = False
-    media_billing_providers: frozenset[str] = frozenset({"mulerouter"})
+    media_billing_providers: frozenset[str] = frozenset({"mulerouter", "minimax"})
     alipay_app_id: str | None = None
     alipay_private_key: str | None = None
     alipay_public_key: str | None = None
@@ -86,10 +86,10 @@ class PlatformConfig:
 
     @staticmethod
     def _media_billing_providers() -> frozenset[str]:
-        raw = os.getenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "mulerouter")
+        raw = os.getenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "mulerouter,minimax")
         providers = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
-        if not providers <= {"dashscope", "mulerouter"}:
-            raise ValueError("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS supports only dashscope and mulerouter")
+        if not providers <= {"dashscope", "mulerouter", "minimax"}:
+            raise ValueError("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS supports only dashscope, mulerouter and minimax")
         return providers
 
     def sqlite_path(self) -> Path:
