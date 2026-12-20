@@ -910,3 +910,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：生产在剧本改写选择 `DeepSeek-Flash` / MiniMax 模型时返回 502「MiniMax 服务未配置或 API Key 缺失」。核对生产 `data/config.json` 存在 `MINIMAX_API_KEY` 且平台积分模式可用；生产个人凭证仅有 DashScope 等供应商、无 MiniMax 个人凭证，浏览器处于 BYOK 模式时按契约不回退平台 Key，但原错误未说明是模式或凭证供应商不匹配。
 - 实现：新增请求级原始凭证绑定读取与 `LLMAdapter.missing_credential_detail`；平台积分模式提示管理员配置平台 MiniMax Key，BYOK 模式明确提示当前个人凭证供应商（如 dashscope）与所选 MiniMax 模型不匹配，并指引在「算力中心 → 算力与凭证」选择 MiniMax 个人凭证或切换为平台积分；非 MiniMax 模型同样区分 BYOK 凭证供应商不匹配。剧本改写接口改用该提示。前端在 BYOK 模式下选择 MiniMax 模型时提前展示黄色提示与「前往算力设置」入口，切换模型时清除旧错误提示。
 - 验证：隔离后端相关回归 116 项通过（新增 BYOK 不匹配提示、平台 Key 缺失提示与改写接口 502 指引用例）；前端 `ScriptRewriteModal.spec.tsx` 8 项与 `minimax-key-settings.test.tsx` 2 项通过，TypeScript 检查通过。测试使用假凭证与替身，不调用真实供应商、不产生扣费。本次修复待部署生产。
+
+## 2026-12-20 MiniMax BYOK 凭证提示修复生产部署
+
+- 部署提交：`9806c56`（`feature/skill-runtime-production`，`fix: 明确 MiniMax 模型 BYOK 凭证提示`）。发布目录 `/www/server/yingban-minimax-byok-release-20261220T094445Z`，包含 `backend-before/` 原 `api.py`、`llm_adapter.py`、`provider_credentials.py`，`candidate/` 候选包，在线 SQLite 备份 `platform.db.before`（956K）与 `h3-scheduler.sqlite3.before`（28K），以及 `static-before.tar.gz` 全量静态备份。未执行数据库迁移，未改写项目数据与队列。
+- 根因核对：生产 `data/config.json` 存在 `MINIMAX_API_KEY`，平台积分模式下 MiniMax 模型检查为已配置；生产个人凭证仅有 DashScope / 仙宫云等供应商、无 MiniMax 个人凭证，浏览器处于 BYOK 模式并选择 DashScope 凭证时，按契约不回退平台 Key。原 502 文案仅提示「MiniMax 服务未配置或 API Key 缺失」，未说明模式或凭证供应商不匹配。
+- 后端：核对生产三文件基线哈希与 `9806c56` 父提交一致后原子替换 `src/apps/comic_gen/api.py`、`src/apps/comic_gen/llm_adapter.py`、`src/core/provider_credentials.py`，保留原属主/权限；部署后三文件 SHA-256 分别为 `041f7a28…`、`794f05c4…`、`09d0f621…`，与候选一致。离线加载生产配置验证：平台积分模式 `is_model_configured("DeepSeek-Flash")=True`，BYOK 绑定 DashScope 凭证时返回 502 指引「当前算力来源为个人凭证（BYOK，dashscope），所选 MiniMax 模型需要 MiniMax 个人凭证；请在『算力中心 → 算力与凭证』选择 MiniMax 凭证，或切换为平台积分后重试」。
+- 前端：在 `9806c56` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`；`index.html`（11,613 字节）SHA-256 `5c4d2ce7…`，含 BYOK 提示与算力设置入口标记的 chunk `/_next/static/chunks/5575.86ed96b391c09af5.js`（837,092 字节）SHA-256 `e737fa1e…`，公网 `/static/` 返回 200 且标记存在。
+- 重启与读回：`lumenx.service` MainPID `872529`→`872814`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径及两条剧本改写路由正常，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，MiniMax 三条媒体定价保持启用。
+- 验证仅做健康、OpenAPI、静态哈希/200、SQLite 只读查询、离线凭证指引检查与日志检查；未登录写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
+- 回滚方式：恢复 `backend-before/` 三个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
