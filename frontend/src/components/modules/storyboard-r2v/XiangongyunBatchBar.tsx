@@ -142,7 +142,8 @@ export default function XiangongyunBatchBar({
     const isBatchActive = activeBatches.some(batch => batchInProgress(batch, staging, batchTracked(batch)));
     const selectedShots = shots.filter(s => selectedShotIds.includes(s.id));
     const referenceUrls = (shot: typeof shots[number], r2v: boolean): string[] => {
-        const resolved = r2v && resolveReferenceUrls ? resolveReferenceUrls(shot) : (shot.reference_image_urls || []);
+        const direct = Array.isArray(shot.referenceUrls) ? shot.referenceUrls : (shot.reference_image_urls || []);
+        const resolved = r2v && resolveReferenceUrls ? resolveReferenceUrls(shot) : direct;
         // R2V ignores image_url. Use the saved active image if no tagged assets resolve.
         const fallback = shot.t2iImageUrl || shot.t2i_image_url || shot.imageUrl || shot.image_url;
         return resolved.length ? Array.from(new Set<string>(resolved)) : r2v && fallback ? [fallback] : [];
@@ -605,7 +606,7 @@ export default function XiangongyunBatchBar({
                 <p role="status">所选分镜已在其他在途 H3 批次中，请等待该批次结束或改选其他分镜。</p>
             )}
             {formal && currentModel !== H3_R2V_MODEL && <p role="status">请选择 H3 R2V 模型。</p>}
-            {formal && selectedShotIds.length > 0 && !formalReferencesReady && <p role="status">H3 48G 需要为每个镜头保存一张参考图。</p>}
+            {formal && selectedShotIds.length > 0 && !formalReferencesReady && <p role="status">H3 48G 需要为每个镜头保存一张参考图，请在分镜卡片的「添加参考图」中上传并保存。</p>}
             {formal && (
                 <div className="my-2 flex flex-wrap items-center gap-2 text-xs text-slate-200">
                     <label className="flex flex-wrap items-center gap-2">

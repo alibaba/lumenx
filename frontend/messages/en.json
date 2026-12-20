@@ -1874,6 +1874,8 @@
     "referenceImagesAdd": "Add reference",
     "referenceImagesLimit": "Up to {count} reference images",
     "referenceImagesRemove": "Remove reference image",
+    "h3ReferenceLabel": "H3 reference image",
+    "h3ReferenceHint": "Save one reference image per shot to submit an H3 48G batch",
     "t2iStoryboardBadge": "Storyboard",
     "t2iStoryboardBadgeTooltip": "From the Storyboard stage render",
     "genToastNoScript": "Please enter script text before generating storyboard",

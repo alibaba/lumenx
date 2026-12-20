@@ -1228,3 +1228,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `879557`→`880047`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 与 `https://yingban.dajilin.net/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径且 `XiangongyunBatchGenerateRequest`、`XiangongyunBatchPreviewRequest` 均包含 `auto_provision`；重启后 journal 无 error/traceback/exception。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、OpenAPI 字段、队列表结构与公开读回；未登录生产写入，未调用真实供应商部署或生成接口，未创建真实实例、未开机、未产生扣费。H3 个人入口自动创建仍需后续按需真机验收。
 - 回滚方式：将 `backend-before/` 三个后端文件原子恢复至 `/www/server/lumenx-backend` 对应路径（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 H3 分镜参考图无法选择修复
+
+- 分支和基线为 `feature/skill-runtime-production` 工作树。责任文件：`frontend/src/components/modules/StoryboardR2V.tsx`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、`frontend/src/components/modules/storyboard-r2v/shot-panel/T2ISubsection.tsx`、`frontend/src/components/modules/storyboard-r2v/shot-panel/ShotReferenceImages.tsx`（新增）、`frontend/messages/zh.json`、`frontend/messages/en.json`、`src/apps/comic_gen/api.py`、`frontend/src/components/modules/__tests__/StoryboardR2VSubmit.spec.tsx` 与 H3 API 文档/测试矩阵。
+- 问题：用户截图中 H3 48G 批次提交按钮因「参考图 0 张」禁用。该镜头引用的角色尚未生成资产图，直接 R2V 镜头展开面板又没有参考图上传入口，用户无法在界面补齐每镜必需的参考图；同时批次栏解析参考图时始终走提示词标签解析，忽略镜头已显式保存的参考图。
+- 修复：抽离共享 `ShotReferenceImages` 控件并在直接 R2V 镜头展开面板提供上传、移除与 H3 专属提示；上传后以 `local_url` 保存到帧 `reference_image_urls`。H3 批次栏与前端解析优先使用已保存的显式参考图，无显式参考图时才回退提示词标签解析；后端保持显式参考图优先并更新 `reference_required` 提示文案，引导在分镜卡片添加并保存参考图。
+- 验证：后端隔离四套 157 项通过；前端 `StoryboardR2VSubmit.spec.tsx` 58 项、`T2IReferenceImages.spec.tsx` 2 项、`XiangongyunBatchDuration.spec.tsx` 21 项共 81 项通过；`tsc --noEmit`、文档检查与 `git diff --check` 通过。测试使用假上传与假供应商，不创建真实实例、不调用真实生成或产生扣费。本次改动尚未部署生产。

@@ -482,6 +482,81 @@ describe('StoryboardR2V video submit readback', () => {
             items: [expect.objectContaining({ duration: 5, resolution: '768p', generation_mode: 'r2v' })],
         })]);
     });
+    it('prefers a saved H3 reference image over unresolved prompt tags', async () => {
+        usePlatformStore.setState({ user: { id: 'creator', username: 'creator', role: 'creator' } });
+        localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
+        const initial = projectWithVideoTasks();
+        const savedFrame = {
+            ...initial.frames[0],
+            action_description: '[character1:missing] Toy train',
+            visual_description: '[character1:missing] Toy train',
+            assembled_prompt: '[character1:missing] Toy train',
+            reference_image_urls: ['uploads/manual-ref.png'],
+            rendered_image_url: 'uploads/storyboard.png',
+            duration: 5,
+            workbench_tab_mode: 'direct_r2v' as const,
+        };
+        const base = `${API_URL}/projects/${initial.id}/xiangongyun`;
+        vi.mocked(axios.get).mockImplementation(async (url) => ({ data: url === `${base}/status` ? {
+            verified: true, instances: [{ id: 'my-gpu', name: 'My GPU', gpu_model: 'RTX 4090 D', status: 'shutdown' }], active_batch: null,
+            capability: { formal_48g: true, personal_formal_48g: true, contract_configured: true,
+                admission_open: true, reservation_blocked: false },
+        } : enriched(ack([savedFrame], initial.id, initial.revision)) }));
+        vi.mocked(axios.post).mockImplementation(async (url) => ({
+            data: String(url).endsWith('/batch_preview') ? {
+                project_id: initial.id, definition: 'H3 48G formal batch preview v1', formal_48g: true,
+                formal_mode: 'personal', model: 'xiangongyun-h3-r2v', can_submit: true,
+                selected_shot_count: 1, selected_generate_count: 1, selected_reuse_count: 0,
+                all_shots_count: 1, selected_duration_sec: 15, all_shots_duration_sec: 15,
+                items: [{ frame_id: 'f1', status: 'ready', duration: 15, resolution: '768p',
+                    prompt: '[character1:missing] Toy train', reference_count: 1, reference_urls: ['uploads/manual-ref.png'],
+                    reasons: [], warnings: [], reusable: false, regenerate: false, will_generate: true,
+                    reuse_evidence: 'none', reuse_task_id: null, reuse_video_url: null,
+                    reuse_candidate_task_id: null, reuse_candidate_video_url: null }],
+                blocking_reasons: [], capacity: { limit: 2, active_batches: 0 },
+                billing: { platform_credits: null, gpu_billing: 'separate', note: 'GPU 费用单列' },
+            } : { batch_id: 'formal-batch', task_ids: [], total_count: 1 },
+        }));
+        renderPage({ ...initial, workflow_mode: 'r2v', frames: [savedFrame] });
+        fireEvent.click(await screen.findByRole('button', { name: 'open H3 batch' }));
+        const submit = screen.getByRole('button', { name: /提交 H3 48G 批次/ });
+        await waitFor(() => expect(submit).toBeEnabled());
+        const previewCall = vi.mocked(axios.post).mock.calls.find(([url]) => String(url).endsWith('/batch_preview'));
+        expect((previewCall?.[1] as any).items[0].reference_image_urls).toEqual(['uploads/manual-ref.png']);
+        fireEvent.click(submit);
+        await waitFor(() => expect(vi.mocked(axios.post).mock.calls.some(([url]) => String(url).endsWith('/batch_generate'))).toBe(true));
+        const generateCall = vi.mocked(axios.post).mock.calls.find(([url]) => String(url).endsWith('/batch_generate'));
+        expect((generateCall?.[1] as any).items[0].reference_image_urls).toEqual(['uploads/manual-ref.png']);
+    });
+    it('uploads and saves a direct R2V shot reference image for H3', async () => {
+        localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
+        const initial = projectWithVideoTasks();
+        const savedFrame = {
+            ...initial.frames[0],
+            workbench_tab_mode: 'direct_r2v' as const,
+            reference_image_urls: ['uploads/manual-ref.png'],
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+            url: 'https://oss.example.com/signed.png?secret=1',
+            local_url: 'uploads/manual-ref.png',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+        vi.mocked(axios.get).mockImplementation(async (url) => ({ data: url.endsWith('/xiangongyun/status') ? {
+            verified: true, balance: 10, instances: [], active_batch: null,
+            capability: { contract_configured: true },
+        } : enriched(ack([savedFrame], initial.id, initial.revision)) }));
+        vi.mocked(axios.post).mockResolvedValue({ data: ack([savedFrame], initial.id, initial.revision + 1) });
+        const { container } = renderPage({ ...initial, workflow_mode: 'r2v', frames: [{ ...initial.frames[0], reference_image_urls: [] }] });
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'toggle shot' }));
+        await screen.findByText('H3 参考图');
+        const input = Array.from(container.querySelectorAll('input[type="file"]')).at(-1)!;
+        const file = new File([new Uint8Array([1, 2, 3])], 'reference.png', { type: 'image/png' });
+        fireEvent.change(input, { target: { files: [file] } });
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith(`${API_URL}/projects/a/frames/update`, {
+            frame_id: 'f1', expected_revision: 3, reference_image_urls: ['uploads/manual-ref.png'],
+        }));
+        await screen.findByRole('button', { name: /移除参考图 1/ });
+        expect(JSON.stringify(vi.mocked(axios.post).mock.calls[0][1])).not.toContain('oss.example.com');
+    });
     it.each([false, true])('follows the original staging receipt through release (ambiguous POST: %s)', async (ambiguous) => {
         localStorage.setItem('storyboard-r2v-r2v-model', 'xiangongyun-h3-r2v');
         const initial = projectWithVideoTasks();

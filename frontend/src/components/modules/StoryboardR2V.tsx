@@ -33,6 +33,7 @@ import {
 import { overridePanelSectionState } from "./storyboard-r2v/shot-panel/usePanelSectionState";
 import ParamsSection, { type ParamsState } from "./storyboard-r2v/shot-panel/ParamsSection";
 import T2ISubsection from "./storyboard-r2v/shot-panel/T2ISubsection";
+import ShotReferenceImages, { type ReferenceUploadError } from "./storyboard-r2v/shot-panel/ShotReferenceImages";
 import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
 import CompareModal from "./storyboard-r2v/shot-panel/CompareModal";
 import TaskQueueButton from "./storyboard-r2v/shot-panel/TaskQueueButton";
@@ -2914,7 +2915,14 @@ function StoryboardR2VSession() {
                                 return { duration: params.duration, resolution: params.resolution, singleShot: params.singleShotPrompt };
                             }}
                             blockedReason={generationBlockedState()?.message}
-                            resolveReferenceUrls={(shot) => parseAssetTags(shot.prompt)}
+                            resolveReferenceUrls={(shot) => {
+                                const explicit = [
+                                    ...(Array.isArray(shot.referenceUrls) ? shot.referenceUrls : []),
+                                    ...(Array.isArray(shot.reference_image_urls) ? shot.reference_image_urls : []),
+                                ].filter((url: unknown): url is string => typeof url === "string" && Boolean(url.trim()));
+                                const unique = Array.from(new Set(explicit));
+                                return unique.length > 0 ? unique : parseAssetTags(shot.prompt);
+                            }}
                             onRefreshProject={() => {
                                 if (currentProject?.id) {
                                     void readProjectOnce(currentProject.id);
@@ -2934,6 +2942,32 @@ function StoryboardR2VSession() {
                     const activeModel = modelList.find(m => m.id === paramsState.model);
                     const shotTypeSupport = activeModel?.params?.shotType;
                     const shotTypeOptions = shotTypeSupport === true ? ["single", "multi"] : shotTypeSupport ? shotTypeSupport.options : [];
+                    const maxShotReferences = isXiangongyunModel ? 1 : 3;
+                    const addShotReference = async (file: File): Promise<ReferenceUploadError | void> => {
+                        if (!currentProject) return { code: "network", detail: "no current project" };
+                        if ((shot.referenceUrls ?? []).length >= maxShotReferences) {
+                            return { code: "type", detail: t("referenceImagesLimit", { count: maxShotReferences }) };
+                        }
+                        try {
+                            const uploaded = await api.uploadFile(file);
+                            const referenceUrl = uploaded.local_url || uploaded.url;
+                            if (!referenceUrl) return { code: "server", detail: "empty upload url" };
+                            const next = Array.from(new Set([...(shot.referenceUrls ?? []), referenceUrl]));
+                            const saved = await updateFrameReferences(shot.id, next);
+                            return saved ? undefined : { code: "server", detail: "参考图保存失败" };
+                        } catch (err: unknown) {
+                            const response = typeof err === "object" && err !== null && "response" in err
+                                ? (err as { response?: { status?: number; data?: { detail?: unknown } } }).response
+                                : undefined;
+                            const detail = response?.data?.detail || (err instanceof Error ? err.message : undefined) || "上传失败";
+                            if (response?.status === 413) return { code: "size", detail: String(detail) };
+                            if (response?.status === 415) return { code: "type", detail: String(detail) };
+                            return { code: "network", detail: String(detail) };
+                        }
+                    };
+                    const removeShotReference = async (url: string) => {
+                        await updateFrameReferences(shot.id, (shot.referenceUrls ?? []).filter(item => item !== url));
+                    };
                     return (
                     /* Plain div (was motion.div) — staggered enter
                        animation re-fired every time the user switched
@@ -3152,31 +3186,9 @@ function StoryboardR2VSession() {
                                         }))}
                                         onGenerate={() => generateT2I(index, requests)}
                                         referenceUrls={shot.referenceUrls ?? []}
-                                        onAddReference={async (file) => {
-                                            if (!currentProject) return { code: "network", detail: "no current project" };
-                                            if ((shot.referenceUrls ?? []).length >= 3) {
-                                                return { code: "type", detail: "最多上传 3 张参考图" };
-                                            }
-                                            try {
-                                                const uploaded = await api.uploadFile(file);
-                                                const referenceUrl = uploaded.local_url || uploaded.url;
-                                                if (!referenceUrl) return { code: "server", detail: "empty upload url" };
-                                                const next = Array.from(new Set([...(shot.referenceUrls ?? []), referenceUrl]));
-                                                const saved = await updateFrameReferences(shot.id, next);
-                                                return saved ? undefined : { code: "server", detail: "参考图保存失败" };
-                                            } catch (err: unknown) {
-                                                const response = typeof err === "object" && err !== null && "response" in err
-                                                    ? (err as { response?: { status?: number; data?: { detail?: unknown } } }).response
-                                                    : undefined;
-                                                const detail = response?.data?.detail || (err instanceof Error ? err.message : undefined) || "上传失败";
-                                                if (response?.status === 413) return { code: "size", detail: String(detail) };
-                                                if (response?.status === 415) return { code: "type", detail: String(detail) };
-                                                return { code: "network", detail: String(detail) };
-                                            }
-                                        }}
-                                        onRemoveReference={async (url) => {
-                                            await updateFrameReferences(shot.id, (shot.referenceUrls ?? []).filter(item => item !== url));
-                                        }}
+                                        maxReferences={maxShotReferences}
+                                        onAddReference={addShotReference}
+                                        onRemoveReference={removeShotReference}
                                         onUpload={async (file) => {
                                             // Upload only targets committed frames. The add-shot CTA
                                             // creates the frame first; upload no longer hides a lazy
@@ -3307,7 +3319,18 @@ function StoryboardR2VSession() {
                                         resolveUrl={resolveAssetUrl}
                                     />
                                 </div>
-                            ) : null}
+                            ) : (
+                                <div className="border-t border-glass-border">
+                                    <ShotReferenceImages
+                                        urls={shot.referenceUrls ?? []}
+                                        max={maxShotReferences}
+                                        uploadingDisabled={requests.busy || requiresReadback}
+                                        onAdd={addShotReference}
+                                        onRemove={removeShotReference}
+                                        {...(isXiangongyunModel ? { label: t("h3ReferenceLabel"), hint: t("h3ReferenceHint") } : {})}
+                                    />
+                                </div>
+                            )}
                             {/* Step 2 · 生成视频 (ParamsSection) — always shown
                                 when shot expanded; renders below Step 1 in
                                 t2i_i2v mode, and is the only section above

@@ -1874,6 +1874,8 @@
     "referenceImagesAdd": "添加参考图",
     "referenceImagesLimit": "最多 {count} 张参考图",
     "referenceImagesRemove": "移除参考图",
+    "h3ReferenceLabel": "H3 参考图",
+    "h3ReferenceHint": "每镜保存 1 张参考图后即可提交 H3 48G 批次",
     "t2iStoryboardBadge": "Storyboard",
     "t2iStoryboardBadgeTooltip": "来自 Storyboard 阶段生成的图",
     "genToastNoScript": "请先输入剧本文本再生成分镜",

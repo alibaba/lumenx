@@ -5975,7 +5975,7 @@ def preview_xiangongyun_batch(
             refs = normalized_refs
             if len(refs) != 1:
                 if len(refs) == 0:
-                    reasons.append({"code": "reference_required", "message": "H3 48G 需要为每个镜头保存一张参考图"})
+                    reasons.append({"code": "reference_required", "message": "H3 48G 需要为每个镜头保存一张参考图，请在分镜卡片中添加并保存参考图"})
                 else:
                     reasons.append({"code": "reference_multiple", "message": "H3 48G 每个镜头只能使用一张参考图"})
             else:
