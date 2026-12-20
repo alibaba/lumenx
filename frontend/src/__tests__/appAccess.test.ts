@@ -153,6 +153,25 @@ describe("app access client", () => {
         window.removeEventListener(APP_ACCESS_SESSION_EXPIRED_EVENT, listener);
     });
 
+    it("sends all enabled BYOK credential refs for multi-provider requests", async () => {
+        activateRuntimeEnvironment({ schema_version: 1, storage_id: "11111111-1111-4111-8111-111111111111" });
+        window.localStorage.setItem("lumenx_billing_mode", "byok");
+        window.localStorage.setItem("lumenx_credential_map", JSON.stringify({
+            minimax: "minimax-ref",
+            mulerouter: "mulerouter-ref",
+        }));
+        const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await appAccessFetch(`${API_URL}/projects`, { method: "GET" });
+
+        const headers = fetchMock.mock.calls[0][1].headers as Headers;
+        expect(headers.get("X-LumenX-Billing-Mode")).toBe("byok");
+        expect(headers.get("X-LumenX-Credential-Refs")).toBe("minimax-ref,mulerouter-ref");
+        expect(headers.get("X-LumenX-Credential-Ref")).toBeNull();
+        window.localStorage.clear();
+    });
+
     it("omits the storage identity header for discovery endpoints", async () => {
         activateRuntimeEnvironment({ schema_version: 1, storage_id: "11111111-1111-4111-8111-111111111111" });
         const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));

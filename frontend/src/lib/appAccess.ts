@@ -2,6 +2,7 @@ import axios from "axios";
 
 import { API_URL } from "@/lib/apiUrl";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, type RuntimeEnvironment } from "@/lib/runtimeEnvironment";
+import { getCredentialRefs } from "@/lib/computePreference";
 
 export const APP_ACCESS_API_URL = API_URL;
 export const APP_ACCESS_SESSION_EXPIRED_EVENT = "lumenx:app-access-session-expired";
@@ -266,8 +267,11 @@ export async function appAccessFetch(input: RequestInfo | URL, init: RequestInit
         if (!headers.has("X-LumenX-Product")) headers.set("X-LumenX-Product", "studio");
         const billingMode = window.localStorage.getItem("lumenx_billing_mode") === "byok" ? "byok" : "platform_credits";
         headers.set("X-LumenX-Billing-Mode", billingMode);
-        const credentialRef = window.localStorage.getItem("lumenx_credential_ref");
-        if (billingMode === "byok" && credentialRef) headers.set("X-LumenX-Credential-Ref", credentialRef);
+        const credentialRefs = getCredentialRefs();
+        if (billingMode === "byok" && credentialRefs.length) {
+            headers.set("X-LumenX-Credential-Refs", credentialRefs.join(","));
+            if (credentialRefs.length === 1) headers.set("X-LumenX-Credential-Ref", credentialRefs[0]);
+        }
         baseInit.headers = headers;
     }
     const response = await fetch(input, shouldAttach && !discovery && environment
@@ -320,9 +324,12 @@ export function installAppAccessAxiosInterceptors(axiosClient: MaybeAxios = axio
             if (platformToken && !requestHeaders.Authorization && !requestHeaders.authorization) requestHeaders.Authorization = `Bearer ${platformToken}`;
             requestHeaders["X-LumenX-Product"] = requestHeaders["X-LumenX-Product"] || "studio";
             requestHeaders["X-LumenX-Billing-Mode"] = typeof window !== "undefined" && window.localStorage.getItem("lumenx_billing_mode") === "byok" ? "byok" : "platform_credits";
-            if (typeof window !== "undefined") {
-                const credentialRef = window.localStorage.getItem("lumenx_credential_ref");
-                if (credentialRef && requestHeaders["X-LumenX-Billing-Mode"] === "byok") requestHeaders["X-LumenX-Credential-Ref"] = credentialRef;
+            if (requestHeaders["X-LumenX-Billing-Mode"] === "byok") {
+                const credentialRefs = getCredentialRefs();
+                if (credentialRefs.length) {
+                    requestHeaders["X-LumenX-Credential-Refs"] = credentialRefs.join(",");
+                    if (credentialRefs.length === 1) requestHeaders["X-LumenX-Credential-Ref"] = credentialRefs[0];
+                }
             }
             next.headers = requestHeaders;
             next.__lumenxEnvironmentKey = environment.key;

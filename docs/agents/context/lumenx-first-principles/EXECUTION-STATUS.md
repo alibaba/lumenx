@@ -983,3 +983,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
 - 验证仅做静态哈希/公网 200、健康、SQLite 只读计数与日志检查；未登录生产写入，未调用真实供应商或产生扣费。
 - 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
+
+## 2026-12-20 多供应商统一 BYOK 凭证支持
+
+- 分支和基线为 `feature/skill-runtime-production` / `2800df1` 工作树。责任文件：`src/core/provider_credentials.py`、`src/apps/comic_gen/api.py`、`src/apps/comic_gen/llm_adapter.py`、`frontend/src/lib/computePreference.ts`、`frontend/src/lib/appAccess.ts`、`frontend/src/components/platform/ComputeSettings.tsx`、`frontend/src/components/modules/ScriptRewriteModal.tsx`、前端回归、`tests/test_platform_multi_byok.py` 与测试矩阵。
+- 背景：现有统一 BYOK 入口在浏览器和中间件只保存/解析单个 `X-LumenX-Credential-Ref`，用户需要同时使用 MiniMax 文本/图像、MuleRouter 图像或多个自定义供应商时每次都要切换当前凭证。
+- 后端：请求级凭证绑定改为按供应商索引的映射，`current_provider_credential(provider)` 按需取对应供应商凭据；中间件新增 `X-LumenX-Credential-Refs`（逗号分隔凭证 ID，上限 50 个），逐个按当前登录用户校验归属、解密并绑定，保留单个 `X-LumenX-Credential-Ref` 兼容路径；缺失/不匹配提示列出已启用供应商。计费与凭证隔离契约不变，BYOK 仍不回退平台 Key。
+- 前端：`computePreference` 改为 `lumenx_credential_map`（供应商 → 凭证 ID），兼容迁移旧单凭证偏好；请求拦截器与 fetch 发送 `X-LumenX-Credential-Refs`（单条时同时保留旧 header）；设置页可同时为多个供应商点击「设为当前」启用，展示已启用凭证并支持按供应商停用，保存后同时生效；仙宫云 H3 绑定仍独立过滤；改写页按是否启用 MiniMax 凭证决定提示。
+- 验证：后端相关隔离回归 216 项通过（新增多凭证绑定集成测试与多供应商缺失提示）；前端 `appAccess.test.ts` 25 项、`ComputeHub.spec.tsx` 6 项、`ScriptRewriteModal.spec.tsx` 9 项通过，TypeScript 检查通过。测试使用临时 SQLite 与假 API，不调用真实供应商、不产生扣费。本次修复待部署生产。

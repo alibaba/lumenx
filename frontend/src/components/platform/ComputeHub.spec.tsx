@@ -128,6 +128,27 @@ it('activates a saved MiniMax credential as the current BYOK credential', async 
   expect(getBillingMode()).toBe('byok');
   expect(getCredentialRef()).toBe(minimax.id);
   expect(getCredentialProvider()).toBe('minimax');
-  expect(await screen.findByText(/作为当前 BYOK 凭证/)).toBeInTheDocument();
+  expect(await screen.findByText(/可同时启用其他供应商/)).toBeInTheDocument();
+  localStorage.clear();
+});
+
+it('keeps multiple provider credentials enabled at once for automatic BYOK matching', async () => {
+  localStorage.clear();
+  const minimax = { id: 'minimax-ref', label: 'minimax', provider: 'minimax', masked_key: '••••a6ff', status: 'active' };
+  const mulerouter = { id: 'mule-ref', label: '我的生图', provider: 'mulerouter', masked_key: '••••1234', status: 'active' };
+  vi.mocked(platformApi.credentials).mockResolvedValue([minimax, mulerouter]);
+  vi.mocked(platformApi.creditBalance).mockResolvedValue({ available_credits: 0 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
+  render(<ComputeHub />);
+  const buttons = await screen.findAllByRole('button', { name: '设为当前' });
+  fireEvent.click(buttons[0]);
+  const remaining = await screen.findAllByRole('button', { name: '设为当前' });
+  fireEvent.click(remaining[0]);
+  expect(getBillingMode()).toBe('byok');
+  expect(getCredentialRef('minimax')).toBe(minimax.id);
+  expect(getCredentialRef('mulerouter')).toBe(mulerouter.id);
+  expect(screen.getByText(/minimax（minimax）/)).toBeInTheDocument();
+  expect(screen.getByText(/我的生图（mulerouter）/)).toBeInTheDocument();
   localStorage.clear();
 });

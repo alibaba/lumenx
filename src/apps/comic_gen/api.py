@@ -90,7 +90,7 @@ from ...utils.app_access import (
     is_request_authenticated,
 )
 from ...core.token_usage import bind_token_usage_recorder, reset_token_usage_recorder
-from ...core.provider_credentials import bind_provider_credential, reset_provider_credential
+from ...core.provider_credentials import bind_provider_credentials, reset_provider_credential
 from ...core.compute_billing import bind_compute_billing, current_compute_billing, reset_compute_billing
 from ...utils.media_static import ManagedMediaStaticFiles
 from .series_import import ConfirmImportRequest, ImportPreviewUnavailable, MAX_IMPORT_TEXT_BYTES
@@ -1317,21 +1317,30 @@ def create_app(
         product = request.headers.get("x-lumenx-product", "core")
         billing_mode = request.headers.get("x-lumenx-billing-mode", "platform_credits")
         credential_ref = request.headers.get("x-lumenx-credential-ref")
+        credential_refs_header = request.headers.get("x-lumenx-credential-refs")
         if request.url.path.startswith("/config/") or request.url.path in {"/debug/config", "/diagnose/log_tail"}:
             # Global configuration is authorized by role, not a generation preference.
-            billing_mode, credential_ref = "platform_credits", None
+            billing_mode, credential_ref, credential_refs_header = "platform_credits", None, None
         if billing_mode not in {"platform_credits", "byok"}:
             return JSONResponse({"detail": "invalid billing mode"}, status_code=400)
-        if billing_mode == "byok" and (actor is None or platform is None or not credential_ref):
+        credential_refs: list[str] = []
+        for candidate in [*(credential_refs_header or "").split(","), credential_ref or ""]:
+            ref = candidate.strip()
+            if ref and ref not in credential_refs:
+                credential_refs.append(ref)
+        if len(credential_refs) > 50:
+            return JSONResponse({"detail": "too many credential refs"}, status_code=400)
+        if billing_mode == "byok" and (actor is None or platform is None or not credential_refs):
             return JSONResponse({"detail": "BYOK credential is required"}, status_code=400)
-        if billing_mode == "platform_credits" and credential_ref:
+        if billing_mode == "platform_credits" and (credential_ref or credential_refs_header):
             return JSONResponse({"detail": "credential ref is only valid in BYOK mode"}, status_code=400)
-        provider_credential = None
-        if credential_ref and actor is not None and platform is not None:
-            try:
-                provider_credential = platform.resolve_credential(actor, credential_ref)
-            except PlatformError as exc:
-                return JSONResponse({"detail": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
+        provider_credentials: list[dict[str, Any]] = []
+        if credential_refs and actor is not None and platform is not None:
+            for ref in credential_refs:
+                try:
+                    provider_credentials.append(platform.resolve_credential(actor, ref))
+                except PlatformError as exc:
+                    return JSONResponse({"detail": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
         billing_token = bind_compute_billing({
             "mode": billing_mode,
             "actor": actor,
@@ -1357,11 +1366,12 @@ def create_app(
             "media_billing_providers": (getattr(getattr(platform, "config", None), "media_billing_providers", frozenset({"mulerouter", "minimax"}))
                 if actor is not None and platform is not None and billing_mode == "platform_credits" else frozenset()),
         })
+        recorded_credential_ref = credential_refs[0] if len(credential_refs) == 1 else (credential_ref or None)
         recorder_token = bind_token_usage_recorder(
-            (lambda event: platform.record_token_usage(actor, {**event, "product": product, "metadata": {**(event.get("metadata") or {}), "billing_mode": billing_mode, "credential_ref": credential_ref}}))
+            (lambda event: platform.record_token_usage(actor, {**event, "product": product, "metadata": {**(event.get("metadata") or {}), "billing_mode": billing_mode, "credential_ref": recorded_credential_ref}}))
             if actor is not None and platform is not None else None
         )
-        credential_token = bind_provider_credential(provider_credential)
+        credential_token = bind_provider_credentials(provider_credentials)
         try:
             return await call_next(request)
         finally:

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, ShieldCheck, Sparkles, AlertCircle, CheckCircle2, Coins } from "lucide-react";
 import { platformApi, type CreditRechargeOrder } from "@/lib/platformApi";
-import { getBillingMode, getCredentialProvider, getCredentialRef, saveComputePreference, type BillingMode } from "@/lib/computePreference";
+import { getBillingMode, getCredentialMap, saveComputePreferenceMap, type BillingMode } from "@/lib/computePreference";
 
 type Credential = {
   id: string;
@@ -16,7 +16,7 @@ type Credential = {
 
 export default function ComputeSettings() {
   const [mode, setMode] = useState<BillingMode>(getBillingMode());
-  const [credentialRef, setCredentialRef] = useState(getCredentialRef() || "");
+  const [enabledCredentials, setEnabledCredentials] = useState<Record<string, string>>(() => getCredentialMap());
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [balance, setBalance] = useState<number | null>(null);
   const [provider, setProvider] = useState("dashscope");
@@ -39,14 +39,6 @@ export default function ComputeSettings() {
       .then(([items, wallet]) => {
         setCredentials(items);
         setBalance(wallet.available_credits);
-        const storedMode = getBillingMode();
-        const storedRef = getCredentialRef();
-        const matched = storedRef
-          ? items.find(item => item.id === storedRef && item.status === "active")
-          : undefined;
-        if (storedMode === "byok" && matched && getCredentialProvider() !== matched.provider) {
-          saveComputePreference("byok", matched.id, matched.provider);
-        }
       })
       .catch(() => setMessage("算力配置读取失败"));
 
@@ -108,18 +100,40 @@ export default function ComputeSettings() {
 
   const unifiedCredentials = credentials.filter(item => item.provider !== "xiangongyun");
   const hasXiangongyunBinding = credentials.some(item => item.provider === "xiangongyun" && item.status === "active");
-  const selectedCredential = unifiedCredentials.find(item => item.id === credentialRef && item.status === "active");
+  const enabledCredentialEntries = Object.entries(enabledCredentials)
+    .map(([provider, ref]) => ({
+      provider,
+      credential: unifiedCredentials.find(item => item.id === ref && item.provider === provider && item.status === "active"),
+    }))
+    .filter((entry): entry is { provider: string; credential: Credential } => Boolean(entry.credential));
 
   const save = () => {
-    saveComputePreference(mode, selectedCredential?.id || null, mode === "byok" ? selectedCredential?.provider : null);
+    const next = Object.fromEntries(enabledCredentialEntries.map(({ provider, credential }) => [provider, credential.id]));
+    setEnabledCredentials(mode === "byok" ? next : {});
+    saveComputePreferenceMap(mode, mode === "byok" ? next : {});
     setMessage("算力来源已保存；下一次生成请求开始生效。");
   };
 
   const activateCredential = (item: Credential) => {
+    const next = { ...enabledCredentials, [item.provider]: item.id };
     setMode("byok");
-    setCredentialRef(item.id);
-    saveComputePreference("byok", item.id, item.provider);
-    setMessage(`已启用「${item.label}」（${item.provider}）作为当前 BYOK 凭证；下一次生成请求开始生效。`);
+    setEnabledCredentials(next);
+    saveComputePreferenceMap("byok", next);
+    setMessage(`已启用「${item.label}」（${item.provider}）；可同时启用其他供应商，调用时会按供应商自动匹配凭证。`);
+  };
+
+  const deactivateCredential = (provider: string) => {
+    const next = { ...enabledCredentials };
+    delete next[provider];
+    setEnabledCredentials(next);
+    if (Object.keys(next).length === 0) {
+      setMode("platform_credits");
+      saveComputePreferenceMap("platform_credits", {});
+      setMessage("已停用全部 BYOK 凭证，并切换回平台官方算力积分池。");
+    } else {
+      saveComputePreferenceMap("byok", next);
+      setMessage(`已停用 ${provider} 的 BYOK 凭证；其他已启用凭证继续生效。`);
+    }
   };
 
   const addCredential = async () => {
@@ -133,10 +147,10 @@ export default function ComputeSettings() {
       })) as Credential;
       setApiKey("");
       setLabel("");
-      setCredentialRef(created.id);
+      setEnabledCredentials(prev => ({ ...prev, [created.provider]: created.id }));
       setMode("byok");
       await refresh();
-      setMessage("API-Key 已加密保存。请点击「保存算力来源偏好」以启用。");
+      setMessage("API-Key 已加密保存并加入待启用列表。请点击「保存算力来源偏好」以启用。");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "API-Key 保存失败");
     } finally { setBusy(false); }
@@ -150,9 +164,18 @@ export default function ComputeSettings() {
       else await platformApi.revokeCredential(id);
       setRotating(null);
       setReplacement("");
-      if (action === "revoke" && credentialRef === id) setCredentialRef("");
+      if (action === "revoke") {
+        const next = Object.fromEntries(Object.entries(enabledCredentials).filter(([, ref]) => ref !== id));
+        setEnabledCredentials(next);
+        if (Object.keys(next).length === 0 && mode === "byok") {
+          setMode("platform_credits");
+          saveComputePreferenceMap("platform_credits", {});
+        } else if (mode === "byok") {
+          saveComputePreferenceMap("byok", next);
+        }
+      }
       await refresh();
-      setMessage(action === "rotate" ? "个人凭证已轮换。" : "个人凭证已撤销；如曾启用，请重新选择并保存算力来源。");
+      setMessage(action === "rotate" ? "个人凭证已轮换。" : "个人凭证已撤销；如曾启用，请重新启用并保存算力来源。");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "凭证更新失败");
     } finally { setBusy(false); }
@@ -253,12 +276,14 @@ export default function ComputeSettings() {
             <p className="text-xs text-text-secondary mt-1 leading-relaxed">
               当前激活凭证：
               <span className="font-medium text-foreground">
-                {selectedCredential ? `${selectedCredential.label}（${selectedCredential.provider}）` : "未选择"}
+                {enabledCredentialEntries.length
+                  ? enabledCredentialEntries.map(({ provider, credential }) => `${credential.label}（${provider}）`).join("、")
+                  : "未选择"}
               </span>
             </p>
-            {mode === "byok" && !selectedCredential && credentialRef && (
+            {mode === "byok" && enabledCredentialEntries.length === 0 && (
               <p className="text-xs text-status-processing-fg mt-1 leading-relaxed">
-                当前保存的是仙宫云 H3 独立绑定或已失效凭证，请在下方重新选择统一 BYOK 凭证并保存。
+                尚未启用统一 BYOK 凭证，请在下方已保存凭证列表点击「设为当前」。
               </p>
             )}
           </button>
@@ -266,21 +291,27 @@ export default function ComputeSettings() {
 
         {mode === "byok" && (
           <div className="pt-2 space-y-2">
-            <label className="text-xs text-text-muted font-medium">选择当前使用的个人凭证（选择后请点击下方保存）</label>
-            <select
-              className="glass-input w-full"
-              value={selectedCredential ? credentialRef : ""}
-              onChange={event => setCredentialRef(event.target.value)}
-            >
-              <option value="">选择已保存的 API-Key 凭证</option>
-              {unifiedCredentials
-                .filter(item => item.status === "active")
-                .map(item => (
-                  <option key={item.id} value={item.id}>
-                    {item.label} · {item.provider} · {item.masked_key}
-                  </option>
+            <label className="text-xs text-text-muted font-medium">已启用的 BYOK 凭证（按供应商自动匹配，可同时启用多个；请点击下方保存）</label>
+            {enabledCredentialEntries.length === 0 ? (
+              <p className="text-xs text-text-muted">请在下方「已保存的自备凭证列表」中点击「设为当前」启用凭证。</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {enabledCredentialEntries.map(({ provider, credential }) => (
+                  <span key={provider} className="inline-flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs">
+                    <span className="font-medium text-foreground">{credential.label}</span>
+                    <span className="text-primary">· {provider}</span>
+                    <button
+                      type="button"
+                      className="text-text-muted hover:text-status-failed-fg"
+                      aria-label={`停用 ${provider} 凭证`}
+                      onClick={() => deactivateCredential(provider)}
+                    >
+                      停用
+                    </button>
+                  </span>
                 ))}
-            </select>
+              </div>
+            )}
           </div>
         )}
 
@@ -289,7 +320,7 @@ export default function ComputeSettings() {
             type="button"
             className="bg-primary text-white text-xs px-5 py-2.5 rounded-xl font-semibold hover:bg-primary/90 transition-all shadow-md disabled:opacity-50"
             onClick={save}
-            disabled={mode === "byok" && !selectedCredential}
+            disabled={mode === "byok" && enabledCredentialEntries.length === 0}
           >
             保存算力来源偏好
           </button>
@@ -485,7 +516,7 @@ export default function ComputeSettings() {
                 </div>
                 {item.status === "active" && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {mode === "byok" && credentialRef === item.id ? (
+                    {mode === "byok" && enabledCredentials[item.provider] === item.id ? (
                       <span className="text-[10px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">当前使用</span>
                     ) : (
                       <button type="button" disabled={busy} onClick={() => activateCredential(item)}>设为当前</button>

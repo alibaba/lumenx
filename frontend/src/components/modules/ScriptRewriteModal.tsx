@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
-import { getBillingMode, getCredentialProvider, type BillingMode } from "@/lib/computePreference";
+import { getBillingMode, getCredentialRef, type BillingMode } from "@/lib/computePreference";
 import { toast } from "@/store/toastStore";
 
 export interface RewriteSkill {
@@ -147,14 +147,14 @@ export default function ScriptRewriteModal({
     const [copied, setCopied] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [billingMode, setBillingMode] = useState<BillingMode>("platform_credits");
-    const [credentialProvider, setCredentialProvider] = useState<string | null>(null);
+    const [hasMinimaxCredential, setHasMinimaxCredential] = useState(false);
     const selectedModelIsMinimax = selectedModel.startsWith("MiniMax-") || selectedModel === "DeepSeek-Flash";
-    const showByokMinimaxHint = selectedModelIsMinimax && billingMode === "byok" && credentialProvider !== "minimax";
+    const showByokMinimaxHint = selectedModelIsMinimax && billingMode === "byok" && !hasMinimaxCredential;
 
     useEffect(() => {
         if (isOpen) {
             setBillingMode(getBillingMode());
-            setCredentialProvider(getCredentialProvider());
+            setHasMinimaxCredential(Boolean(getCredentialRef("minimax")));
         }
     }, [isOpen]);
 

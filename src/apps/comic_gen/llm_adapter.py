@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Any, Mapping
 
 from ...utils.endpoints import get_provider_base_url
 from ...core.token_usage import record_token_usage
-from ...core.provider_credentials import current_provider_credential, current_provider_credential_binding
+from ...core.provider_credentials import current_provider_credential, current_provider_credential_bindings
 from ...core.compute_billing import current_compute_billing
 
 logger = logging.getLogger(__name__)
@@ -116,28 +116,30 @@ class LLMAdapter:
         billing_mode = billing.get("mode")
         if wants_minimax:
             if billing_mode == "byok":
-                credential = current_provider_credential_binding()
-                selected_provider = (credential or {}).get("provider")
-                if credential and selected_provider and selected_provider != "minimax":
+                credentials = current_provider_credential_bindings()
+                selected_providers = [str(item.get("provider")) for item in credentials if item.get("provider")]
+                selected_provider = "、".join(selected_providers)
+                if credentials and selected_provider and "minimax" not in selected_providers:
                     return (
                         f"当前算力来源为个人凭证（BYOK，{selected_provider}），所选 MiniMax 模型需要 MiniMax 个人凭证；"
-                        "请在「算力中心 → 算力与凭证」选择 MiniMax 凭证，或切换为平台积分后重试。"
+                        "请在「算力中心 → 算力与凭证」启用 MiniMax 凭证，或切换为平台积分后重试。"
                     )
                 return (
                     "当前算力来源为个人凭证（BYOK），所选 MiniMax 模型需要有效的 MiniMax 个人凭证；"
-                    "请在「算力中心 → 算力与凭证」选择 MiniMax 凭证，或切换为平台积分后重试。"
+                    "请在「算力中心 → 算力与凭证」启用 MiniMax 凭证，或切换为平台积分后重试。"
                 )
             return "平台未配置 MiniMax API Key（MINIMAX_API_KEY）；请管理员在管理后台「供应商凭证（平台）」配置 MiniMax Key。"
         if billing_mode == "byok":
-            credential = current_provider_credential_binding()
+            credentials = current_provider_credential_bindings()
             expected_provider = self._credential_provider(self.provider)
-            selected_provider = (credential or {}).get("provider")
-            if credential and selected_provider and selected_provider != expected_provider:
+            selected_providers = [str(item.get("provider")) for item in credentials if item.get("provider")]
+            selected_provider = "、".join(selected_providers)
+            if credentials and selected_provider and expected_provider not in selected_providers:
                 return (
                     f"当前算力来源为个人凭证（BYOK，{selected_provider}），与所选模型所需供应商 {expected_provider} 不匹配；"
-                    "请在「算力中心 → 算力与凭证」切换凭证，或切换为平台积分后重试。"
+                    "请在「算力中心 → 算力与凭证」启用对应凭证，或切换为平台积分后重试。"
                 )
-            return "当前算力来源为个人凭证（BYOK），所选模型需要对应的有效个人凭证；请在「算力中心 → 算力与凭证」重新选择凭证，或切换为平台积分后重试。"
+            return "当前算力来源为个人凭证（BYOK），所选模型需要对应的有效个人凭证；请在「算力中心 → 算力与凭证」重新启用凭证，或切换为平台积分后重试。"
         return "LLM 服务未配置或 API Key 缺失"
 
     def _get_client(self):
