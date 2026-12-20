@@ -133,13 +133,13 @@ class MediaPricingIn(BaseModel):
 class CreditReservationIn(BaseModel): estimated_credits: int = Field(gt=0); generation_id: str = Field(min_length=1, max_length=200); pricing_version: str = Field(min_length=1, max_length=100); idempotency_key: str = Field(min_length=8, max_length=200); product: str | None = Field(default=None, pattern=r"^(studio|atelier)$"); project_id: str | None = Field(default=None, min_length=1, max_length=128)
 class CreditSettleIn(BaseModel): actual_credits: int = Field(ge=0)
 class RechargeOrderIn(BaseModel): amount_cents: int = Field(ge=100, le=10_000_000)
-class CredentialIn(BaseModel): provider: str = Field(min_length=1, max_length=50); label: str = Field(min_length=1, max_length=80); api_key: str = Field(min_length=16, max_length=500)
+class CredentialIn(BaseModel): provider: str = Field(min_length=1, max_length=50); label: str = Field(min_length=1, max_length=80); api_key: str = Field(min_length=16, max_length=8192)
 class ProjectBindingIn(BaseModel):
     user_id: str = Field(min_length=1, max_length=128)
     product: str = Field(pattern=r"^(studio|atelier)$")
     project_id: str = Field(min_length=1, max_length=128)
     storage_id: str | None = Field(default=None, min_length=1, max_length=128)
-class CredentialRotateIn(BaseModel): api_key: str = Field(min_length=16, max_length=500)
+class CredentialRotateIn(BaseModel): api_key: str = Field(min_length=16, max_length=8192)
 class SkillManifestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=3, max_length=64)

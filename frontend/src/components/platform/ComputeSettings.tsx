@@ -405,9 +405,10 @@ export default function ComputeSettings() {
             <input
               className="glass-input w-full font-mono text-xs"
               type="password"
-              placeholder={provider === "minimax" ? "eyJhbGciOi..." : "sk-..."}
+              placeholder={provider === "minimax" ? "sk-cp-... 或 eyJhbGciOi..." : "sk-..."}
               value={apiKey}
               onChange={event => setApiKey(event.target.value)}
+              maxLength={8192}
             />
           </div>
         </div>
@@ -431,7 +432,7 @@ export default function ComputeSettings() {
           type="button"
           className="glass-button text-xs font-semibold px-4 py-2 hover:border-primary disabled:opacity-50"
           onClick={() => void addCredential()}
-          disabled={busy || !label.trim() || !apiKey.trim()}
+          disabled={busy || !provider.trim() || !label.trim() || !apiKey.trim()}
         >
           加密保存此凭证
         </button>

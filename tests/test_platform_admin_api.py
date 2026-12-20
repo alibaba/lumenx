@@ -127,3 +127,27 @@ def test_media_billing_providers_default_include_mulerouter_and_minimax(monkeypa
     monkeypatch.setenv("LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS", "dashscope,unknown")
     with pytest.raises(ValueError, match="only dashscope, mulerouter and minimax"):
         PlatformConfig.from_env()
+
+
+def test_personal_minimax_credential_accepts_long_jwt_api_key(tmp_path):
+    client, _, user, _, user_headers = _app(tmp_path)
+    long_key = "eyJhbGciOi" + ("a" * 1400)
+    created = client.post("/api/platform/credentials", headers=user_headers, json={
+        "provider": "minimax", "label": "我的 MiniMax", "api_key": long_key,
+    })
+    assert created.status_code == 200
+    payload = created.json()
+    assert payload["provider"] == "minimax"
+    assert long_key not in created.text
+    svc = client.app.state.platform_service
+    resolved = svc.resolve_credential(user, payload["id"])
+    assert resolved["provider"] == "minimax" and resolved["secret"] == long_key
+    rotated_key = "eyJhbGciOi" + ("b" * 1800)
+    rotated = client.post(f"/api/platform/credentials/{payload['id']}/rotate", headers=user_headers,
+                          json={"api_key": rotated_key})
+    assert rotated.status_code == 200
+    assert svc.resolve_credential(user, payload["id"])["secret"] == rotated_key
+    too_long = client.post("/api/platform/credentials", headers=user_headers, json={
+        "provider": "minimax", "label": "过长", "api_key": "x" * 8193,
+    })
+    assert too_long.status_code == 422

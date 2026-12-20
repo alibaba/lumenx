@@ -920,3 +920,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `872529`→`872814`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径及两条剧本改写路由正常，重启后 journal 无 traceback/exception/error；迁移最新仍为 `033_minimax_image_pricing.sql`，MiniMax 三条媒体定价保持启用。
 - 验证仅做健康、OpenAPI、静态哈希/200、SQLite 只读查询、离线凭证指引检查与日志检查；未登录写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/` 三个后端文件、将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
+
+## 2026-12-20 MiniMax 个人凭证长 API-Key 支持
+
+- 分支和基线为 `feature/skill-runtime-production` / `5a6fdce` 工作树。责任文件：`src/apps/platform/api.py`、`frontend/src/components/platform/ComputeSettings.tsx`、`tests/test_platform_admin_api.py`、`frontend/src/components/platform/ComputeHub.spec.tsx` 与测试矩阵。
+- 问题：生产日志显示用户添加 MiniMax 个性凭证时 `POST /api/platform/credentials` 连续返回 422。个人凭证请求模型 `CredentialIn.api_key` 与 `CredentialRotateIn.api_key` 原上限为 500 字符，而 MiniMax 密钥可能是长 JWT（`eyJhbGciOi...`）格式，超过 500 字符即被 FastAPI 校验拒绝，页面表现为无法保存。
+- 实现：个人凭证创建与轮换的 `api_key` 校验上限提高到 8192 字符，保留 16 字符下限与其余供应商/标签校验；前端 API-Key 输入框同步 `maxLength=8192`，MiniMax 占位提示补充 `sk-cp-... 或 eyJhbGciOi...`，并在供应商为空时禁用保存按钮。
+- 验证：隔离后端相关回归 61 项通过（新增 `test_personal_minimax_credential_accepts_long_jwt_api_key` 覆盖约 1.4K 字符 MiniMax JWT 创建、加密解析读回、约 1.8K 字符轮换、响应不回显明文及 8193 字符仍返回 422）；前端 `ComputeHub.spec.tsx` 4 项与 `ScriptRewriteModal.spec.tsx` 8 项通过，TypeScript 检查通过。测试使用临时 SQLite 与假 API，不调用真实 MiniMax 接口、不产生扣费。本次修复待部署生产。

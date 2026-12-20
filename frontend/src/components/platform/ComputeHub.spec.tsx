@@ -88,3 +88,25 @@ it('creates an Alipay recharge order and refreshes paid credits', async () => {
   expect(await screen.findByText(/1,240/)).toBeInTheDocument();
   localStorage.clear();
 });
+
+it('saves a long MiniMax JWT personal credential from the personal hub', async () => {
+  localStorage.clear();
+  const item = { id: 'minimax-ref', label: '我的 MiniMax', provider: 'minimax', masked_key: '••••JWT', status: 'active' };
+  const longKey = `eyJhbGciOi${'a'.repeat(1400)}`;
+  vi.mocked(platformApi.credentials).mockResolvedValue([]);
+  vi.mocked(platformApi.creditBalance).mockResolvedValue({ available_credits: 0 } as Awaited<ReturnType<typeof platformApi.creditBalance>>);
+  vi.mocked(platformApi.creditLedger).mockResolvedValue([]);
+  vi.mocked(platformApi.mediaPricing).mockResolvedValue([]);
+  vi.mocked(platformApi.createCredential).mockResolvedValue(item);
+  const { container } = render(<ComputeHub />);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'minimax' } });
+  fireEvent.change(screen.getByPlaceholderText('例如: 我的个人 MiniMax 密钥'), { target: { value: item.label } });
+  fireEvent.change(container.querySelector('input[type=password]')!, { target: { value: longKey } });
+  expect(container.querySelector('input[type=password]')).toHaveAttribute('maxlength', '8192');
+  fireEvent.click(screen.getByRole('button', { name: '加密保存此凭证' }));
+  await waitFor(() => expect(platformApi.createCredential).toHaveBeenCalledWith({
+    provider: 'minimax', label: item.label, api_key: longKey,
+  }));
+  expect(await screen.findByText(/已加密保存/)).toBeInTheDocument();
+  localStorage.clear();
+});
