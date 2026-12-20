@@ -694,6 +694,52 @@ export interface ProjectContinuityReview extends ProjectContinuityView {
     };
 }
 
+export interface ContinuityEvidenceFrame {
+    label: "start" | "middle" | "end";
+    timestamp_seconds: number;
+    mime_type: string;
+    data_url: string;
+    sha256: string;
+}
+
+export interface ContinuityEvidenceCheck {
+    frame_id: string;
+    selected_video_id: string | null;
+    task_id: string | null;
+    source_video_url: string | null;
+    duration_seconds: number | null;
+    status: "ok" | "partial" | "unavailable" | "remote" | "no_selected_video";
+    frames: ContinuityEvidenceFrame[];
+    issues: ContinuityIssue[];
+}
+
+export interface ProjectContinuityEvidence {
+    schema_version: 1;
+    project_id: string;
+    revision: number;
+    generated_at: number;
+    auto_retake: false;
+    visual_review: {
+        status: "not_configured" | "configured";
+        configured: boolean;
+        auto_retake: false;
+        paid_calls: false;
+        message: string;
+    };
+    evidence_checks: ContinuityEvidenceCheck[];
+    issues: ContinuityIssue[];
+    summary: {
+        shots: number;
+        shots_with_selected_video: number;
+        shots_with_evidence: number;
+        evidence_frames: number;
+        unavailable: number;
+        partial: number;
+        remote: number;
+        issue_count: number;
+    };
+}
+
 export interface UpsertContinuityLinkRequest {
     expected_revision: number;
     from_frame_id: string;
@@ -1062,6 +1108,11 @@ export const api = {
 
     getProjectContinuityReview: async (projectId: string): Promise<ProjectContinuityReview> => {
         const res = await axios.get(`${API_URL}/projects/${projectId}/continuity/review`);
+        return res.data;
+    },
+
+    getProjectContinuityEvidence: async (projectId: string): Promise<ProjectContinuityEvidence> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/continuity/evidence`);
         return res.data;
     },
 

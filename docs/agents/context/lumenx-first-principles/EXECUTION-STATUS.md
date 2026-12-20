@@ -815,3 +815,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `850851`→`870281`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`，重启后日志无 traceback/exception/error。本机与公网 `/health` 正常（`studio_projects=25`）；OpenAPI 共 333 条路径，四个连续性路由（视图、审片、保存链接、删除链接）均已注册；公网 `/static/index.html` 返回 200（11,613 字节），含镜头衔接入口的 chunk `/_next/static/chunks/5668.b60f47e74a960080.js` 经 `/static/` 返回 200（828,360 字节），两者 SHA-256 与本地候选一致；未登录访问不存在项目的连续性审片返回 404。部署前后 H3 批次均为 `completed=10`、`failed=2`，无在途批次。
 - 验证仅做只读健康、OpenAPI、静态哈希与队列计数检查；未登录生产工作区写入，未调用真实供应商、未开机、未发起付费生成或扣费。
 - 回滚方式：恢复 `backend-before/` 四个后端文件、移除新增的 `continuity.py`、将 `static-before/` 同步回站点根目录并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
+
+## 2026-12-20 证据帧视觉审片试验（只读抽帧）
+
+- 分支和基线为 `feature/skill-runtime-production` / `8072243` 工作树。责任文件：`src/apps/comic_gen/continuity.py`、`api.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/ShotContinuityPanel.tsx`、`frontend/messages/{zh,en}.json`、`tests/test_shot_continuity.py` 与前端组件回归。
+- 新增只读 `GET /projects/{script_id}/continuity/evidence`。对当前选用且已完成的本地视频任务按首帧、中段、末帧（时长不足去重）用 FFmpeg 临时抽取最多 3 张宽 320 JPEG 证据帧，响应内联 `data_url`、时间点、帧 SHA-256、来源任务与视频路径；临时文件在请求结束前清理，不写入项目存储、不修改任务或选用。视觉模型固定返回 `not_configured`、`auto_retake: false`、`paid_calls: false`，当前只供人工核对。
+- 缺失任务/文件、无效视频、本地路径越界、远程 URL 与抽取工具不可用均逐镜降级并列出问题，不下载远程视频、不创建任务、不触发付费重拍。前端“镜头衔接”面板新增“证据帧审片（试验）”区域，按镜头展示证据帧、时间点、帧校验、来源视频与降级原因，并明确显示视觉模型未接入及无自动重拍。
+- 验证：`tests/test_shot_continuity.py` 12 项通过（新增合成视频抽帧与帧哈希校验、远程/缺失/损坏/抽取器不可用降级且无网络重拍、跨账号与匿名访问 404 用例）；前端 `ShotContinuityPanel.spec.tsx`、`StoryboardContinuityEntry.spec.tsx` 6 项通过，TypeScript 检查通过。未调用真实视觉模型、供应商或付费接口，未部署生产。
+- 已知边界：尚未接入视觉模型或评估画面语义；证据帧只覆盖本地已选视频，远程视频明确不抽取。是否接入视觉模型、人工审片记录持久化与真实样本质量评估留待下一轮决策。

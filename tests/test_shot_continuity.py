@@ -1,5 +1,7 @@
 """Adjacent-shot continuity, review, and read-only media spec regression."""
 
+import base64
+import hashlib
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,9 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.apps.comic_gen import api, pipeline as module
+from src.apps.comic_gen import continuity as continuity_module
 from src.apps.comic_gen.continuity import (
     ContinuityValidationError,
     asset_version,
+    build_continuity_evidence,
     build_continuity_review,
     build_continuity_view,
 )
@@ -30,6 +34,7 @@ from src.apps.comic_gen.models import (
 )
 from src.apps.comic_gen.project_package import build_package, prepare_import
 from src.utils.media_probe import FrozenMediaMetadata, get_ffmpeg_path
+from tests.test_multiuser_workspace_isolation import _setup_app_and_users
 from tests.test_project_package import _resolved_assets, _source_project
 
 
@@ -347,6 +352,10 @@ def test_api_continuity_crud_checks_revision_and_access(pipeline):
         assert body["revision"] == base + 1
         assert body["continuity_links"][0]["opening_action"] == "Hero raises the lamp"
         assert client.get("/projects/p/continuity/review").json()["auto_retake"] is False
+        evidence = client.get("/projects/p/continuity/evidence")
+        assert evidence.status_code == 200, evidence.text
+        assert evidence.json()["auto_retake"] is False
+        assert evidence.json()["visual_review"]["status"] == "not_configured"
 
         stale = client.post("/projects/p/continuity/links", json={
             "expected_revision": base,
@@ -384,6 +393,140 @@ def test_api_continuity_crud_checks_revision_and_access(pipeline):
         assert removed.status_code == 200, removed.text
         assert removed.json()["continuity_links"] == []
         assert client.get("/projects/missing/continuity").status_code == 404
+        assert client.get("/projects/missing/continuity/evidence").status_code == 404
+
+
+def test_evidence_frames_extract_from_synthetic_video_read_only(pipeline):
+    _make_video(pipeline.data_dir / "video" / "f1.mp4")
+    script = pipeline.scripts["p"]
+    script.video_tasks = [VideoTask(
+        id="t1", project_id="p", frame_id="f1", image_url="storyboard/f1.png", prompt="go",
+        status=GenerationStatus.COMPLETED, video_url="video/f1.mp4",
+        duration=5, resolution="1344x768", created_at=1,
+    )]
+    script.frames[0].selected_video_id = "t1"
+    pipeline._save_data()
+    committed = pipeline.read_committed_script("p")
+    before_tasks = committed.model_dump(mode="json")["video_tasks"]
+    before_disk = (pipeline.data_dir / "projects.json").read_bytes()
+    before_files = sorted(
+        path.relative_to(pipeline.data_dir).as_posix()
+        for path in pipeline.data_dir.rglob("*")
+        if path.is_file()
+    )
+
+    evidence = build_continuity_evidence(committed, pipeline)
+
+    assert evidence["auto_retake"] is False
+    assert evidence["visual_review"]["status"] == "not_configured"
+    assert evidence["visual_review"]["configured"] is False
+    assert evidence["visual_review"]["paid_calls"] is False
+    assert evidence["summary"]["shots_with_selected_video"] == 1
+    assert evidence["summary"]["shots_with_evidence"] == 1
+    assert evidence["summary"]["evidence_frames"] == 3
+    check = evidence["evidence_checks"][0]
+    assert check["frame_id"] == "f1"
+    assert check["task_id"] == "t1"
+    assert check["source_video_url"] == "video/f1.mp4"
+    assert check["status"] == "ok"
+    assert check["duration_seconds"] == 5.0
+    assert [frame["label"] for frame in check["frames"]] == ["start", "middle", "end"]
+    assert [frame["timestamp_seconds"] for frame in check["frames"]] == [0.0, 2.5, 4.5]
+    for frame in check["frames"]:
+        prefix, encoded = frame["data_url"].split(",", 1)
+        assert prefix == "data:image/jpeg;base64"
+        raw = base64.b64decode(encoded)
+        assert raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9")
+        assert frame["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert pipeline.read_committed_script("p").model_dump(mode="json")["video_tasks"] == before_tasks
+    assert (pipeline.data_dir / "projects.json").read_bytes() == before_disk
+    assert sorted(
+        path.relative_to(pipeline.data_dir).as_posix()
+        for path in pipeline.data_dir.rglob("*")
+        if path.is_file()
+    ) == before_files
+
+
+def test_evidence_frames_degrade_without_network_or_retake(pipeline, monkeypatch):
+    video_dir = pipeline.data_dir / "video"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "bad.mp4").write_bytes(b"not a video")
+    _make_video(video_dir / "f4.mp4", duration=2)
+    script = pipeline.scripts["p"]
+    script.video_tasks = [
+        VideoTask(
+            id="t-remote", project_id="p", frame_id="f1", image_url="storyboard/f1.png", prompt="go",
+            status=GenerationStatus.COMPLETED, video_url="https://example.com/remote.mp4",
+            duration=5, resolution="1344x768", created_at=1,
+        ),
+        VideoTask(
+            id="t-missing", project_id="p", frame_id="f2", image_url="storyboard/f2.png", prompt="go",
+            status=GenerationStatus.COMPLETED, video_url="video/missing.mp4",
+            duration=5, resolution="1344x768", created_at=2,
+        ),
+        VideoTask(
+            id="t-bad", project_id="p", frame_id="f3", image_url="storyboard/f3.png", prompt="go",
+            status=GenerationStatus.COMPLETED, video_url="video/bad.mp4",
+            duration=5, resolution="1344x768", created_at=3,
+        ),
+        VideoTask(
+            id="t-no-extractor", project_id="p", frame_id="f4", image_url="storyboard/f4.png", prompt="go",
+            status=GenerationStatus.COMPLETED, video_url="video/f4.mp4",
+            duration=2, resolution="1344x768", created_at=4,
+        ),
+    ]
+    for index, task_id in enumerate(["t-remote", "t-missing", "t-bad", "t-no-extractor"]):
+        script.frames[index].selected_video_id = task_id
+    pipeline._save_data()
+    committed = pipeline.read_committed_script("p")
+    before_tasks = committed.model_dump(mode="json")["video_tasks"]
+    before_files = sorted(path.name for path in video_dir.iterdir())
+    monkeypatch.setattr(continuity_module, "_ffmpeg_executable", lambda: None)
+
+    evidence = build_continuity_evidence(committed, pipeline)
+
+    assert evidence["auto_retake"] is False
+    assert evidence["visual_review"]["status"] == "not_configured"
+    assert evidence["summary"]["unavailable"] == 3
+    assert evidence["summary"]["remote"] == 1
+    assert evidence["summary"]["evidence_frames"] == 0
+    by_frame = {item["frame_id"]: item for item in evidence["evidence_checks"]}
+    assert by_frame["f1"]["status"] == "remote"
+    assert by_frame["f1"]["issues"][0]["code"] == "media_remote_unchecked"
+    assert by_frame["f2"]["status"] == "unavailable"
+    assert by_frame["f2"]["issues"][0]["code"] == "media_file_missing"
+    assert by_frame["f3"]["status"] == "unavailable"
+    assert by_frame["f3"]["issues"][0]["code"] == "media_probe_failed"
+    assert by_frame["f4"]["status"] == "unavailable"
+    assert by_frame["f4"]["issues"][0]["code"] == "evidence_extractor_unavailable"
+    assert all(item["frames"] == [] for item in evidence["evidence_checks"])
+    assert pipeline.read_committed_script("p").model_dump(mode="json")["video_tasks"] == before_tasks
+    assert sorted(path.name for path in video_dir.iterdir()) == before_files
+
+
+def test_evidence_api_checks_cross_account_access(tmp_path, monkeypatch):
+    ctx = _setup_app_and_users(tmp_path, monkeypatch)
+    with TestClient(ctx["app"]) as client:
+        created = client.post(
+            "/projects?skip_analysis=true",
+            headers={"Authorization": f"Bearer {ctx['token_a']}"},
+            json={"title": "Continuity isolation", "text": "text", "workflow_mode": "r2v"},
+        )
+        assert created.status_code == 200, created.text
+        project_id = created.json()["id"]
+        owner = client.get(
+            f"/projects/{project_id}/continuity/evidence",
+            headers={"Authorization": f"Bearer {ctx['token_a']}"},
+        )
+        assert owner.status_code == 200, owner.text
+        assert owner.json()["visual_review"]["status"] == "not_configured"
+        other = client.get(
+            f"/projects/{project_id}/continuity/evidence",
+            headers={"Authorization": f"Bearer {ctx['token_b']}"},
+        )
+        assert other.status_code == 404
+        anonymous = client.get(f"/projects/{project_id}/continuity/evidence")
+        assert anonymous.status_code == 404
 
 
 def test_deleting_shot_prunes_its_links_and_preserves_tasks(pipeline):

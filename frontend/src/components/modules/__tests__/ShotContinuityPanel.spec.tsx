@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type ProjectContinuityReview } from "@/lib/api";
+import { api, type ProjectContinuityEvidence, type ProjectContinuityReview } from "@/lib/api";
 import ShotContinuityPanel from "../storyboard-r2v/ShotContinuityPanel";
 import { renderWithIntl } from "../../series/__tests__/test-utils";
 
@@ -134,6 +134,76 @@ function staleReview(): ProjectContinuityReview {
     return review;
 }
 
+function baseEvidence(): ProjectContinuityEvidence {
+    return {
+        schema_version: 1,
+        project_id: "p",
+        revision: 7,
+        generated_at: 1700000000,
+        auto_retake: false,
+        visual_review: {
+            status: "not_configured",
+            configured: false,
+            auto_retake: false,
+            paid_calls: false,
+            message: "Visual review model is not configured",
+        },
+        evidence_checks: [
+            {
+                frame_id: "f1", selected_video_id: "t1", task_id: "t1",
+                source_video_url: "video/f1.mp4", duration_seconds: 5,
+                status: "ok",
+                frames: [
+                    {
+                        label: "start", timestamp_seconds: 0, mime_type: "image/jpeg",
+                        data_url: "data:image/jpeg;base64,AAAA", sha256: "a".repeat(64),
+                    },
+                    {
+                        label: "middle", timestamp_seconds: 2.5, mime_type: "image/jpeg",
+                        data_url: "data:image/jpeg;base64,BBBB", sha256: "b".repeat(64),
+                    },
+                    {
+                        label: "end", timestamp_seconds: 4.5, mime_type: "image/jpeg",
+                        data_url: "data:image/jpeg;base64,CCCC", sha256: "c".repeat(64),
+                    },
+                ],
+                issues: [],
+            },
+            {
+                frame_id: "f2", selected_video_id: "t2", task_id: "t2",
+                source_video_url: "video/missing.mp4", duration_seconds: null,
+                status: "unavailable",
+                frames: [],
+                issues: [{
+                    code: "media_file_missing", severity: "error",
+                    message: "Selected video file is missing from project storage",
+                    frame_id: "f2", task_id: "t2",
+                }],
+            },
+            {
+                frame_id: "f3", selected_video_id: null, task_id: null,
+                source_video_url: null, duration_seconds: null,
+                status: "no_selected_video", frames: [], issues: [],
+            },
+        ],
+        issues: [{
+            code: "media_file_missing", severity: "error",
+            message: "Selected video file is missing from project storage",
+            frame_id: "f2", task_id: "t2",
+        }],
+        summary: {
+            shots: 3,
+            shots_with_selected_video: 2,
+            shots_with_evidence: 1,
+            evidence_frames: 3,
+            unavailable: 1,
+            partial: 0,
+            remote: 0,
+            issue_count: 1,
+        },
+    };
+}
+
 afterEach(() => {
     vi.restoreAllMocks();
 });
@@ -233,5 +303,35 @@ describe("ShotContinuityPanel", () => {
         const retryStale = await within(retryDialog).findByTestId("continuity-stale-link");
         fireEvent.click(within(retryStale).getByRole("button", { name: "解除衔接" }));
         expect(await within(retryDialog).findByRole("alert")).toHaveTextContent("项目已更新，请刷新后重试。");
+    });
+
+    it("loads read-only evidence frames with source timestamps and unavailable visual model", async () => {
+        vi.spyOn(api, "getProjectContinuityReview").mockResolvedValue(baseReview());
+        const loadEvidence = vi.spyOn(api, "getProjectContinuityEvidence").mockResolvedValue(baseEvidence());
+        renderWithIntl(<ShotContinuityPanel projectId="p" isOpen onClose={vi.fn()} />);
+
+        const dialog = await screen.findByRole("dialog", { name: "镜头连续性与审片" });
+        const section = await within(dialog).findByTestId("continuity-evidence-section");
+        expect(section).toHaveTextContent("从当前选用视频的首、中、末时间点抽取少量证据帧");
+        fireEvent.click(within(section).getByTestId("continuity-evidence-load"));
+
+        await waitFor(() => expect(loadEvidence).toHaveBeenCalledWith("p"));
+        const model = await within(section).findByTestId("continuity-evidence-model");
+        expect(model).toHaveTextContent("视觉模型未接入");
+        expect(model).toHaveTextContent("不会自动付费重拍或触发生成任务");
+
+        const checks = within(section).getAllByTestId("continuity-evidence-check");
+        expect(checks).toHaveLength(2);
+        expect(checks[0]).toHaveTextContent("证据帧可用");
+        expect(checks[0]).toHaveTextContent("来源视频：t1 · video/f1.mp4");
+        expect(checks[0]).toHaveTextContent("首帧 · 0.00s");
+        expect(checks[0]).toHaveTextContent("中段 · 2.50s");
+        expect(checks[0]).toHaveTextContent("末帧 · 4.50s");
+        const frames = within(checks[0]).getAllByTestId("continuity-evidence-frame");
+        expect(frames).toHaveLength(3);
+        expect(frames[0].querySelector("img")).toHaveAttribute("src", "data:image/jpeg;base64,AAAA");
+        expect(frames[0].querySelector("img")).toHaveAttribute("alt", "首帧证据帧 0s");
+        expect(checks[1]).toHaveTextContent("无法抽取");
+        expect(checks[1]).toHaveTextContent("已选视频文件不在项目存储中");
     });
 });

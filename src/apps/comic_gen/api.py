@@ -7546,6 +7546,23 @@ def get_project_continuity_review(
     return JSONResponse(content=build_continuity_review(script, active_pipeline))
 
 
+@router.get("/projects/{script_id}/continuity/evidence")
+def get_project_continuity_evidence(
+    script_id: str,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Extract read-only evidence frames from selected local shot videos."""
+    from .continuity import build_continuity_evidence
+
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        script = active_pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JSONResponse(content=build_continuity_evidence(script, active_pipeline))
+
+
 @router.post("/projects/{script_id}/continuity/links", response_model=Script)
 def upsert_continuity_link(
     script_id: str,

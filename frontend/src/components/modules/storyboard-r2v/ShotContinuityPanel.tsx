@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { AlertTriangle, CheckCircle2, Link2, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, Link2, Loader2, RefreshCw, X } from "lucide-react";
 import {
     api,
     type ContinuityAdjacentPair,
+    type ContinuityEvidenceCheck,
     type ContinuityIssue,
     type ContinuityLinkView,
     type ContinuityMediaCheck,
+    type ProjectContinuityEvidence,
     type ProjectContinuityReview,
 } from "@/lib/api";
 
@@ -45,6 +47,14 @@ function statusTone(status: ContinuityMediaCheck["status"]) {
     return "border-glass-border bg-glass text-text-secondary";
 }
 
+function evidenceTone(status: ContinuityEvidenceCheck["status"]) {
+    if (status === "ok") return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+    if (status === "partial") return "border-amber-500/35 bg-amber-500/10 text-amber-200";
+    if (status === "unavailable") return "border-red-500/35 bg-red-500/10 text-red-300";
+    if (status === "remote") return "border-amber-500/35 bg-amber-500/10 text-amber-200";
+    return "border-glass-border bg-glass text-text-secondary";
+}
+
 export default function ShotContinuityPanel({
     projectId,
     isOpen,
@@ -65,6 +75,9 @@ export default function ShotContinuityPanel({
     const [actionError, setActionError] = useState<string | null>(null);
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [drafts, setDrafts] = useState<Record<string, PairDraft>>({});
+    const [evidence, setEvidence] = useState<ProjectContinuityEvidence | null>(null);
+    const [evidenceLoading, setEvidenceLoading] = useState(false);
+    const [evidenceFailed, setEvidenceFailed] = useState(false);
     const requestSeq = useRef(0);
 
     const initializeDrafts = useCallback((next: ProjectContinuityReview) => {
@@ -105,11 +118,27 @@ export default function ShotContinuityPanel({
         setActionError(null);
         setEditingKey(null);
         setLoadFailed(false);
+        setEvidence(null);
+        setEvidenceFailed(false);
         void load(true);
         return () => {
             requestSeq.current += 1;
         };
     }, [isOpen, projectId, load]);
+
+    const loadEvidence = useCallback(async () => {
+        if (!projectId) return;
+        setEvidenceLoading(true);
+        setEvidenceFailed(false);
+        try {
+            const next = await api.getProjectContinuityEvidence(projectId);
+            setEvidence(next);
+        } catch {
+            setEvidenceFailed(true);
+        } finally {
+            setEvidenceLoading(false);
+        }
+    }, [projectId]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -163,6 +192,10 @@ export default function ShotContinuityPanel({
                     expected: `${issue.expected_width ?? "?"}×${issue.expected_height ?? "?"}`,
                     actual: `${issue.actual_width ?? "?"}×${issue.actual_height ?? "?"}`,
                 });
+            case "evidence_frame_extract_failed":
+                return t("continuityIssueEvidenceFrameExtractFailed");
+            case "evidence_extractor_unavailable":
+                return t("continuityIssueEvidenceExtractorUnavailable");
             default:
                 return issue.message;
         }
@@ -174,6 +207,13 @@ export default function ShotContinuityPanel({
         const action = frame.action_description.trim() || frame.frame_id;
         return `#${frame.index + 1} ${action.length > 24 ? `${action.slice(0, 24)}…` : action}`;
     }, [framesById]);
+
+    const evidenceLabel = useCallback((label: string) => {
+        if (label === "start") return t("continuityEvidenceLabelStart");
+        if (label === "middle") return t("continuityEvidenceLabelMiddle");
+        if (label === "end") return t("continuityEvidenceLabelEnd");
+        return label;
+    }, [t]);
 
     const actionErrorMessage = useCallback((error: unknown) => {
         const candidate = error as { response?: { status?: number; data?: { code?: unknown; detail?: unknown } } };
@@ -659,6 +699,125 @@ export default function ShotContinuityPanel({
                                     </div>
                                 )}
                                 <p className="mt-2 text-[11px] text-text-muted">{t("continuityNoAutoRetake")}</p>
+                            </section>
+
+                            <section data-testid="continuity-evidence-section">
+                                <h3 className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-text-muted">
+                                    <Eye size={13} aria-hidden="true" />
+                                    {t("continuityEvidenceTitle")}
+                                </h3>
+                                <div className="rounded-lg border border-glass-border bg-glass px-4 py-3">
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <p className="min-w-0 flex-1 text-xs text-text-muted">
+                                            {t("continuityEvidenceEmpty")}
+                                        </p>
+                                        <button
+                                            type="button"
+                                            data-testid="continuity-evidence-load"
+                                            onClick={() => { void loadEvidence(); }}
+                                            disabled={evidenceLoading}
+                                            className="inline-flex items-center gap-1.5 rounded-md border border-glass-border bg-surface px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-hover-bg hover:text-foreground disabled:opacity-60"
+                                        >
+                                            {evidenceLoading ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                                            {evidenceLoading
+                                                ? t("continuityEvidenceExtracting")
+                                                : evidence
+                                                    ? t("continuityEvidenceExtractAgain")
+                                                    : t("continuityEvidenceExtract")}
+                                        </button>
+                                    </div>
+
+                                    {evidenceFailed ? (
+                                        <div role="alert" className="mt-3 rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                                            {t("continuityEvidenceLoadFailed")}
+                                        </div>
+                                    ) : null}
+
+                                    {evidence ? (
+                                        <div className="mt-3 space-y-2.5">
+                                            <div
+                                                data-testid="continuity-evidence-model"
+                                                className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-text-secondary"
+                                            >
+                                                <p className="font-medium text-foreground">{t("continuityEvidenceModelTitle")}</p>
+                                                <p className="mt-0.5 text-text-muted">{t("continuityEvidenceModelHint")}</p>
+                                            </div>
+                                            <p className="text-[11px] text-text-muted">
+                                                {t("continuityEvidenceSummary", {
+                                                    shots: evidence.summary.shots_with_selected_video,
+                                                    frames: evidence.summary.evidence_frames,
+                                                    unavailable: evidence.summary.unavailable + evidence.summary.remote,
+                                                })}
+                                            </p>
+                                            {evidence.evidence_checks.every(check => check.status === "no_selected_video") ? (
+                                                <p className="text-xs text-text-muted">{t("continuityEvidenceNoSelected")}</p>
+                                            ) : (
+                                                <div className="space-y-2">
+                                                    {evidence.evidence_checks
+                                                        .filter(check => check.status !== "no_selected_video")
+                                                        .map(check => (
+                                                            <div
+                                                                key={check.frame_id}
+                                                                data-testid="continuity-evidence-check"
+                                                                className="rounded-md border border-glass-border bg-surface/60 px-3 py-2 text-xs"
+                                                            >
+                                                                <div className="flex flex-wrap items-center gap-2">
+                                                                    <span className="font-medium text-foreground">{frameLabel(check.frame_id)}</span>
+                                                                    <span className={`rounded-full border px-2 py-0.5 text-[11px] ${evidenceTone(check.status)}`}>
+                                                                        {check.status === "ok"
+                                                                            ? t("continuityEvidenceOk")
+                                                                            : check.status === "partial"
+                                                                                ? t("continuityEvidencePartial")
+                                                                                : check.status === "remote"
+                                                                                    ? t("continuityEvidenceRemote")
+                                                                                    : t("continuityEvidenceUnavailable")}
+                                                                    </span>
+                                                                    {check.source_video_url ? (
+                                                                        <span className="ml-auto truncate font-mono text-[11px] text-text-muted">
+                                                                            {t("continuityEvidenceSource")}：{check.task_id} · {check.source_video_url}
+                                                                        </span>
+                                                                    ) : null}
+                                                                </div>
+                                                                {check.frames.length ? (
+                                                                    <div className="mt-2 grid grid-cols-3 gap-2">
+                                                                        {check.frames.map(frame => (
+                                                                            <figure
+                                                                                key={`${check.frame_id}-${frame.label}-${frame.timestamp_seconds}`}
+                                                                                data-testid="continuity-evidence-frame"
+                                                                                className="overflow-hidden rounded-md border border-glass-border bg-black/20"
+                                                                            >
+                                                                                <img
+                                                                                    src={frame.data_url}
+                                                                                    alt={t("continuityEvidenceFrameAlt", {
+                                                                                        label: evidenceLabel(frame.label),
+                                                                                        seconds: frame.timestamp_seconds,
+                                                                                    })}
+                                                                                    className="aspect-video w-full object-contain"
+                                                                                />
+                                                                                <figcaption className="px-2 py-1 text-[10px] text-text-secondary">
+                                                                                    {evidenceLabel(frame.label)} · {frame.timestamp_seconds.toFixed(2)}s
+                                                                                    <span className="block truncate font-mono text-text-muted" title={frame.sha256}>
+                                                                                        {t("continuityEvidenceHash")} {frame.sha256.slice(0, 12)}
+                                                                                    </span>
+                                                                                </figcaption>
+                                                                            </figure>
+                                                                        ))}
+                                                                    </div>
+                                                                ) : null}
+                                                                {check.issues.length ? (
+                                                                    <ul className="mt-1 space-y-1 text-amber-200">
+                                                                        {check.issues.map((issue, index) => (
+                                                                            <li key={`${issue.code}-${index}`}>· {issueText(issue)}</li>
+                                                                        ))}
+                                                                    </ul>
+                                                                ) : null}
+                                                            </div>
+                                                        ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    ) : null}
+                                </div>
                             </section>
                         </div>
                     ) : null}
