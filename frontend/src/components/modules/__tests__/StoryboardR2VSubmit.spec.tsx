@@ -409,7 +409,31 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('StoryboardR2V video submit readback', () => {
-    it('routes failed-state retry through batch submit and accepts only after committed task readback', async () => {
+    it('reviews a failed take from queue and candidate without silently submitting current settings', async () => {
+        const failed = { ...videoTask('failed'), status: 'failed', created_at: 2,
+            prompt: 'previous direction', model: 'happywan', seed: 975, duration: 6, resolution: '480P' };
+        vi.mocked(axios.post).mockImplementationOnce(() => new Promise(() => {}));
+        renderPage(projectWithVideoTasks([failed]));
+        const toggle = within(firstShot()).getByRole('button', { name: 'toggle shot' });
+        if (toggle.getAttribute('aria-expanded') === 'true') fireEvent.click(toggle);
+        fireEvent.click(screen.getByRole('button', { name: /Task queue/i }));
+        const queue = within(screen.getByRole('region', { name: /Task queue/i }));
+        fireEvent.click(queue.getByRole('tab', { name: /Failed|失败/i }));
+        expect(queue.queryByRole('button', { name: /Retry task/i })).not.toBeInTheDocument();
+        expect(queue.getByText(/当前设置.*新生成/)).toBeInTheDocument();
+        fireEvent.click(queue.getByRole('button', { name: '核对镜头' }));
+        expect(screen.queryByRole('region', { name: /Task queue/i })).not.toBeInTheDocument();
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        fireEvent.click(screen.getByRole('button', { name: '核对镜头' }));
+        expect(axios.post).not.toHaveBeenCalled();
+
+        // Only the normal, explicit generate action can create a request under the current settings.
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({ prompt: 'camera move', frame_id: 'f1' });
+    });
+
+    it('routes explicit single generation through batch submit and accepts only after committed task readback', async () => {
         const accepted = videoTask('task-1');
         vi.mocked(axios.post).mockResolvedValueOnce({ data: accepted });
         vi.mocked(axios.get).mockResolvedValueOnce({ data: enriched(serverProject([accepted], 4)) });

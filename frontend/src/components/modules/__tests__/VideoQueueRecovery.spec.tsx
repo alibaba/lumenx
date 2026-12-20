@@ -24,6 +24,15 @@ function task(status: VideoTask['status']): VideoTask {
 }
 
 describe('VideoQueue recovered task state', () => {
+    it('offers the editor for failed legacy tasks without promising a matching retry', () => {
+        const onRemix = vi.fn();
+        const failed = task('failed');
+        renderWithIntl(<VideoQueue tasks={[failed]} onRemix={onRemix} />);
+        expect(screen.queryByRole('button', { name: /重试任务|Retry Task/i })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '带回编辑区核对' }));
+        expect(onRemix).toHaveBeenCalledWith(failed);
+    });
+
     it('shows needs-confirmation as read-only recovery, not failed retry', () => {
         const onRemix = vi.fn();
         renderWithIntl(<VideoQueue tasks={[task('needs_confirmation')]} onRemix={onRemix} />);

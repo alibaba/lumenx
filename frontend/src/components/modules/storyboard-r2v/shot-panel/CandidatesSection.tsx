@@ -52,7 +52,7 @@ interface CandidatesSectionProps {
      *  used to highlight the active thumb. */
     activeTaskId?: string | null;
     onCancel?: (task: VideoTask) => Promise<void> | void;
-    onRetry?: (task: VideoTask) => Promise<void> | void;
+    onReviewFailure?: (frameId: string) => void;
     onReuseBatchParams?: (batch: BatchSummary) => void;
     onOpenCompare?: () => void;
     resolveUrl?: (url: string) => string;
@@ -131,7 +131,7 @@ export default function CandidatesSection({
     onSetActive,
     activeTaskId,
     onCancel,
-    onRetry,
+    onReviewFailure,
     onReuseBatchParams,
     onOpenCompare,
     resolveUrl,
@@ -272,7 +272,7 @@ export default function CandidatesSection({
                             onSetLabel={onSetLabel}
                             onSetActive={onSetActive}
                             onCancel={onCancel}
-                            onRetry={onRetry}
+                            onReviewFailure={onReviewFailure}
                             onReuseBatchParams={onReuseBatchParams}
                         />
                     ))}
@@ -327,7 +327,7 @@ function BatchBlock({
     onSetLabel,
     onSetActive,
     onCancel,
-    onRetry,
+    onReviewFailure,
     onReuseBatchParams,
 }: {
     shotId: string;
@@ -346,7 +346,7 @@ function BatchBlock({
     onSetLabel: CandidatesSectionProps["onSetLabel"];
     onSetActive?: CandidatesSectionProps["onSetActive"];
     onCancel?: CandidatesSectionProps["onCancel"];
-    onRetry?: CandidatesSectionProps["onRetry"];
+    onReviewFailure?: CandidatesSectionProps["onReviewFailure"];
     onReuseBatchParams?: CandidatesSectionProps["onReuseBatchParams"];
 }) {
     const t = useTranslations("storyboardR2V");
@@ -454,7 +454,7 @@ function BatchBlock({
                             onSetLabel={onSetLabel}
                             onSetActive={task.status === "needs_confirmation" ? undefined : onSetActive}
                             onCancel={onCancel}
-                            onRetry={onRetry}
+                            onReviewFailure={onReviewFailure}
                         />
                         );
                     })}

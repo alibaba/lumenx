@@ -2342,18 +2342,6 @@ function StoryboardR2VSession() {
         }
     }, [currentProject?.id, currentProjectReadGuard, requiresReadback, setCommandError]);
 
-    // Retry = fire a fresh batch of 1 for the shot owning this task,
-    // reusing the task's params as best-effort. After Phase 2 the
-    // task→shot mapping is direct via task.frame_id; falls back to
-    // current ParamsSection state if we can't find the owner.
-    const handleRetryTask = useCallback(async (task: VideoTask) => {
-        const ownerIdx = task.frame_id
-            ? shots.findIndex((s) => s.id === task.frame_id)
-            : -1;
-        if (ownerIdx < 0) return;
-        await generateVideoBatch(ownerIdx, 1, paramsStateForShot(shots[ownerIdx]));
-    }, [shots, generateVideoBatch, paramsStateForShot]);
-
     // Click on a candidate thumb: plain click = preview (open new
     // window for v1), shift-click = toggle compare-selection.
     const handleCandidateClick = useCallback((task: VideoTask, mods: { shift: boolean; meta: boolean }) => {
@@ -2404,6 +2392,7 @@ function StoryboardR2VSession() {
     // collapsed shot lands the user on a 1-line strip and they have
     // to expand manually).
     const handleJumpToShot = useCallback((frameId: string) => {
+        setQueueOpen(false);
         setExpandedShots(prev => {
             if (prev.has(frameId)) return prev;
             const next = new Set(prev);
@@ -2950,7 +2939,7 @@ function StoryboardR2VSession() {
                                     onSetLabel={handleSetLabel}
                                     onSetActive={(task) => changeActiveVideo(shot.id, task.id)}
                                     onCancel={(task) => handleCancelTask(task.id)}
-                                    onRetry={handleRetryTask}
+                                    onReviewFailure={handleJumpToShot}
                                     onReuseBatchParams={handleReuseBatchParams}
                                     onOpenCompare={() => setCompareModalOpen(true)}
                                     resolveUrl={resolveAssetUrl}
@@ -2999,7 +2988,6 @@ function StoryboardR2VSession() {
             shotLabelByFrameId={shotLabelByFrameId}
             onJumpToShot={handleJumpToShot}
             onCancel={(task) => handleCancelTask(task.id)}
-            onRetry={handleRetryTask}
             onContinue={handleContinueProviderTask}
         />
         {/* Compare modal — portaled to body to escape clipped/transformed

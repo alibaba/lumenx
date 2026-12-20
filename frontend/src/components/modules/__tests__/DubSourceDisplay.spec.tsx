@@ -107,7 +107,7 @@ describe('dub source-safe display components', () => {
     it('CandidateThumb keeps needs-confirmation tasks read-only and unpinnable', () => {
         const onClick = vi.fn();
         const onSetActive = vi.fn();
-        const onRetry = vi.fn();
+        const onReviewFailure = vi.fn();
         renderWithIntl(<CandidateThumb
             task={{ ...task, status: 'needs_confirmation' as const, video_url: '/historical.mp4', provider_task_id: 'provider-task-1' }}
             isCompareSelected={false}
@@ -115,7 +115,7 @@ describe('dub source-safe display components', () => {
             onToggleStar={noop}
             onSetLabel={noop}
             onSetActive={onSetActive}
-            onRetry={onRetry}
+            onReviewFailure={onReviewFailure}
         />);
 
         expect(screen.getByText('待确认')).toBeInTheDocument();
@@ -124,7 +124,7 @@ describe('dub source-safe display components', () => {
         fireEvent.click(screen.getByRole('button', { name: /needs_confirmation/i }));
         expect(onClick).not.toHaveBeenCalled();
         expect(onSetActive).not.toHaveBeenCalled();
-        expect(onRetry).not.toHaveBeenCalled();
+        expect(onReviewFailure).not.toHaveBeenCalled();
     });
 
     it('CandidatesSection excludes needs-confirmation tasks from compare and starred action surfaces', () => {
