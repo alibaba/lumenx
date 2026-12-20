@@ -1088,7 +1088,7 @@ function StoryboardR2VSession() {
     }, [videoConfig.r2vModel]);
 
     // Parse asset tags from prompt and resolve to URLs
-    const parseAssetTags = useCallback((prompt: string): string[] => {
+    const resolveAssetTags = useCallback((prompt: string) => {
         // HappyHorse uses [characterN:name] as generic reference-image slots.
         // N determines the position in the URL array: character1 → image[0], etc.
         // The "name" can be a character, scene, or prop — we look up all three.
@@ -1100,11 +1100,13 @@ function StoryboardR2VSession() {
         // images.
         const seenSlot = new Set<number>();
         const slots: { idx: number; url: string }[] = [];
+        const unresolved = new Set<string>();
         const tagPattern = /\[character(\d+):([^\]]+)\]/g;
         let match;
         while ((match = tagPattern.exec(prompt)) !== null) {
             const slotNum = parseInt(match[1], 10);
             if (seenSlot.has(slotNum)) continue;
+            seenSlot.add(slotNum);
             const name = match[2];
             let url: string | undefined;
 
@@ -1136,45 +1138,12 @@ function StoryboardR2VSession() {
                 }
             }
 
-            if (url) {
-                slots.push({ idx: slotNum, url });
-                seenSlot.add(slotNum);
-            }
+            if (url?.trim()) slots.push({ idx: slotNum, url });
+            else unresolved.add(name);
         }
         // Sort by slot number so URL array matches HappyHorse's positional mapping
         slots.sort((a, b) => a.idx - b.idx);
-        return slots.map(s => s.url);
-    }, [characters, scenes, props]);
-
-    const hasAssetTags = useCallback((prompt: string): boolean => {
-        return /\[character\d+:[^\]]+\]/.test(prompt);
-    }, []);
-
-    const getUnresolvedAssetNames = useCallback((prompt: string): string[] => {
-        const unresolved: string[] = [];
-        const tagPattern = /\[character\d+:([^\]]+)\]/g;
-        let match;
-        while ((match = tagPattern.exec(prompt)) !== null) {
-            const name = match[1];
-            let hasImage = false;
-            // Check character
-            const char = characters.find((c: any) => c.name === name);
-            if (char) {
-                hasImage = !!(char.reference_sheet?.image_variants?.length || char.full_body_asset?.variants?.length);
-            }
-            // Check scene
-            if (!hasImage) {
-                const scene = scenes.find((s: any) => s.name === name);
-                hasImage = !!(scene?.image_asset?.variants?.length);
-            }
-            // Check prop
-            if (!hasImage) {
-                const prop = props.find((p: any) => p.name === name);
-                hasImage = !!(prop?.image_asset?.variants?.length);
-            }
-            if (!hasImage) unresolved.push(name);
-        }
-        return unresolved;
+        return { urls: slots.map(s => s.url), unresolved: Array.from(unresolved) };
     }, [characters, scenes, props]);
 
     // Strip tags from prompt for clean text
@@ -1533,30 +1502,21 @@ function StoryboardR2VSession() {
         const promptText = buildAssembledPrompt(shot);
         const effectiveCount = Math.max(1, Math.min(6, count || 1));
 
-        // Pre-flight: R2V tab needs reference inputs. Without them
-        // the backend rejects with 400 anyway, but historically the
-        // task would queue, fail mid-generation, and the user'd see
-        // "排队中..." until the failure surfaced. Cheaper to validate
-        // here and show inline error in the ParamsSection.
-        if (!happy && tabMode === "direct_r2v") {
-            const refs = parseAssetTags(shot.prompt);
-            if (refs.length === 0) {
-                const hasTags = hasAssetTags(shot.prompt);
-                let errMsg: string;
-                if (hasTags) {
-                    const unresolved = getUnresolvedAssetNames(shot.prompt);
-                    errMsg = t("unresolvedRefImages", { refs: unresolved.join("、") });
-                } else {
-                    const r2vModelId = params?.model ?? videoConfig.r2vModel;
-                    const r2vModel = VIDEO_R2V_MODELS.find(m => m.id === r2vModelId);
-                    const modelLabel = r2vModel?.name ?? r2vModelId;
-                    errMsg = missingRefsMessage(modelLabel);
-                }
-                setShotErrors(prev => ({ ...prev, [frameId]: errMsg }));
-                toast.warning(errMsg);
-                return;
-            }
-        } else if (!happy) {
+        // Resolve once for the entire batch. Dropping even one missing reference
+        // would send the remaining slots under the wrong positional bindings.
+        const { urls: referenceUrls, unresolved } = frameTab
+            ? { urls: [], unresolved: [] }
+            : resolveAssetTags(shot.prompt);
+        if (!frameTab && (unresolved.length || (!happy && !referenceUrls.length))) {
+            const model = VIDEO_R2V_MODELS.find(m => m.id === modelId);
+            const errMsg = unresolved.length
+                ? t("unresolvedRefImages", { refs: unresolved.join("、") })
+                : missingRefsMessage(model?.name ?? modelId);
+            setShotErrors(prev => ({ ...prev, [frameId]: errMsg }));
+            toast.warning(errMsg);
+            return;
+        }
+        if (frameTab && !happy) {
             const probeImage = getActiveT2IImageUrl(shot) || shot.imageUrl || "";
             if (!probeImage) {
                 const errMsg = t("i2vNeedsFirstFrame") || "请先上传或生成首帧再生成视频。";
@@ -1617,7 +1577,7 @@ function StoryboardR2VSession() {
             const inputs = happyWanMediaInput(frameTab, draft, {
                 first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined,
                 last: shot.lastFrameUrl,
-            }, frameTab ? [] : parseAssetTags(shot.prompt), shot.prompt);
+            }, referenceUrls, shot.prompt);
             if (!inputs) return;
             await submitProviderInput(() => buildProviderVideoTaskInput({
                 ...inputs,
@@ -1674,7 +1634,7 @@ function StoryboardR2VSession() {
                 await submitProviderInput(() => buildProviderVideoTaskInput({
                     contractVersion: ORDERED_MEDIA_CONTRACT_VERSION,
                     generationMode: "r2v",
-                    referenceImageUrls: parseAssetTags(shot.prompt),
+                    referenceImageUrls: referenceUrls,
                     prompt: promptText,
                     model: r2vModelId,
                     frameId,
@@ -1711,7 +1671,6 @@ function StoryboardR2VSession() {
         const createOne = async (): Promise<{ accepted: VideoTask[]; invalidAck: boolean }> => {
             if (!isCurrent()) return { accepted: [], invalidAck: false };
             if (tabMode === "direct_r2v") {
-                const referenceUrls = parseAssetTags(shot.prompt);
                 const explicitR2v = params?.model ?? videoConfig.r2vModel;
                 const explicitOk = VIDEO_R2V_MODELS.some(m => m.id === explicitR2v);
                 const routeModelId = explicitOk
@@ -1867,7 +1826,7 @@ function StoryboardR2VSession() {
         } finally {
             store.setRunningOp(operation, false);
         }
-    }, [happyWanDrafts, shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, parseAssetTags, missingRefsMessage, hasAssetTags, getUnresolvedAssetNames, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
+    }, [happyWanDrafts, shots, currentProject, requiresReadback, currentProjectReadGuard, isStructureBusy, hasUnsavedEdits, setCommandError, videoConfig, resolveAssetTags, missingRefsMessage, parseCreatedVideoTasks, providerOwnerFor, submitProviderPendingLocked, t]);
 
     // Project-level task refresh: when any task on any shot is in
     // flight, refetch the whole project every 5s. The candidates
@@ -2596,7 +2555,7 @@ function StoryboardR2VSession() {
                     const isAutoDuration = happy && (happyDraft.operation === "edit" || (happyDraft.autoDuration ?? paramsState.duration === -1));
                     const happyInput = happy && happyWanMediaInput(isI2vTab, happyDraft, {
                         first: getActiveT2IImageUrl(shot) || shot.imageUrl || undefined, last: shot.lastFrameUrl,
-                    }, isI2vTab ? [] : parseAssetTags(shot.prompt), shot.prompt);
+                    }, isI2vTab ? [] : resolveAssetTags(shot.prompt).urls, shot.prompt);
                     const modelList = shot.tabMode === "direct_r2v" ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS;
                     return (
                     /* Plain div (was motion.div) — staggered enter

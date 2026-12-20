@@ -409,6 +409,37 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('StoryboardR2V video submit readback', () => {
+    it.each(['wan2.7-r2v', 'wan3.0-video', 'happywan-prime'])(
+        'rejects partially resolved asset slots before submitting %s', async model => {
+            const lock = installProviderLock();
+            const initial = projectWithWan3R2V();
+            initial.model_settings!.r2v_model = model;
+            initial.frames[0].visual_description = '[character1:shared] following [character2:missing]';
+            renderPage(initial);
+            await act(async () => {
+                fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
+            });
+            expect(axios.post).not.toHaveBeenCalled();
+            expect(lock).not.toHaveBeenCalled();
+            expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('missing'));
+            expect(localStorage.getItem(providerStorageKey())).toBeNull();
+        }
+    );
+
+    it('keeps repeated uses of a resolved slot as a single ordered input', async () => {
+        const initial = projectWithVideoTasks();
+        initial.frames[0].visual_description = '[character1:shared] looks up, then [character1:shared] walks away';
+        const accepted = videoTask('task-shared');
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: accepted });
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: enriched(serverProject([accepted], 4)) });
+        renderPage(initial);
+        fireEvent.click(within(firstShot()).getByRole('button', { name: 'retry video' }));
+        await waitFor(() => expect(axios.get).toHaveBeenCalledExactlyOnceWith(`${API_URL}/projects/a`));
+        expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({
+            reference_image_urls: ['/asset.png'], frame_id: 'f1', generation_mode: 'r2v',
+        });
+    });
+
     it('reviews a failed take from queue and candidate without silently submitting current settings', async () => {
         const failed = { ...videoTask('failed'), status: 'failed', created_at: 2,
             prompt: 'previous direction', model: 'happywan', seed: 975, duration: 6, resolution: '480P' };
