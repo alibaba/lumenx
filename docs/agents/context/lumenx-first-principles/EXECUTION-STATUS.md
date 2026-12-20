@@ -893,3 +893,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 定价：新增迁移 `033_minimax_image_pricing.sql`，写入默认定价版本 `2026-12-20.3`：`MiniMax-H3-Image` 30 积分/张、`MiniMax-H3-Image-Highspeed` 15 积分/张、`image-01` 4 积分/张；管理员可通过媒体定价接口发布新版本。迁移尚未部署到生产。
 - 验证：隔离后端回归 107 项通过（新增 MiniMax 图像三模型预扣/结算、失败释放、积分不足阻断、白名单关闭跳过，以及 MiniMax 文本预扣/结算用例；既有 MiniMax 图像/文本、平台服务/迁移/管理 API 与 Studio 核心图像接纳回归通过）。测试使用假 HTTP 客户端与临时 SQLite，不调用真实 MiniMax 接口、不产生扣费。本次未部署生产。
 - 部署边界：生产需应用迁移 033；若生产显式设置 `LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS` 且只包含 `mulerouter`/`dashscope`，需加入 `minimax` 才会启用图像积分扣费。
+
+## 2026-12-20 MiniMax 文本与图像积分计费生产部署
+
+- 部署提交：`8424cb4`（`feature/skill-runtime-production`，`feat: 接入 MiniMax 文本与图像平台积分计费`）。发布目录 `/www/server/yingban-minimax-media-release-20261220T093719Z`，包含 `backend-before/` 原 `api.py`、`config.py`、`minimax_image.py`，`candidate/` 候选包，在线 SQLite 备份 `platform.db.before`（956K）与 `h3-scheduler.sqlite3.before`（28K），以及迁移预演副本。未改写项目数据与 H3 队列。
+- 迁移：先在发布目录以 `platform.db.before` 副本预演 `033_minimax_image_pricing.sql`，成功写入三条 MiniMax 媒体定价；随后备份生产库并正式应用，线上 `schema_migrations` 最新为 `033_minimax_image_pricing.sql`，`media_pricing` 存在启用定价 `MiniMax-H3-Image=30`、`MiniMax-H3-Image-Highspeed=15`、`image-01=4`（版本 `2026-12-20.3`），既有 MiniMax 文本定价 5 条保持不变。
+- 后端：核对生产三文件基线哈希与 `8424cb4` 父提交一致后，原子替换 `src/apps/comic_gen/api.py`、`src/apps/platform/config.py`、`src/models/minimax_image.py` 并新增迁移文件，保留原属主/权限；部署后四文件 SHA-256 分别为 `dd7cef17…`、`6eeb0470…`、`6b086f05…`、`d714eb26…`，与候选一致。生产 `.env` 未设置 `LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS`，启用新默认值 `mulerouter,minimax`。
+- 前端：本次无前端文件变更，未重建或替换静态资源；公网 `/static/index.html` 返回 200（11,613 字节）。
+- 重启与读回：`lumenx.service` MainPID `872175`→`872529`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 正常（`studio_projects=26`），OpenAPI 334 条路径包含媒体定价读写与公开读取路由，重启后 journal 无 traceback/exception/error；H3 `batches` 保持 12 行。
+- 验证仅做健康、OpenAPI、静态可读、SQLite 只读查询与日志检查；未登录写入，未调用真实 MiniMax 接口、GPU 或付费生成，未产生真实扣费。
+- 回滚方式：恢复 `backend-before/` 三个后端文件并移除 `033_minimax_image_pricing.sql`（或保留该迁移，旧代码可忽略附加定价行），重启 `lumenx.service`；如需完全还原数据库可使用 `platform.db.before`，但应先确认部署后无新增业务写入。本次未触发回滚。
