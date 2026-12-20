@@ -1284,3 +1284,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 根因：个人创建报价仅取 GPU 单价，未计入社区镜像费，余额预检按 ¥3.29 放行，界面也只展示 ¥3.29/小时，导致用户误以为 ¥3.39 足够。
 - 修复：`XiangongyunClient.get_image_price_per_hour` 读取 `/open/image/{id}` 的镜像小时费；个人创建报价返回 `gpu_price_per_hour`、`image_price_per_hour` 与合计 `price_per_hour`，余额门禁与提示均按 GPU + 镜像合计计算，并在读取失败时安全阻塞；调度台显示合计价及 GPU/镜像明细。
 - 验证：后端隔离回归 `test_xiangongyun_manager.py`、`test_xiangongyun_staging_admission.py` 共 131 项通过，相关 `test_studio_phase1_integration.py`、`test_xiangongyun_h3.py`、`test_xiangongyun_scheduler.py` 共 32 项通过；前端 `XiangongyunBatchDuration.spec.tsx` 21 项通过；`tsc --noEmit`、`git diff --check` 通过。测试使用假 HTTP 回执、假供应商与临时队列，不调用真实部署接口、不创建实例、不产生扣费。本次改动随后已提交并生产部署，见下节。
+
+## 2026-12-20 H3 个人入口创建实例镜像费与余额门禁修复生产部署
+
+- 部署提交：`1cbe18d`（`feature/skill-runtime-production`，`fix: 将 H3 社区镜像费计入创建报价与余额门禁`；基线 `4fe0217`）。发布目录 `/www/server/yingban-h3-image-fee-release-20261220T153726Z`，包含 `backend-before/api.py`、`backend-before/xiangongyun_manager.py`、`candidate/`、`static-before.tar.gz`、`static-candidate/`（93 个文件），以及 SQLite 在线备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。无数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产两个文件 SHA-256（`api.py 712fb41a…`、`xiangongyun_manager.py 1447fa36…`）与 `4fe0217` 一致后备份并原子替换，保持 `root:root 600`；部署后 SHA-256 为 `api.py 6975d839…`（421,278 字节）、`xiangongyun_manager.py a7362390…`（35,474 字节），均与本地候选一致。
+- 前端静态：在 `1cbe18d` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件，清理 AppleDouble 后同步至 `/www/wwwroot/yingban.renban.net`，保持 `501:wheel`、目录 `755`/文件 `644`；站点 93 个文件、无 `._*`。`index.html`（11,613 字节）SHA-256 `946c49fe…`；含合计价与 GPU/镜像明细的 `/_next/static/chunks/7885.77a296bbddfa8f44.js`（852,509 字节）SHA-256 `62bbf4ff…`。本地、生产文件与公网 `https://yingban.dajilin.net/static/` 读回哈希一致，新 chunk 返回 200，旧 chunk `7885.198acd0807b3c0bc.js` 返回 404。
+- 重启与读回：`lumenx.service` MainPID `881890`→`882267`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
+- 验证边界：已确认部署文件/静态哈希、权限、服务健康、公开读回与数据计数；未代替用户调用真实供应商部署接口，未创建实例、未开机、未产生扣费。用户需重新加载页面获取新前端；仙宫云账户仍需充值到至少覆盖 1 小时 GPU + 镜像合计费用（当前账户 ¥3.39，合计约 ¥3.69/小时）后再提交。
+- 回滚方式：将 `backend-before/api.py` 与 `backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend` 对应路径（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
