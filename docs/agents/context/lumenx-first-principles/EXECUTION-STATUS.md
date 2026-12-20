@@ -1197,3 +1197,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 读回：`lumenx.service` MainPID 保持 `878766`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；`/health` 返回 200。部署前已备份运行库并完成文件哈希与权限核对，未改写项目数据与 H3 队列。
 - 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）即可；本次未触发回滚。
 - 验证边界：已确认部署文件哈希、权限、服务状态与两域名公开读回；未登录生产写入，未调用真实供应商或产生扣费。
+
+## 2026-12-20 H3 个人入口实例筛选原因提示
+
+- 分支和基线为 `feature/skill-runtime-production` / `a6d5378` 工作树。责任文件：`src/apps/comic_gen/api.py`、`tests/test_xiangongyun_staging_admission.py`、`docs/1-api-reference/xiangongyun-h3.md` 与本矩阵。
+- 问题：用户在分镜创作点击「前往 H3 48G 批次」时显示 `个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例`，无法判断是未准备实例、镜像不匹配还是实例被其他入口保留。只读核对生产个人仙宫云绑定发现账号有 4 台浙江一区已关机单卡 RTX 4090 D 48G 实例：3 台镜像不是预装 H3 镜像 `4750495f-12bf-4bd7-93f4-f05b20dcbb77`，唯一镜像匹配的实例被正式/灰度入口保留。
+- 修复：个人 H3 48G 状态检查在筛选时分别统计镜像匹配但被正式/灰度入口保留的实例数、镜像不匹配数；个人入口阻塞提示改为给出对应原因和数量，并提示准备使用预装镜像的关机实例。实例筛选、保留隔离、库存校验、准入与提交行为不变。
+- 验证：后端隔离回归 `tests/test_xiangongyun_staging_admission.py` 54 项通过（含新增保留实例与镜像不匹配诊断用例）；`python3 docs/agents/tools/check_lumenx_refactor_docs.py` 通过。测试使用假供应商与临时队列，不调用真实供应商，不启动实例，不产生扣费。本次改动待部署生产。

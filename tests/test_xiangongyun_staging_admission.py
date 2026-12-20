@@ -949,6 +949,33 @@ def test_personal_formal_status_allows_running_warm_instance_without_stock(setup
     assert [(item['id'], item['status']) for item in data['instances']] == [('gpu-1', 'running')]
 
 
+def test_personal_formal_status_explains_reserved_and_mismatched_instances(setup, monkeypatch, tmp_path):
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    s.env[PREFIX + 'FORMAL_48G_PERSONAL_ENABLED'] = '1'
+    s.env[PREFIX + 'PILOT_INSTANCE'] = 'gpu-1'
+    s.instance.update(status='shutdown', gpu_model='RTX 4090 D 48G', gpu_used=1, data_center_id=1)
+    s.provider.list_instances = lambda: [
+        s.instance, s.instance | {'id': 'wrong-image', 'image_id': 'wrong-image'},
+    ]
+    s.provider.formal_datacenter_id = XiangongyunClient.formal_datacenter_id
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.list_gpus = s.forbidden
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    s.app.state.h3_queue = H3Queue(tmp_path / 'personal.sqlite3')
+    response = TestClient(s.app).get('/projects/p/xiangongyun/status',
+                                     headers={'Authorization': 'Bearer actor'})
+    assert response.status_code == 200, response.text
+    capability = response.json()['capability']
+    assert capability['admission_open'] is False
+    assert capability['pilot_blocker'] == (
+        '账号下有 1 台镜像匹配的实例已被 H3 正式/灰度入口保留，另有 1 台实例镜像不匹配；'
+        '请准备一台使用 H3 预装镜像的关机实例'
+    )
+
+
 def test_formal_48g_instance_pool_configuration():
     from src.models.xiangongyun_comfyui import (
         formal_48g_concurrency_limit, formal_48g_instance, formal_48g_instances,

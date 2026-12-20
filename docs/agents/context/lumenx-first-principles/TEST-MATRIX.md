@@ -128,6 +128,8 @@ GPT Image 2 平台积分扣费：`test_studio_gpt_image_requires_pricing_reserve
 
 支付宝充值：`test_platform_alipay_recharge.py` 覆盖页面支付链接签名与金额、合法回调一次性入账、重复通知幂等、篡改金额/未支付状态不扣不入账、未配置通道 503 与配置完整性/HTTPS 校验；`test_platform_db.py` 校验迁移 030；`ComputeHub.spec.tsx` 覆盖创建订单、打开收银台链接与支付后刷新到账。
 
+H3 个人入口实例筛选提示：`test_personal_formal_status_explains_reserved_and_mismatched_instances` 验证状态接口在镜像匹配实例被正式/灰度入口保留、其他实例镜像不匹配时返回包含数量与准备建议的阻塞原因；测试使用假供应商与临时队列，不调用真实供应商或启动实例。
+
 H3 48G 多实例并发：`test_formal_48g_instance_pool_configuration` 校验实例池、项目列表、个人入口排除与并发上限配置；`test_personal_formal_48g_runs_five_batches_concurrently` 与 `test_fixed_formal_48g_pool_assigns_five_instances_and_boots_in_parallel` 使用假供应商与假 ComfyUI 验证最多 5 个批次分配不同实例、同一轮调度并行开机与提交、第 6 个批次返回 409，以及状态接口返回并发上限和占用阻塞。测试不调用真实供应商、不启动 GPU，也不证明真实并发开机耗时或成本。
 
 H3 同项目多批次并发：`test_same_project_formal_48g_runs_concurrent_batches_and_rejects_overlap` 使用假供应商验证同一项目在 5 实例池下可接纳 5 个不同分镜批次、重叠分镜与容量满均返回 409，并核对 `active_batches` 与 `active_batch`；`XiangongyunBatchDuration.spec.tsx` 验证多个在途批次同时展示、重叠分镜禁用提交、改选空闲分镜后可继续提交。测试不调用真实供应商、不启动 GPU。

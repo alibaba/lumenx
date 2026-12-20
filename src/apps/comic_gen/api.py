@@ -5277,15 +5277,24 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
             if personal:
                 datacenters = personal_formal_48g_datacenters(env)
                 candidates = []
+                reserved_matches = 0
+                image_mismatches = 0
                 for item in client.list_instances():
                     dc = client.formal_datacenter_id(item)
-                    if not (dc in datacenters and personal_formal_48g_instance_allowed(env, item.get("id"))
-                            and contract.accepts(item)):
+                    if dc not in datacenters:
                         continue
-                    if client.is_formal_48g_instance(item, datacenter_id=dc):
-                        candidates.append((item, dc, True))
-                    elif client.is_formal_48g_stopped_instance(item, datacenter_id=dc):
-                        candidates.append((item, dc, False))
+                    running = client.is_formal_48g_instance(item, datacenter_id=dc)
+                    stopped = client.is_formal_48g_stopped_instance(item, datacenter_id=dc)
+                    if not (running or stopped):
+                        continue
+                    if not contract.accepts(item):
+                        if item.get("image_id") != contract.image_id:
+                            image_mismatches += 1
+                        continue
+                    if not personal_formal_48g_instance_allowed(env, item.get("id")):
+                        reserved_matches += 1
+                        continue
+                    candidates.append((item, dc, running))
                 stocked = (client.formal_48g_stocked_datacenters()
                            if any(not running for _, _, running in candidates) else {})
                 instances = []
@@ -5306,10 +5315,20 @@ def _formal_h3_status(request, script_id, pipeline, env, actor, *, personal=Fals
                             "available": queue.formal_instance_available(actor, credential, item["id"]),
                         })
                 stopped_candidates = any(not running for _, _, running in candidates)
-                blocker = None if instances else (
-                    "兼容实例所在机房的 RTX 4090 D 48G 无可核实库存" if stopped_candidates else
-                    "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
-                )
+                if instances:
+                    blocker = None
+                elif stopped_candidates:
+                    blocker = "兼容实例所在机房的 RTX 4090 D 48G 无可核实库存"
+                elif reserved_matches and image_mismatches:
+                    blocker = (f"账号下有 {reserved_matches} 台镜像匹配的实例已被 H3 正式/灰度入口保留，"
+                               f"另有 {image_mismatches} 台实例镜像不匹配；请准备一台使用 H3 预装镜像的关机实例")
+                elif reserved_matches:
+                    blocker = (f"账号下有 {reserved_matches} 台镜像匹配的实例已被 H3 正式/灰度入口保留；"
+                               "请另准备一台使用 H3 预装镜像的关机实例")
+                elif image_mismatches:
+                    blocker = "个人仙宫云账号的关机实例镜像不符合 H3 预装镜像要求；请使用相同预装镜像准备实例"
+                else:
+                    blocker = "个人仙宫云账号没有符合机房、镜像和硬件要求的已关机实例"
             else:
                 available = queue.formal_available_instances(actor, credential, pool)
                 if not available:
