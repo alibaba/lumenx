@@ -151,3 +151,21 @@ def test_script_rewrite_minimax_model_reports_missing_key(rewrite_client):
     assert response.status_code == 502
     assert "MiniMax" in response.json()["detail"]
     chat.assert_not_called()
+
+
+def test_script_rewrite_deepseek_flash_uses_minimax_configuration(rewrite_client):
+    _, client = rewrite_client
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_model_configured", return_value=True) as configured, \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat", return_value="DeepSeek 改写结果") as chat:
+        response = client.post(
+            "/script/rewrite",
+            json={
+                "script_text": "原稿",
+                "skill_prompt": "指令",
+                "model": "DeepSeek-Flash",
+            },
+        )
+    assert response.status_code == 200
+    configured.assert_called_once_with("DeepSeek-Flash")
+    assert chat.call_args.kwargs["model"] == "DeepSeek-Flash"
+    assert response.json()["model"] == "DeepSeek-Flash"

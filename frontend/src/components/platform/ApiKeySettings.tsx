@@ -285,7 +285,7 @@ export default function ApiKeySettings() {
                     </a>
                   </div>
                   <p className="text-xs text-text-secondary mt-0.5">
-                    支持 MiniMax-M4 / M4-Highspeed / M3.1-Flash / M3 文本模型（剧本改写等），以及 H3-Image (原生 4K / 多图参考) 与 Image-01 生图模型。
+                    支持 MiniMax-M4 / M4-Highspeed / M3.1-Flash / M3 与 DeepSeek-Flash（DeepSeek V4.1 Flash 1214，1M 上下文）文本模型（剧本改写等），以及 H3-Image (原生 4K / 多图参考) 与 Image-01 生图模型。
                   </p>
                 </div>
               </div>

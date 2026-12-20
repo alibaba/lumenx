@@ -1269,7 +1269,7 @@
     "rewriteModelLabel": "本次任务模型",
     "rewriteModelScopeHint": "仅对本次改写生效，不修改全局配置",
     "rewriteModelDefault": "系统默认（自动选择）",
-    "rewriteModelHint": "模型可用性取决于当前服务配置：DashScope 模型使用 DASHSCOPE_API_KEY，MiniMax 文本模型使用 MINIMAX_API_KEY（或对应 MiniMax BYOK 凭证）；切换模型不会补齐缺失的 API Key。",
+    "rewriteModelHint": "模型可用性取决于当前服务配置：DashScope 模型使用 DASHSCOPE_API_KEY，MiniMax 托管模型（含 DeepSeek-Flash）使用 MINIMAX_API_KEY（或对应 MiniMax BYOK 凭证）；切换模型不会补齐缺失的 API Key。",
     "rewriteModelUsed": "本次使用模型：{model}",
     "copyRewritten": "复制改写文本",
     "copied": "已复制",

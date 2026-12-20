@@ -866,3 +866,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `871267`→`871807`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；重启后 5 分钟 journal 无 traceback/exception/error。本机与公网 `/health` 正常（`studio_projects=26`）；OpenAPI 共 334 条路径，两条改写路由存在，`RewriteScriptRequest.model` 保持 `maxLength=128` 可空；公网 `/static/index.html` 与目标 chunk 均返回 200。H3 `batches` 表部署前后均为 12 行；生产配置仅核对键存在性（`MINIMAX_API_KEY`/`DASHSCOPE_API_KEY` 已配置、`MINIMAX_BASE_URL` 未设置），未输出密钥内容。
 - 验证仅做健康、OpenAPI、静态哈希/HTTP 200、SQLite 只读查询与日志检查；未登录生产工作区写入，未调用真实 MiniMax/DashScope 接口、GPU 或付费生成，未产生真实扣费。
 - 回滚方式：恢复 `backend-before/api.py` 与 `llm_adapter.py`，将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`；迁移 031 为附加定价行，旧代码可忽略，如需完全回到部署前状态可使用 `platform.db.before`，但应先确认部署后无新增业务写入。本次未触发回滚。
+
+## 2026-12-20 MiniMax 平台托管 DeepSeek-Flash 支持
+
+- 分支和基线为 `feature/skill-runtime-production` / `aaa8508` 工作树。责任文件：`src/apps/comic_gen/llm_adapter.py`、`src/apps/platform/migrations/032_deepseek_flash_minimax_pricing.sql`、`frontend/src/components/modules/ScriptRewriteModal.tsx`、平台/设置页 MiniMax 文案、`frontend/messages/{zh,en}.json`、`tests/test_llm_minimax.py`、`tests/test_script_rewrite_api.py`、`tests/test_platform_*.py` 与前端回归。
+- 背景：MiniMax 开放平台除官方 MiniMax-M4 / M4-Highspeed / M3.1-Flash / M3 外，还托管第三方文本模型 `DeepSeek-Flash`（对应 DeepSeek V4.1 Flash 1214，1M 上下文）。此前路由仅识别 `MiniMax-*` 模型，无法在剧本改写下拉框选择该模型。
+- 实现：`LLMAdapter` 将 `DeepSeek-Flash` 及别名 `deepseek-flash` / `deepseek-v4.1-flash-1214` 归入 MiniMax 托管模型路由，规范化模型 ID 为 `DeepSeek-Flash`；继续使用 `MINIMAX_API_KEY` 或匹配的 MiniMax BYOK 凭证，请求不附带 DashScope `enable_thinking`，计费与用量记录 `provider=minimax`。DeepSeek-Flash 优先尝试官方 OpenAI 兼容端点 `api.minimaxi.com` / `api.minimax.io`，再回退 `api.minimaxi.chat`。剧本改写下拉框新增 `DeepSeek-Flash · DeepSeek V4.1 Flash 1214（1M 上下文 · MiniMax）`，平台/设置文案与提示同步补充该模型。
+- 定价：新增迁移 `032_deepseek_flash_minimax_pricing.sql`，为 `minimax/DeepSeek-Flash` 写入默认定价版本 `2026-12-20.2`（输入 1 积分/1k、输出 3 积分/1k）。迁移尚未部署到生产。
+- 验证：后端相关隔离回归 107 项通过（新增 DeepSeek-Flash 路由/端点/规范化、改写接口凭证校验、迁移 032 与积分估算用例）；前端 `ScriptRewriteModal.spec.tsx` 7 项与 `minimax-key-settings.test.tsx` 2 项通过，TypeScript 检查通过。测试使用 LLM 替身，不调用真实 MiniMax 接口、不产生扣费。本次未提交、未部署生产。

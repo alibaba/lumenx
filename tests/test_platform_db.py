@@ -20,7 +20,7 @@ def test_migrate_creates_isolated_schema_with_sqlite_safety(tmp_path):
         "025_commercial_contracts.sql", "026_seed_default_commercial_tasks.sql",
         "027_seed_platform_education_and_events.sql", "028_task_creator_and_updates.sql",
         "029_fix_course_video_urls.sql", "030_credit_recharge_orders.sql",
-        "031_minimax_llm_pricing.sql",
+        "031_minimax_llm_pricing.sql", "032_deepseek_flash_minimax_pricing.sql",
     ]
     assert migrate(db_path) == expected
     assert migrate(db_path) == []

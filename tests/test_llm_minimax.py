@@ -157,3 +157,19 @@ def test_minimax_error_is_sanitized(fake_openai):
     with pytest.raises(RuntimeError, match="MiniMax Access denied") as exc:
         adapter.chat([{"role": "user", "content": "hello"}], model="MiniMax-M4")
     assert "secret-key" not in str(exc.value)
+
+
+def test_deepseek_flash_is_routed_through_minimax_platform(fake_openai):
+    adapter = LLMAdapter(env={"MINIMAX_API_KEY": "minimax-platform-key"})
+    assert adapter.is_model_configured("DeepSeek-Flash")
+    assert adapter.is_model_configured("minimax/deepseek-v4.1-flash-1214")
+    assert adapter.normalize_model("deepseek-flash") == "DeepSeek-Flash"
+    assert adapter.normalize_model("minimax/deepseek-v4.1-flash-1214") == "DeepSeek-Flash"
+
+    assert adapter.chat([{"role": "user", "content": "hello"}], model="DeepSeek-Flash") == "MiniMax reply"
+    assert fake_openai.created[0].settings == {
+        "api_key": "minimax-platform-key",
+        "base_url": "https://api.minimaxi.com/v1",
+    }
+    assert fake_openai.requests[0]["model"] == "DeepSeek-Flash"
+    assert "extra_body" not in fake_openai.requests[0]

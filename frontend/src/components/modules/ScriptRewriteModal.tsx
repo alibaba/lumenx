@@ -46,6 +46,7 @@ export const REWRITE_MODEL_OPTIONS: RewriteModelOption[] = [
     { id: "MiniMax-M4-Highspeed", label: "MiniMax-M4-Highspeed · MiniMax M4 Highspeed（更快）" },
     { id: "MiniMax-M3.1-Flash", label: "MiniMax-M3.1-Flash · MiniMax M3.1 Flash（轻量）" },
     { id: "MiniMax-M3", label: "MiniMax-M3 · MiniMax M3" },
+    { id: "DeepSeek-Flash", label: "DeepSeek-Flash · DeepSeek V4.1 Flash 1214（1M 上下文 · MiniMax）" },
 ];
 
 export const PRESET_REWRITE_SKILLS: RewriteSkill[] = [

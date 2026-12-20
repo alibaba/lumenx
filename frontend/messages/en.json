@@ -1269,7 +1269,7 @@
     "rewriteModelLabel": "Model for this task",
     "rewriteModelScopeHint": "Applies only to this rewrite; global settings stay unchanged",
     "rewriteModelDefault": "System default (automatic)",
-    "rewriteModelHint": "Model availability depends on configured credentials: DashScope models use DASHSCOPE_API_KEY, while MiniMax text models use MINIMAX_API_KEY (or a matching MiniMax BYOK credential). Switching models does not supply a missing API key.",
+    "rewriteModelHint": "Model availability depends on configured credentials: DashScope models use DASHSCOPE_API_KEY, while MiniMax-hosted models (including DeepSeek-Flash) use MINIMAX_API_KEY (or a matching MiniMax BYOK credential). Switching models does not supply a missing API key.",
     "rewriteModelUsed": "Model used: {model}",
     "copyRewritten": "Copy Rewritten Script",
     "copied": "Copied",

@@ -192,6 +192,34 @@ describe('ScriptRewriteModal', () => {
         expect(await screen.findByText('本次使用模型：MiniMax-M4')).toBeTruthy();
     });
 
+    it('offers DeepSeek-Flash hosted on MiniMax and submits its exact model id', async () => {
+        renderWithIntl(
+            <ScriptRewriteModal
+                isOpen={true}
+                scriptText="一只猫在探店咖啡馆"
+                projectId="proj-deepseek"
+                onClose={vi.fn()}
+                onApply={vi.fn()}
+            />
+        );
+
+        const modelSelect = screen.getByTestId('rewrite-model-select') as HTMLSelectElement;
+        fireEvent.change(modelSelect, { target: { value: 'DeepSeek-Flash' } });
+        expect(modelSelect.value).toBe('DeepSeek-Flash');
+
+        fireEvent.click(screen.getByRole('button', { name: 'start-rewrite' }));
+
+        await waitFor(() => {
+            expect(requests.length).toBe(1);
+        });
+        expect(requests[0].body).toEqual({
+            script_text: '一只猫在探店咖啡馆',
+            skill_prompt: PRESET_REWRITE_SKILLS[0].prompt,
+            model: 'DeepSeek-Flash',
+        });
+        expect(await screen.findByText('本次使用模型：DeepSeek-Flash')).toBeTruthy();
+    });
+
     it('formats timeout error into user-friendly message', async () => {
         const timeoutAdapter: AxiosAdapter = async () => {
             throw new Error('timeout exceeded');

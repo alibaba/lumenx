@@ -73,25 +73,35 @@ class LLMAdapter:
     def is_configured(self) -> bool:
         return self._provider_configured(self.provider)
 
-    @staticmethod
-    def is_minimax_model(model: Optional[str]) -> bool:
-        normalized = (model or "").strip().lower()
-        return normalized.startswith("minimax/") or normalized.startswith("minimax-")
+    _MINIMAX_MODEL_ALIASES = {
+        "minimax-m4": "MiniMax-M4",
+        "minimax-m4-highspeed": "MiniMax-M4-Highspeed",
+        "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+        "minimax-m3": "MiniMax-M3",
+        # MiniMax 平台托管的第三方模型：DeepSeek V4.1 Flash 1214（1M 上下文）。
+        "deepseek-flash": "DeepSeek-Flash",
+        "deepseek-v4.1-flash-1214": "DeepSeek-Flash",
+        "deepseek-v4-1-flash-1214": "DeepSeek-Flash",
+    }
 
-    @staticmethod
-    def normalize_model(model: str) -> str:
+    @classmethod
+    def is_minimax_model(cls, model: Optional[str]) -> bool:
+        normalized = (model or "").strip().lower()
+        if normalized.startswith("minimax/"):
+            normalized = normalized.split("/", 1)[1].strip()
+        return normalized.startswith("minimax-") or normalized in cls._MINIMAX_MODEL_ALIASES
+
+    @classmethod
+    def normalize_model(cls, model: str) -> str:
         """Normalize provider-prefixed model IDs before routing or pricing."""
         raw = (model or "").strip()
         if raw.lower().startswith("minimax/"):
             raw = raw.split("/", 1)[1].strip()
-        if raw.lower().startswith("minimax-"):
-            known = {
-                "minimax-m4": "MiniMax-M4",
-                "minimax-m4-highspeed": "MiniMax-M4-Highspeed",
-                "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
-                "minimax-m3": "MiniMax-M3",
-            }
-            return known.get(raw.lower(), "MiniMax-" + raw[len("minimax-"):])
+        lowered = raw.lower()
+        if lowered in cls._MINIMAX_MODEL_ALIASES:
+            return cls._MINIMAX_MODEL_ALIASES[lowered]
+        if lowered.startswith("minimax-"):
+            return "MiniMax-" + raw[len("minimax-"):]
         return raw
 
     def is_model_configured(self, model: Optional[str]) -> bool:
@@ -124,11 +134,14 @@ class LLMAdapter:
             self._client = client
         return self._client
 
-    def _minimax_base_urls(self, api_key: str) -> List[str]:
+    def _minimax_base_urls(self, api_key: str, model: Optional[str] = None) -> List[str]:
         configured = (self._env.get("MINIMAX_BASE_URL", "") or "").strip().rstrip("/")
         if configured:
             return [configured if configured.endswith("/v1") else f"{configured}/v1"]
-        if api_key.startswith("sk-cp-"):
+        if model and self.normalize_model(model) == "DeepSeek-Flash":
+            # 第三方托管模型优先走当前官方 OpenAI 兼容端点。
+            bases = ["https://api.minimaxi.com", "https://api.minimax.io", "https://api.minimaxi.chat"]
+        elif api_key.startswith("sk-cp-"):
             bases = ["https://api.minimaxi.com", "https://api.minimax.io"]
         else:
             bases = ["https://api.minimaxi.chat", "https://api.minimaxi.com", "https://api.minimax.io"]
@@ -165,7 +178,7 @@ class LLMAdapter:
         if not api_key:
             raise RuntimeError("MiniMax API Key 未配置，请先在设置中配置 MINIMAX_API_KEY。")
         api_model = self.normalize_model(model)
-        base_urls = self._minimax_base_urls(api_key)
+        base_urls = self._minimax_base_urls(api_key, api_model)
         last_error: Optional[RuntimeError] = None
         for index, base_url in enumerate(base_urls):
             client = self._get_minimax_client(api_key, base_url, credential)
