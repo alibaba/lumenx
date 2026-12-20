@@ -176,6 +176,7 @@ class AudioGenerator:
                     "supports_instruction": meta.get('supports_instruction', False),
                     "dialect": meta.get('dialect'),
                     "lang_primary": meta.get('lang_primary'),
+                    "featured": meta.get('featured', False),
                     "origin": "system",  # custom voices (clone/design) come from a separate endpoint
                 }
                 for meta in voices_dict.values()

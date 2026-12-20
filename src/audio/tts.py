@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from src.utils.endpoints import get_provider_base_url
+from src.audio.minimax_voice_catalog import MINIMAX_TTS_MODEL, MINIMAX_VOICES
 from src.core.compute_billing import current_compute_billing
 from src.core.provider_credentials import current_provider_credential
 
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 _DASHSCOPE_TTS_CONSTRUCTOR_LOCK = RLock()
 _MISSING = object()
 _DEFAULT_DASHSCOPE_WEBSOCKET_API_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
-_DEFAULT_MINIMAX_TTS_MODEL = 'speech-2.8-hd'
+_DEFAULT_MINIMAX_TTS_MODEL = MINIMAX_TTS_MODEL
 
 
 class TTSError(RuntimeError):
@@ -199,59 +200,6 @@ VOICES = {
     'Emilien': {'model_id': 'Emilien', 'name': 'Emilien · 埃米尔安 (浪漫法国大哥)', 'gender': 'Male', 'model': 'qwen3-tts-flash', 'family': 'qwen3', 'lang_primary': 'fr', 'supports_instruction': False},
     'Andre': {'model_id': 'Andre', 'name': 'Andre · 安德雷 (磁性沉稳男)', 'gender': 'Male', 'model': 'qwen3-tts-flash', 'family': 'qwen3', 'supports_instruction': False},
     'Radio Gol': {'model_id': 'Radio Gol', 'name': 'Radio Gol · 拉迪奥·戈尔 (足球诗人解说男)', 'gender': 'Male', 'model': 'qwen3-tts-flash', 'family': 'qwen3', 'supports_instruction': False},
-}
-
-
-# MiniMax T2A v2 system voices (curated from GET /v1/get_voice system catalog).
-# Kept separate from VOICES so Atelier's DashScope-only builtin voice contract
-# remains unchanged; Studio's voice picker merges both catalogs.
-MINIMAX_VOICES = {
-    'male-qn-qingse': {'model_id': 'male-qn-qingse', 'name': '青涩青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'male-qn-jingying': {'model_id': 'male-qn-jingying', 'name': '精英青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'male-qn-badao': {'model_id': 'male-qn-badao', 'name': '霸道青年音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'male-qn-daxuesheng': {'model_id': 'male-qn-daxuesheng', 'name': '青年大学生音色', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'female-shaonv': {'model_id': 'female-shaonv', 'name': '少女音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'female-yujie': {'model_id': 'female-yujie', 'name': '御姐音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'female-chengshu': {'model_id': 'female-chengshu', 'name': '成熟女性音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'female-tianmei': {'model_id': 'female-tianmei', 'name': '甜美女性音色', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Reliable_Executive': {'model_id': 'Chinese (Mandarin)_Reliable_Executive', 'name': '沉稳高管', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_News_Anchor': {'model_id': 'Chinese (Mandarin)_News_Anchor', 'name': '新闻女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Mature_Woman': {'model_id': 'Chinese (Mandarin)_Mature_Woman', 'name': '傲娇御姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Unrestrained_Young_Man': {'model_id': 'Chinese (Mandarin)_Unrestrained_Young_Man', 'name': '不羁青年', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Kind-hearted_Antie': {'model_id': 'Chinese (Mandarin)_Kind-hearted_Antie', 'name': '热心大婶', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_HK_Flight_Attendant': {'model_id': 'Chinese (Mandarin)_HK_Flight_Attendant', 'name': '港普空姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Humorous_Elder': {'model_id': 'Chinese (Mandarin)_Humorous_Elder', 'name': '搞笑大爷', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Gentleman': {'model_id': 'Chinese (Mandarin)_Gentleman', 'name': '温润男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Warm_Bestie': {'model_id': 'Chinese (Mandarin)_Warm_Bestie', 'name': '温暖闺蜜', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Male_Announcer': {'model_id': 'Chinese (Mandarin)_Male_Announcer', 'name': '播报男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Sweet_Lady': {'model_id': 'Chinese (Mandarin)_Sweet_Lady', 'name': '甜美女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Southern_Young_Man': {'model_id': 'Chinese (Mandarin)_Southern_Young_Man', 'name': '南方小哥', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Wise_Women': {'model_id': 'Chinese (Mandarin)_Wise_Women', 'name': '阅历姐姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Gentle_Youth': {'model_id': 'Chinese (Mandarin)_Gentle_Youth', 'name': '温润青年', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Warm_Girl': {'model_id': 'Chinese (Mandarin)_Warm_Girl', 'name': '温暖少女', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Kind-hearted_Elder': {'model_id': 'Chinese (Mandarin)_Kind-hearted_Elder', 'name': '花甲奶奶', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Cute_Spirit': {'model_id': 'Chinese (Mandarin)_Cute_Spirit', 'name': '憨憨萌兽', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Radio_Host': {'model_id': 'Chinese (Mandarin)_Radio_Host', 'name': '电台男主播', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Lyrical_Voice': {'model_id': 'Chinese (Mandarin)_Lyrical_Voice', 'name': '抒情男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Straightforward_Boy': {'model_id': 'Chinese (Mandarin)_Straightforward_Boy', 'name': '率真弟弟', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Sincere_Adult': {'model_id': 'Chinese (Mandarin)_Sincere_Adult', 'name': '真诚青年', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Gentle_Senior': {'model_id': 'Chinese (Mandarin)_Gentle_Senior', 'name': '温柔学姐', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Stubborn_Friend': {'model_id': 'Chinese (Mandarin)_Stubborn_Friend', 'name': '嘴硬竹马', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Crisp_Girl': {'model_id': 'Chinese (Mandarin)_Crisp_Girl', 'name': '清脆少女', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Pure-hearted_Boy': {'model_id': 'Chinese (Mandarin)_Pure-hearted_Boy', 'name': '清澈邻家弟弟', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Chinese (Mandarin)_Soft_Girl': {'model_id': 'Chinese (Mandarin)_Soft_Girl', 'name': '软软女孩', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False},
-    'Cantonese_GentleLady': {'model_id': 'Cantonese_GentleLady', 'name': '粤语·温柔女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
-    'Cantonese_PlayfulMan': {'model_id': 'Cantonese_PlayfulMan', 'name': '粤语·活泼男声', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
-    'Cantonese_CuteGirl': {'model_id': 'Cantonese_CuteGirl', 'name': '粤语·可爱女孩', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
-    'Cantonese_KindWoman': {'model_id': 'Cantonese_KindWoman', 'name': '粤语·善良女声', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'dialect': 'cantonese'},
-    'English_expressive_narrator': {'model_id': 'English_expressive_narrator', 'name': 'Expressive Narrator', 'gender': 'Neutral', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Trustworthy_Man': {'model_id': 'English_Trustworthy_Man', 'name': 'Trustworthy Man', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Graceful_Lady': {'model_id': 'English_Graceful_Lady', 'name': 'Graceful Lady', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Deep-VoicedGentleman': {'model_id': 'English_Deep-VoicedGentleman', 'name': 'Deep-Voiced Gentleman', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Wiselady': {'model_id': 'English_Wiselady', 'name': 'Wise Lady', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_CalmWoman': {'model_id': 'English_CalmWoman', 'name': 'Calm Woman', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Gentle-voiced_man': {'model_id': 'English_Gentle-voiced_man', 'name': 'Gentle-voiced Man', 'gender': 'Male', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
-    'English_Upbeat_Woman': {'model_id': 'English_Upbeat_Woman', 'name': 'Upbeat Woman', 'gender': 'Female', 'model': _DEFAULT_MINIMAX_TTS_MODEL, 'family': 'minimax', 'supports_instruction': False, 'lang_primary': 'en'},
 }
 
 

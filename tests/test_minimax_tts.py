@@ -57,7 +57,12 @@ def test_minimax_voices_are_exposed_to_studio_but_not_atelier():
     assert "Chinese (Mandarin)_Gentleman" in minimax
     assert minimax["male-qn-qingse"]["origin"] == "system"
     assert minimax["male-qn-qingse"]["model"] == "speech-2.8-hd"
-    assert len(minimax) == len(MINIMAX_VOICES)
+    assert minimax["male-qn-qingse"]["featured"] is True
+    assert len(minimax) == len(MINIMAX_VOICES) >= 300
+    assert sum(1 for voice in minimax.values() if voice["featured"]) == 46
+    assert minimax["Portuguese_SentimentalLady"]["featured"] is False
+    assert minimax["Portuguese_SentimentalLady"]["lang_primary"] == "pt"
+    assert any(voice["dialect"] == "cantonese" for voice in minimax.values())
 
     atelier_voices = list_builtin_tts_voices()
     assert all(voice["family"] in ("cosyvoice", "qwen3") for voice in atelier_voices)
@@ -262,3 +267,28 @@ def test_voice_preview_uses_minimax_voice_and_returns_cached_audio(preview_clien
     assert cached.status_code == 200
     assert cached.json()["cached"] is True
     assert len(minimax_transport.calls) == 1
+
+
+def test_voice_catalog_library_exposes_non_featured_voices_and_previews_them(preview_client, minimax_transport):
+    client, _item = preview_client
+    catalog = client.get("/voices")
+    assert catalog.status_code == 200, catalog.text
+    minimax = {
+        voice["id"]: voice
+        for voice in catalog.json()
+        if voice.get("family") == "minimax"
+    }
+    assert len(minimax) == len(MINIMAX_VOICES) >= 300
+    assert sum(1 for voice in minimax.values() if voice.get("featured")) == 46
+    library_voice = minimax["Portuguese_SentimentalLady"]
+    assert library_voice["featured"] is False
+    assert library_voice["lang_primary"] == "pt"
+
+    response = client.post("/voice/preview", json={
+        "voice_id": "Portuguese_SentimentalLady",
+        "text": "Olá, esta é uma prévia de voz.",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["url"].startswith("cache/voice_preview/")
+    assert len(minimax_transport.calls) == 1
+    assert minimax_transport.calls[0][1]["json"]["voice_setting"]["voice_id"] == "Portuguese_SentimentalLady"

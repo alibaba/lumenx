@@ -21,7 +21,7 @@
  * Spec: r2v-workflow-v3-unified.md §4.2 + Q2-Q5 + Q15
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X, Play, Pause, Check, Sparkles, Loader2, Trash2 } from "lucide-react";
+import { X, Play, Pause, Check, Sparkles, Loader2, Trash2, Search } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { api, type VoiceMeta, type CustomVoice } from "@/lib/api";
 import { voiceBindingFailure } from "@/lib/voiceBindingFeedback";
@@ -54,7 +54,15 @@ interface VoicePickerModalProps {
     characterDescription?: string;
 }
 
-type Tab = "system" | "clone" | "design";
+type Tab = "system" | "minimax" | "clone" | "design";
+
+// Language buckets used by the MiniMax library filter. `zh` covers voices
+// without an explicit language tag and `yue` maps to the Cantonese dialect.
+const MINIMAX_LANGUAGES = [
+    "zh", "yue", "en", "ja", "ko", "es", "pt", "fr", "de", "it", "ru",
+    "ar", "id", "th", "pl", "ro", "el", "cs", "fi", "hi", "nl", "tr", "uk", "vi",
+] as const;
+const MINIMAX_LIBRARY_PAGE_SIZE = 60;
 
 export default function VoicePickerModal({
     isOpen,
@@ -84,6 +92,9 @@ export default function VoicePickerModal({
     const [playingId, setPlayingId] = useState<string | null>(null);
     const [previewingId, setPreviewingId] = useState<string | null>(null);
     const [cloneModalOpen, setCloneModalOpen] = useState(false);
+    const [miniMaxQuery, setMiniMaxQuery] = useState("");
+    const [miniMaxLanguage, setMiniMaxLanguage] = useState("all");
+    const [miniMaxVisible, setMiniMaxVisible] = useState(MINIMAX_LIBRARY_PAGE_SIZE);
     const [designModalOpen, setDesignModalOpen] = useState(false);
     const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -93,6 +104,10 @@ export default function VoicePickerModal({
         if (isOpen && !wasOpen.current) {
             setSelectedId(currentVoiceId);
             setSaveError(null);
+            setError(null);
+            setMiniMaxQuery("");
+            setMiniMaxLanguage("all");
+            setMiniMaxVisible(MINIMAX_LIBRARY_PAGE_SIZE);
         }
         wasOpen.current = isOpen;
     }, [isOpen, currentVoiceId]);
@@ -207,6 +222,7 @@ export default function VoicePickerModal({
             }
             setPlayingId(null);
         }
+        setError(null);
         setPreviewingId(voiceId);
         try {
             const { url } = await api.previewVoice({
@@ -258,7 +274,9 @@ export default function VoicePickerModal({
     // Group system voices by sub-category for the catalog area
     const groups = useMemo(() => {
         const systemVoices = voices.filter((v) => v.origin === "system");
-        const minimax = systemVoices.filter((v) => v.family === "minimax");
+        // Older payloads may omit `featured`; only explicit non-featured voices
+        // are held back for the searchable MiniMax library tab.
+        const minimax = systemVoices.filter((v) => v.family === "minimax" && v.featured !== false);
         const cosy = systemVoices.filter((v) => v.family === "cosyvoice");
         const qwenStandard = systemVoices.filter((v) => v.family === "qwen3" && !v.dialect && !v.lang_primary);
         const qwenDialect = systemVoices.filter((v) => v.family === "qwen3" && v.dialect);
@@ -298,6 +316,7 @@ export default function VoicePickerModal({
                 <div className="flex items-center gap-1 px-6 pt-3 border-b border-glass-border">
                     {[
                         { id: "system" as const, label: t("tabSystem") },
+                        { id: "minimax" as const, label: t("tabMiniMaxLibrary") },
                         { id: "clone" as const, label: t("tabClone") },
                         { id: "design" as const, label: t("tabDesign") },
                     ].map((tabDef) => (
@@ -336,7 +355,7 @@ export default function VoicePickerModal({
                         </div>
                     )}
 
-                    {!loading && !error && tab === "system" && (
+                    {!loading && tab === "system" && (
                         <div className="space-y-6">
                             {/* Recommended row */}
                             {recommended.length > 0 && (
@@ -371,7 +390,24 @@ export default function VoicePickerModal({
                         </div>
                     )}
 
-                    {!loading && !error && tab === "clone" && (
+                    {!loading && tab === "minimax" && (
+                        <MiniMaxVoiceLibrary
+                            voices={voices.filter((v) => v.origin === "system" && v.family === "minimax")}
+                            selectedId={selectedId}
+                            playingId={playingId}
+                            previewingId={previewingId}
+                            query={miniMaxQuery}
+                            language={miniMaxLanguage}
+                            visible={miniMaxVisible}
+                            onQueryChange={(value) => { setMiniMaxQuery(value); setMiniMaxVisible(MINIMAX_LIBRARY_PAGE_SIZE); }}
+                            onLanguageChange={(value) => { setMiniMaxLanguage(value); setMiniMaxVisible(MINIMAX_LIBRARY_PAGE_SIZE); }}
+                            onShowMore={() => setMiniMaxVisible((count) => count + MINIMAX_LIBRARY_PAGE_SIZE)}
+                            onSelect={setSelectedId}
+                            onPreview={handlePreview}
+                        />
+                    )}
+
+                    {!loading && tab === "clone" && (
                         seriesId ? (
                             <CustomVoiceList
                                 t={t}
@@ -395,7 +431,7 @@ export default function VoicePickerModal({
                         )
                     )}
 
-                    {!loading && !error && tab === "design" && (
+                    {!loading && tab === "design" && (
                         seriesId ? (
                             <CustomVoiceList
                                 t={t}
@@ -472,6 +508,119 @@ export default function VoicePickerModal({
 // ──────────────────────────────────────────────────────────────────
 // Sub-components
 // ──────────────────────────────────────────────────────────────────
+
+/** Searchable catalog for the full MiniMax system voice library. */
+function MiniMaxVoiceLibrary({
+    voices,
+    selectedId,
+    playingId,
+    previewingId,
+    query,
+    language,
+    visible,
+    onQueryChange,
+    onLanguageChange,
+    onShowMore,
+    onSelect,
+    onPreview,
+}: {
+    voices: VoiceMeta[];
+    selectedId?: string;
+    playingId: string | null;
+    previewingId: string | null;
+    query: string;
+    language: string;
+    visible: number;
+    onQueryChange: (value: string) => void;
+    onLanguageChange: (value: string) => void;
+    onShowMore: () => void;
+    onSelect: (id: string) => void;
+    onPreview: (voice: VoiceMeta) => void;
+}) {
+    const t = useTranslations("voicePicker");
+    const normalizedQuery = query.trim().toLowerCase();
+
+    const filtered = useMemo(() => {
+        return voices.filter((voice) => {
+            const voiceLanguage = voice.dialect === "cantonese"
+                ? "yue"
+                : (voice.lang_primary || "zh").toLowerCase();
+            if (language !== "all" && voiceLanguage !== language) return false;
+            if (!normalizedQuery) return true;
+            return [
+                voice.name,
+                voice.id,
+                voice.gender,
+                voice.dialect || "",
+                voice.lang_primary || "",
+                voiceLanguage,
+            ].join(" ").toLowerCase().includes(normalizedQuery);
+        });
+    }, [voices, language, normalizedQuery]);
+
+    const shown = filtered.slice(0, visible);
+    const remaining = filtered.length - shown.length;
+
+    return (
+        <div className="space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <label className="relative flex-1">
+                    <span className="sr-only">{t("miniMaxSearchPlaceholder")}</span>
+                    <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+                    <input
+                        type="search"
+                        value={query}
+                        onChange={(event) => onQueryChange(event.target.value)}
+                        placeholder={t("miniMaxSearchPlaceholder")}
+                        className="w-full rounded-md border border-glass-border bg-glass py-2 pl-8 pr-3 text-[0.8125rem] text-foreground placeholder:text-text-muted focus:border-primary focus:outline-none"
+                    />
+                </label>
+                <select
+                    aria-label={t("miniMaxLanguageFilter")}
+                    value={language}
+                    onChange={(event) => onLanguageChange(event.target.value)}
+                    className="rounded-md border border-glass-border bg-glass px-3 py-2 text-[0.8125rem] text-foreground focus:border-primary focus:outline-none"
+                >
+                    <option value="all">{t("miniMaxAllLanguages")}</option>
+                    {MINIMAX_LANGUAGES.map((code) => (
+                        <option key={code} value={code}>{t(`miniMaxLanguages.${code}`)}</option>
+                    ))}
+                </select>
+            </div>
+
+            <p className="font-mono text-[0.625rem] uppercase tracking-[0.14em] text-text-muted">
+                {t("miniMaxCount", { count: filtered.length, total: voices.length })}
+            </p>
+
+            {shown.length === 0 ? (
+                <p className="py-10 text-center text-body-sm text-text-secondary">{t("miniMaxNoResults")}</p>
+            ) : (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                    {shown.map((voice) => (
+                        <VoiceCard
+                            key={voice.id}
+                            voice={voice}
+                            selected={selectedId === voice.id}
+                            playing={playingId === voice.id}
+                            previewing={previewingId === voice.id}
+                            onSelect={() => onSelect(voice.id)}
+                            onPreview={() => onPreview(voice)}
+                        />
+                    ))}
+                </div>
+            )}
+
+            {remaining > 0 && (
+                <button
+                    onClick={onShowMore}
+                    className="w-full rounded-md border border-glass-border bg-glass px-4 py-2 text-[0.75rem] text-text-secondary hover:border-foreground/30 hover:text-foreground transition-colors"
+                >
+                    {t("miniMaxShowMore", { remaining })}
+                </button>
+            )}
+        </div>
+    );
+}
 
 function VoiceGroup({
     label,

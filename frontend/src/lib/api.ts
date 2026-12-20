@@ -151,7 +151,8 @@ export interface VoiceMeta {
     family: "cosyvoice" | "qwen3" | "minimax";
     supports_instruction: boolean;
     dialect?: string | null;                                  // 'shanghai' | 'beijing' | 'sichuan' | 'cantonese' | etc.
-    lang_primary?: string | null;                             // 'es' | 'ru' | 'it' | 'ko' | 'ja' | 'de' | 'fr' for international
+    lang_primary?: string | null;                             // 'es' | 'ru' | 'it' | 'ko' | 'ja' | 'de' | 'fr' | etc.
+    featured?: boolean;                                       // curated voices shown in the System tab; full library lives in MiniMax tab
     origin: "system" | "clone" | "design";
 }
 

@@ -5,7 +5,7 @@
 - **Capture Date**: `2026-12-20`
 - **Provider**: `minimax` (MiniMax / 海螺 AI)
 - **Models**: 默认 `speech-2.8-hd`（系统音色 catalog 统一使用该模型）
-- **Voice catalog metadata**: `POST /v1/get_voice` 请求体 `{"voice_type": "system"}`，生产只读查询返回系统音色列表；Studio 内置 46 个精选系统音色（普通话、粤语、英语），Atelier 不暴露本组音色。
+- **Voice catalog metadata**: `POST /v1/get_voice` 请求体 `{"voice_type": "system"}`，生产只读查询返回系统音色列表；2026-12-20 捕获 327 个系统音色，合并 5 个既有精选条目后 Studio 内置 332 个 MiniMax 系统音色（`src/audio/minimax_voice_catalog.py`）。其中 46 个精选音色（普通话、粤语、英语）标记 `featured: true` 并显示在「系统音色」的「MiniMax 语音」分组；完整 332 个音色在「MiniMax 音色库」标签页中按名称/ID/性别搜索、按语言筛选并分页展示。Atelier 不暴露本组音色。
 
 ## Authentication
 
@@ -39,6 +39,7 @@
 - `speed`：0.5–2；`vol`：0.1–10（Studio 界面音量 50 映射为 1.0）；`pitch`：-12–12 半音。
 - Studio 的 `speech_rate`、界面 `volume` 与 `pitch_rate` 在 `TTSProcessor.prepare` 转换；不支持文本指令的音色将 `instructions` 记录为未传输。
 - `output_format: "hex"` 时 `data.audio` 为音频字节的十六进制字符串。
+- 音色库中的非精选音色与精选音色共用同一 T2A v2 请求、平台积分/BYOK 凭证规则、预览缓存与错误映射；`featured` 仅控制前端展示分组，不改变供应商调用。
 
 ## Response
 
