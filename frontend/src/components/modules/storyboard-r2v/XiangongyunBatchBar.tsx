@@ -570,6 +570,9 @@ export default function XiangongyunBatchBar({
                         {provisioning.gpu_model}
                         {provisioning.data_center_name ? ` · ${provisioning.data_center_name}` : ""}
                         {typeof provisioning.price_per_hour === "number" ? ` · 约 ¥${provisioning.price_per_hour.toFixed(2)}/小时` : ""}
+                        {typeof provisioning.gpu_price_per_hour === "number" && typeof provisioning.image_price_per_hour === "number"
+                            ? `（GPU ¥${provisioning.gpu_price_per_hour.toFixed(2)} + 镜像 ¥${provisioning.image_price_per_hour.toFixed(2)}）`
+                            : ""}
                         （以仙宫云实际账单为准）
                         {typeof provisioning.balance === "number" ? ` · 当前余额 ¥${provisioning.balance.toFixed(2)}` : ""}
                     </p>

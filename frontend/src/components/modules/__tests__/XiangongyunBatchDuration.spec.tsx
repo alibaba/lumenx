@@ -546,7 +546,9 @@ it('confirms personal instance creation and submits auto_provision without an in
                 auto_shutdown: true,
                 data_center_id: 1,
                 data_center_name: '浙江一区',
-                price_per_hour: 3.29,
+                gpu_price_per_hour: 3.29,
+                image_price_per_hour: 0.4,
+                price_per_hour: 3.69,
                 balance: 10,
             },
         },
@@ -556,7 +558,8 @@ it('confirms personal instance creation and submits auto_provision without an in
     const group = await screen.findByRole('group', { name: 'H3 实例创建确认' });
     expect(group).toHaveTextContent('NVIDIA GeForce RTX 4090 D 48G');
     expect(group).toHaveTextContent('浙江一区');
-    expect(group).toHaveTextContent('约 ¥3.29/小时');
+    expect(group).toHaveTextContent('约 ¥3.69/小时');
+    expect(group).toHaveTextContent('GPU ¥3.29 + 镜像 ¥0.40');
     expect(group).toHaveTextContent('当前余额 ¥10.00');
     expect(screen.getByText(/可创建实例/)).toBeVisible();
     expect(screen.queryByText('未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交')).toBeNull();

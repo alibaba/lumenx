@@ -987,6 +987,7 @@ def test_personal_formal_status_offers_instance_creation_for_empty_account(setup
                                 price_per_hour=3.29,
                                 data_centers=[dict(data_center_id=1, name='浙江一区', available=1)])],
         get_balance=lambda: 10.0,
+        get_image_price_per_hour=lambda image_id: 0.4,
         formal_48g_provision_offer=lambda datacenters: (
             dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
                  data_center_name='浙江一区', price_per_hour=3.29)
@@ -1002,7 +1003,8 @@ def test_personal_formal_status_offers_instance_creation_for_empty_account(setup
         'available': True, 'gpu_model': 'NVIDIA GeForce RTX 4090 D 48G',
         'image_id': batch_contract(s.env, selected='comfyui')[1].image_id,
         'auto_shutdown': True, 'data_center_id': 1, 'data_center_name': '浙江一区',
-        'price_per_hour': 3.29, 'balance': 10.0,
+        'gpu_price_per_hour': 3.29, 'image_price_per_hour': 0.4,
+        'price_per_hour': 3.69, 'balance': 10.0,
     }
     assert capability['admission_open'] is False
     assert capability['pilot_blocker'] == '未检测到可用的 H3 48G 实例；确认费用后可创建实例并提交'
@@ -1036,6 +1038,9 @@ def test_personal_formal_auto_provision_creates_once_and_submits(setup, monkeypa
 
         def get_balance(self):
             return 10.0
+
+        def get_image_price_per_hour(self, image_id):
+            return 0.4
 
         def formal_48g_provision_offer(self, datacenters):
             return (dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
@@ -1113,6 +1118,9 @@ def test_personal_formal_auto_provision_uncertain_never_replays_create(setup, mo
         def get_balance(self):
             return 10.0
 
+        def get_image_price_per_hour(self, image_id):
+            return 0.4
+
         def formal_48g_provision_offer(self, datacenters):
             return dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
                         data_center_name='浙江一区', price_per_hour=3.29)
@@ -1166,6 +1174,9 @@ def test_personal_formal_auto_provision_uncertain_reconciles_created_instance(se
         def get_balance(self):
             return 10.0
 
+        def get_image_price_per_hour(self, image_id):
+            return 0.4
+
         def formal_48g_provision_offer(self, datacenters):
             return dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,
                         data_center_name='浙江一区', price_per_hour=3.29)
@@ -1196,7 +1207,7 @@ def test_personal_formal_auto_provision_uncertain_reconciles_created_instance(se
 
 
 @pytest.mark.parametrize('case,expected_reason', [
-    ('balance', '仙宫云余额不足 1 小时实例费用，请先充值'),
+    ('balance', '仙宫云余额不足以覆盖 1 小时实例费用（GPU ¥3.29 + 镜像 ¥0.40 = ¥3.69/小时，当前 ¥1.00），请先充值'),
     ('stock', '开放机房暂无 RTX 4090 D 48G 库存，暂时无法自动创建实例'),
 ])
 def test_personal_formal_auto_provision_reports_unavailable_offer(setup, monkeypatch, tmp_path, case, expected_reason):
@@ -1208,6 +1219,7 @@ def test_personal_formal_auto_provision_reports_unavailable_offer(setup, monkeyp
         list_instances=lambda: [],
         list_gpus=lambda: [],
         get_balance=lambda: 10.0 if case == 'stock' else 1.0,
+        get_image_price_per_hour=lambda image_id: 0.4,
         formal_48g_provision_offer=lambda datacenters: (
             None if case == 'stock' else
             dict(gpu_model='NVIDIA GeForce RTX 4090 D 48G', data_center_id=1,

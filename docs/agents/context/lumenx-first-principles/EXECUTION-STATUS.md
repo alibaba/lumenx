@@ -1276,3 +1276,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `881394`→`881890`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 与 `https://yingban.dajilin.net/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
 - 验证边界：已确认部署文件哈希、权限、服务健康、公开读回与数据计数；未代替用户调用真实供应商部署接口，未创建真实实例、未开机、未产生扣费。部署后用户重新点击提交即可验证真实创建实例链路。
 - 回滚方式：将 `backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend/src/models/xiangongyun_manager.py`（保留 `root:root 600`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 H3 个人入口创建实例镜像费与余额门禁修复
+
+- 分支和基线为 `feature/skill-runtime-production` / `4fe0217` 工作树。责任文件：`src/models/xiangongyun_manager.py`、`src/apps/comic_gen/api.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、相关后端/前端测试与 H3 API 文档/测试矩阵。
+- 线上诊断：部署请求字段修复后，用户再次提交进入供应商创建实例流程，`POST /projects/.../xiangongyun/batch_generate` 仍返回 422，供应商提示 `仙宫云创建实例拒绝: 账户余额不足`。只读查询用户绑定仙宫云账户确认余额 ¥3.39353297；RTX 4090 D 48G ¥3.29/小时；H3 社区镜像「Pinngoo H3 真人电影感 采样+高清化」镜像费 ¥0.40/小时；合计 ¥3.69/小时，余额确实不足以覆盖 1 小时合计费用。
+- 根因：个人创建报价仅取 GPU 单价，未计入社区镜像费，余额预检按 ¥3.29 放行，界面也只展示 ¥3.29/小时，导致用户误以为 ¥3.39 足够。
+- 修复：`XiangongyunClient.get_image_price_per_hour` 读取 `/open/image/{id}` 的镜像小时费；个人创建报价返回 `gpu_price_per_hour`、`image_price_per_hour` 与合计 `price_per_hour`，余额门禁与提示均按 GPU + 镜像合计计算，并在读取失败时安全阻塞；调度台显示合计价及 GPU/镜像明细。
+- 验证：后端隔离回归 `test_xiangongyun_manager.py`、`test_xiangongyun_staging_admission.py` 共 131 项通过，相关 `test_studio_phase1_integration.py`、`test_xiangongyun_h3.py`、`test_xiangongyun_scheduler.py` 共 32 项通过；前端 `XiangongyunBatchDuration.spec.tsx` 21 项通过；`tsc --noEmit`、`git diff --check` 通过。测试使用假 HTTP 回执、假供应商与临时队列，不调用真实部署接口、不创建实例、不产生扣费。本次改动随后已提交并生产部署，见下节。

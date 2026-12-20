@@ -472,6 +472,8 @@ export interface XiangongyunPersonalProvisioning {
     data_center_id?: number;
     data_center_name?: string;
     price_per_hour?: number;
+    gpu_price_per_hour?: number;
+    image_price_per_hour?: number;
     balance?: number;
 }
 

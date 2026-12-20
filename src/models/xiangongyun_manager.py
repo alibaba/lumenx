@@ -125,6 +125,36 @@ class XiangongyunClient:
                 raise
             raise XiangongyunManagerError(f"无法连接仙宫云余额接口: {exc}") from exc
 
+    def get_image_price_per_hour(self, image_id: str) -> float:
+        """Fetch an image's hourly authorization fee from Xiangongyun."""
+        if not image_id:
+            raise XiangongyunManagerError("仙宫云镜像 ID 无效")
+        try:
+            resp = self._get(
+                f"{self.open_api_base}/open/image/{image_id}",
+                headers=self._headers(),
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                raise XiangongyunManagerError(f"查询仙宫云镜像费用失败 (HTTP {resp.status_code})")
+            payload = resp.json()
+        except Exception as exc:
+            if isinstance(exc, XiangongyunManagerError):
+                raise
+            raise XiangongyunManagerError(f"无法连接仙宫云镜像接口: {exc}") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        raw = data.get("price") if isinstance(data, dict) else None
+        if isinstance(raw, bool):
+            raise XiangongyunManagerError("仙宫云镜像费用响应格式异常")
+        try:
+            from decimal import Decimal, InvalidOperation
+            price = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise XiangongyunManagerError("仙宫云镜像费用响应格式异常") from exc
+        if not price.is_finite() or price < 0:
+            raise XiangongyunManagerError("仙宫云镜像费用响应格式异常")
+        return float(price)
+
     def list_instances(self) -> List[Dict[str, Any]]:
         """List all instances under the account."""
         try:

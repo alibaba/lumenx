@@ -5245,15 +5245,33 @@ def _personal_h3_provision_offer(client, env, contract):
     if not option:
         offer["reason"] = "开放机房暂无 RTX 4090 D 48G 库存，暂时无法自动创建实例"
         return offer
+    try:
+        from decimal import Decimal, InvalidOperation
+        gpu_price = Decimal(str(option["price_per_hour"]))
+        image_price = Decimal(str(client.get_image_price_per_hour(contract.image_id)))
+        if (not gpu_price.is_finite() or gpu_price < 0
+                or not image_price.is_finite() or image_price < 0):
+            raise InvalidOperation
+        total_price = gpu_price + image_price
+    except Exception:
+        offer["reason"] = "无法读取仙宫云镜像费用，暂时无法确认自动创建条件"
+        return offer
     offer.update(option)
+    offer["gpu_price_per_hour"] = float(gpu_price)
+    offer["image_price_per_hour"] = float(image_price)
+    offer["price_per_hour"] = float(total_price)
     try:
         balance = float(client.get_balance())
     except Exception:
         offer["reason"] = "无法读取仙宫云余额，暂时无法确认自动创建条件"
         return offer
     offer["balance"] = balance
-    if balance <= 0 or balance < option["price_per_hour"]:
-        offer["reason"] = "仙宫云余额不足 1 小时实例费用，请先充值"
+    if balance <= 0 or Decimal(str(balance)) < total_price:
+        offer["reason"] = (
+            f"仙宫云余额不足以覆盖 1 小时实例费用（GPU ¥{float(gpu_price):.2f} + "
+            f"镜像 ¥{float(image_price):.2f} = ¥{float(total_price):.2f}/小时，"
+            f"当前 ¥{balance:.2f}），请先充值"
+        )
         return offer
     offer["available"] = True
     return offer

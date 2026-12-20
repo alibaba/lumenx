@@ -267,6 +267,23 @@ def test_deploy_instance_posts_confirmed_image_and_gpu(monkeypatch):
     })]
 
 
+def test_get_image_price_per_hour_reads_provider_community_fee(monkeypatch):
+    client = XiangongyunClient("fixture", "https://provider.invalid")
+
+    def get(url, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({
+            "success": True,
+            "data": {"id": "img", "name": "Pinngoo H3", "price": "0.4", "image_type": "community"},
+        }).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    assert client.get_image_price_per_hour("img") == 0.4
+
+
 @pytest.mark.parametrize("status_code,payload,error_type", [
     (200, {"success": False, "message": "库存不足"}, XiangongyunManagerError),
     (400, {"success": False, "message": "invalid image"}, XiangongyunManagerError),
