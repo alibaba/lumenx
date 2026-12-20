@@ -3483,6 +3483,155 @@ class ComicGenPipeline:
                 raise ValueError("Script not found")
 
             script.frames = [f for f in script.frames if f.id != frame_id]
+            script.continuity_links = [
+                link for link in script.continuity_links
+                if frame_id not in {link.from_frame_id, link.to_frame_id}
+            ]
+            self._save_data()
+            return script.model_copy(deep=True)
+
+    def upsert_continuity_link(
+        self,
+        script_id: str,
+        from_frame_id: str,
+        to_frame_id: str,
+        *,
+        expected_revision: int,
+        ending_action: Optional[str] = None,
+        opening_action: Optional[str] = None,
+        shared_features: Optional[List[str]] = None,
+        inherit_ending_action: bool = False,
+    ) -> Script:
+        """Save an adjacent-shot continuity link with current asset versions."""
+        from .continuity import (
+            ContinuityValidationError,
+            collect_frame_bindings,
+            normalize_shared_features,
+        )
+        from .models import (
+            CONTINUITY_ACTION_MAX_LENGTH,
+            ShotContinuityLink,
+        )
+
+        with self._save_lock:
+            self.assert_storage_available()
+            script = self.scripts.get(script_id)
+            if not script:
+                raise ValueError("Script not found")
+            if script.revision != expected_revision:
+                raise StorageConflictError(
+                    "Project changed; reload before saving the continuity link"
+                )
+            frames_by_id = {frame.id: frame for frame in script.frames}
+            from_frame = frames_by_id.get(from_frame_id)
+            to_frame = frames_by_id.get(to_frame_id)
+            if from_frame is None:
+                raise ValueError(f"Frame {from_frame_id} not found")
+            if to_frame is None:
+                raise ValueError(f"Frame {to_frame_id} not found")
+            frame_ids = [frame.id for frame in script.frames]
+            if (
+                from_frame_id == to_frame_id
+                or frame_ids.index(to_frame_id) != frame_ids.index(from_frame_id) + 1
+            ):
+                raise ContinuityValidationError(
+                    "Continuity links require two adjacent shots",
+                    code="continuity_not_adjacent",
+                )
+
+            same_scene = bool(
+                from_frame.scene_id and from_frame.scene_id == to_frame.scene_id
+            )
+            if inherit_ending_action and not same_scene:
+                raise ContinuityValidationError(
+                    "Ending action can only be inherited within the same scene",
+                    code="continuity_scene_changed",
+                )
+            ending = (
+                ending_action
+                if ending_action is not None
+                else (from_frame.action_description or "")
+            ).strip()
+            if len(ending) > CONTINUITY_ACTION_MAX_LENGTH:
+                raise ContinuityValidationError(
+                    "Ending action is too long", code="continuity_invalid",
+                )
+            if inherit_ending_action:
+                opening = ending
+            else:
+                opening = (
+                    opening_action
+                    if opening_action is not None
+                    else (to_frame.action_description or "")
+                ).strip()
+                if len(opening) > CONTINUITY_ACTION_MAX_LENGTH:
+                    raise ContinuityValidationError(
+                        "Opening action is too long", code="continuity_invalid",
+                    )
+            features = normalize_shared_features(shared_features)
+            bindings = collect_frame_bindings(script, (from_frame, to_frame))
+            scene_id = from_frame.scene_id if same_scene else ""
+            now = time.time()
+            existing = next(
+                (
+                    link for link in script.continuity_links
+                    if link.from_frame_id == from_frame_id and link.to_frame_id == to_frame_id
+                ),
+                None,
+            )
+            if existing is not None:
+                existing.scene_id = scene_id
+                existing.ending_action = ending
+                existing.opening_action = opening
+                existing.shared_features = features
+                existing.inherit_ending_action = bool(inherit_ending_action)
+                existing.asset_bindings = bindings
+                existing.updated_at = now
+            else:
+                script.continuity_links.append(ShotContinuityLink(
+                    id=f"link_{uuid.uuid4().hex[:12]}",
+                    from_frame_id=from_frame_id,
+                    to_frame_id=to_frame_id,
+                    scene_id=scene_id,
+                    ending_action=ending,
+                    opening_action=opening,
+                    shared_features=features,
+                    inherit_ending_action=bool(inherit_ending_action),
+                    asset_bindings=bindings,
+                    created_at=now,
+                    updated_at=now,
+                ))
+            self._save_data()
+            return script.model_copy(deep=True)
+
+    def remove_continuity_link(
+        self,
+        script_id: str,
+        from_frame_id: str,
+        to_frame_id: str,
+        *,
+        expected_revision: int,
+    ) -> Script:
+        """Release a continuity link; an already removed pair is a no-op."""
+        with self._save_lock:
+            self.assert_storage_available()
+            script = self.scripts.get(script_id)
+            if not script:
+                raise ValueError("Script not found")
+            if script.revision != expected_revision:
+                raise StorageConflictError(
+                    "Project changed; reload before removing the continuity link"
+                )
+            frame_ids = {frame.id for frame in script.frames}
+            if from_frame_id not in frame_ids or to_frame_id not in frame_ids:
+                raise ValueError("Frame not found")
+            remaining = [
+                link for link in script.continuity_links
+                if (link.from_frame_id, link.to_frame_id) != (from_frame_id, to_frame_id)
+            ]
+            if len(remaining) == len(script.continuity_links):
+                return script.model_copy(deep=True)
+            script.continuity_links = remaining
             self._save_data()
             return script.model_copy(deep=True)
 

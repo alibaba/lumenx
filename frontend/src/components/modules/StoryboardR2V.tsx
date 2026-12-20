@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { motion } from "framer-motion";
-import { Plus, Loader2, Sparkles, PanelBottomOpen, PanelBottomClose } from "lucide-react";
+import { Plus, Loader2, Sparkles, PanelBottomOpen, PanelBottomClose, Link2 } from "lucide-react";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
 import { useTranslations } from "next-intl";
 import { useProjectStore, type AssetUnit, type ImageAsset, type Project } from "@/store/projectStore";
@@ -36,6 +36,7 @@ import CandidatesSection from "./storyboard-r2v/shot-panel/CandidatesSection";
 import CompareModal from "./storyboard-r2v/shot-panel/CompareModal";
 import TaskQueueButton from "./storyboard-r2v/shot-panel/TaskQueueButton";
 import TaskQueuePanel, { canContinueProviderTask } from "./storyboard-r2v/shot-panel/TaskQueuePanel";
+import ShotContinuityPanel from "./storyboard-r2v/ShotContinuityPanel";
 import XiangongyunWebUI from "./storyboard-r2v/XiangongyunWebUI";
 import { SINGLE_SHOT_PROMPT } from "@/lib/singleShotPrompt";
 import XiangongyunBatchBar from "./storyboard-r2v/XiangongyunBatchBar";
@@ -401,6 +402,7 @@ function StoryboardR2VSession() {
     // intentionally don't localStorage this — it's transient "I want
     // to peek at queue" UI affordance, not a saved layout preference.
     const [queueOpen, setQueueOpen] = useState(false);
+    const [continuityOpen, setContinuityOpen] = useState(false);
     const [selectedShotIds, setSelectedShotIds] = useState<string[]>([]);
 
     // Compare-mode selection: a Set of task ids the user shift-clicked
@@ -720,6 +722,15 @@ function StoryboardR2VSession() {
         lastStructureRevisionRef.current = snapshot.revision;
     }, []);
 
+    const handleContinuityScriptCommitted = useCallback((script: unknown) => {
+        if (!projectId) return;
+        const result = useProjectStore.getState().applyFrameCommandSnapshot(projectId, script);
+        if (result.current) {
+            const stored = useProjectStore.getState().currentProject;
+            if (stored?.id === projectId) applyLocalSnapshot(stored);
+        }
+    }, [projectId, applyLocalSnapshot]);
+
     const saveComputeBudget = useCallback(async () => {
         if (!currentProject?.id || computeBudgetSaving) return;
         const raw = computeBudgetDraft.trim();
@@ -1016,7 +1027,18 @@ function StoryboardR2VSession() {
         const ids = shots.map(shot => shot.id);
         [ids[index], ids[targetIndex]] = [ids[targetIndex], ids[index]];
         const snapshot = await command.run(() => crudApi.reorderFrames(currentProject.id, ids));
-        if (snapshot) applyLocalSnapshot(snapshot);
+        if (snapshot) {
+            applyLocalSnapshot(snapshot);
+            const reordered = snapshot as {
+                frames: Array<{ id: string }>;
+                continuity_links?: Array<{ from_frame_id?: string; to_frame_id?: string }>;
+            };
+            const order = new Map(reordered.frames.map((frame, index) => [frame.id, index]));
+            const stale = (reordered.continuity_links ?? []).some(link =>
+                typeof link.from_frame_id === "string" && typeof link.to_frame_id === "string"
+                && order.get(link.to_frame_id) !== (order.get(link.from_frame_id) ?? -100) + 1);
+            if (stale) toast.warning(t("continuityStaleAfterReorder"));
+        }
     };
 
     const duplicateShot = async (index: number) => {
@@ -2629,6 +2651,17 @@ function StoryboardR2VSession() {
                 )}
                 trailing={(
                     <>
+                        <button
+                            type="button"
+                            onClick={() => setContinuityOpen(true)}
+                            data-testid="storyboard-continuity-open"
+                            aria-label={t("continuityOpen")}
+                            title={t("continuityOpen")}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-glass-border bg-black/20 px-2.5 font-mono text-chrome-sm font-medium uppercase text-text-secondary transition-colors duration-fast ease-out-quart hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/55"
+                        >
+                            <Link2 size={13} aria-hidden="true" />
+                            {t("continuityOpen")}
+                        </button>
                         <TaskQueueButton
                             inFlightCount={inFlightTaskCount}
                             open={queueOpen}
@@ -3279,6 +3312,14 @@ function StoryboardR2VSession() {
                 window.dispatchEvent(new CustomEvent("navigateStep", { detail: "script" }));
             }}
         />
+        {projectId ? (
+            <ShotContinuityPanel
+                projectId={projectId}
+                isOpen={continuityOpen}
+                onClose={() => setContinuityOpen(false)}
+                onScriptCommitted={handleContinuityScriptCommitted}
+            />
+        ) : null}
         </fieldset>
         </>
     );

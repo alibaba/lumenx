@@ -7497,6 +7497,120 @@ def reorder_frames(script_id: str, request: ReorderFramesRequest,
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+class UpsertContinuityLinkRequest(BaseModel):
+    expected_revision: int = Field(..., ge=0, strict=True)
+    from_frame_id: str = Field(..., min_length=1, max_length=128)
+    to_frame_id: str = Field(..., min_length=1, max_length=128)
+    ending_action: Optional[str] = Field(None, max_length=500)
+    opening_action: Optional[str] = Field(None, max_length=500)
+    shared_features: List[str] = Field(default_factory=list, max_length=12)
+    inherit_ending_action: bool = False
+
+
+class RemoveContinuityLinkRequest(BaseModel):
+    expected_revision: int = Field(..., ge=0, strict=True)
+
+
+@router.get("/projects/{script_id}/continuity")
+def get_project_continuity(
+    script_id: str,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Read adjacent-shot continuity links with stale/scene/version warnings."""
+    from .continuity import build_continuity_view
+
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        script = active_pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JSONResponse(content=build_continuity_view(script))
+
+
+@router.get("/projects/{script_id}/continuity/review")
+def get_project_continuity_review(
+    script_id: str,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Read-only continuity review and local selected-video spec check."""
+    from .continuity import build_continuity_review
+
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        script = active_pipeline.read_committed_script(script_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JSONResponse(content=build_continuity_review(script, active_pipeline))
+
+
+@router.post("/projects/{script_id}/continuity/links", response_model=Script)
+def upsert_continuity_link(
+    script_id: str,
+    payload: UpsertContinuityLinkRequest,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Create or update a continuity link between adjacent shots."""
+    from .continuity import ContinuityValidationError
+
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        updated_script = active_pipeline.upsert_continuity_link(
+            script_id,
+            payload.from_frame_id,
+            payload.to_frame_id,
+            expected_revision=payload.expected_revision,
+            ending_action=payload.ending_action,
+            opening_action=payload.opening_action,
+            shared_features=payload.shared_features,
+            inherit_ending_action=payload.inherit_ending_action,
+        )
+        return signed_response(updated_script, runtime=active_pipeline)
+    except ContinuityValidationError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "detail": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageError:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/projects/{script_id}/continuity/links/{from_frame_id}/{to_frame_id}",
+    response_model=Script,
+)
+def remove_continuity_link(
+    script_id: str,
+    from_frame_id: str,
+    to_frame_id: str,
+    payload: RemoveContinuityLinkRequest,
+    request: Request,
+    active_pipeline: Any = Depends(get_pipeline),
+):
+    """Release a continuity link without changing shot media or tasks."""
+    check_project_access(script_id, request, active_pipeline)
+    try:
+        updated_script = active_pipeline.remove_continuity_link(
+            script_id,
+            from_frame_id,
+            to_frame_id,
+            expected_revision=payload.expected_revision,
+        )
+        return signed_response(updated_script, runtime=active_pipeline)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageError:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
 class RenderFrameRequest(BaseModel):
     frame_id: str
     composition_data: Optional[Dict[str, Any]] = None

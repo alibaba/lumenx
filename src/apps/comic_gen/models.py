@@ -901,6 +901,42 @@ class PromptConfig(BaseModel):
     # 显式覆盖时用于切到 vision-capable 或更便宜的模型（qwen3.6-flash、kimi-k2.6 等）。
     polish_model: str = Field("", description="Override LLM model id used for polish calls; empty = use system default")
 
+CONTINUITY_ACTION_MAX_LENGTH = 500
+CONTINUITY_SHARED_FEATURE_LIMIT = 12
+CONTINUITY_SHARED_FEATURE_MAX_LENGTH = 120
+CONTINUITY_ASSET_BINDING_LIMIT = 64
+
+
+class ContinuityAssetBinding(BaseModel):
+    """Asset reference version captured when adjacent shots are linked."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["character", "scene", "prop"]
+    asset_id: str = Field(..., min_length=1, max_length=128)
+    version: str = Field(..., min_length=1, max_length=64)
+
+
+class ShotContinuityLink(BaseModel):
+    """Author-recorded continuity between two adjacent shots."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, max_length=128)
+    from_frame_id: str = Field(..., min_length=1, max_length=128)
+    to_frame_id: str = Field(..., min_length=1, max_length=128)
+    scene_id: str = Field("", max_length=128, description="Common scene captured when the link was saved")
+    ending_action: str = Field("", max_length=CONTINUITY_ACTION_MAX_LENGTH)
+    opening_action: str = Field("", max_length=CONTINUITY_ACTION_MAX_LENGTH)
+    shared_features: List[str] = Field(default_factory=list, max_length=CONTINUITY_SHARED_FEATURE_LIMIT)
+    inherit_ending_action: bool = Field(False, description="Whether the next shot opening inherits the ending action")
+    asset_bindings: List[ContinuityAssetBinding] = Field(
+        default_factory=list, max_length=CONTINUITY_ASSET_BINDING_LIMIT,
+    )
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)
+
+
 class Script(BaseModel):
     id: str = Field(..., description="Unique identifier for the script project")
     owner_user_id: Optional[str] = Field(None, description="Platform user ID of the owner")
@@ -919,6 +955,10 @@ class Script(BaseModel):
     props: List[Prop] = Field(default_factory=list)
     frames: List[StoryboardFrame] = Field(default_factory=list)
     video_tasks: List[VideoTask] = Field(default_factory=list)
+    continuity_links: List[ShotContinuityLink] = Field(
+        default_factory=list,
+        description="Adjacent-shot continuity links with asset version evidence",
+    )
     provider_request_receipts: List[ProviderRequestReceiptUnion] = Field(
         default_factory=list,
         description="Project-owned provider request idempotency receipts",
@@ -1069,6 +1109,23 @@ class Script(BaseModel):
     @model_validator(mode="after")
     def _asset_image_requests_are_consistent(self):
         validate_asset_image_requests(self.asset_image_requests, owner_kind="script", owner_id=self.id)
+        return self
+
+    @model_validator(mode="after")
+    def _continuity_links_are_consistent(self):
+        frame_ids = {frame.id for frame in self.frames}
+        link_ids: set[str] = set()
+        pairs: set[tuple[str, str]] = set()
+        for link in self.continuity_links:
+            if link.id in link_ids:
+                raise ValueError("Duplicate continuity link identity")
+            link_ids.add(link.id)
+            pair = (link.from_frame_id, link.to_frame_id)
+            if link.from_frame_id == link.to_frame_id or pair in pairs:
+                raise ValueError("Duplicate or invalid continuity link pair")
+            pairs.add(pair)
+            if link.from_frame_id not in frame_ids or link.to_frame_id not in frame_ids:
+                raise ValueError("Continuity link points at a missing frame")
         return self
 
 

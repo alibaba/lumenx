@@ -798,3 +798,12 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 方式：只读加载生产 `data/output/projects.json` 与 `series.json` 聚合计数字段，不输出项目 ID、标题、提示词、素材地址或用户内容，不写入任何文件、数据库或队列。
 - 盘点结果：共 25 个项目，其中 16 个项目含视频任务；`video_tasks` 共 75 条（`failed` 58、`completed` 16、`needs_confirmation` 1）。75 条均无 `reference_media_digests`，其中 16 条已完成任务全部缺少摘要；分镜当前选中 `selected_video_id` 共 11 处，对应任务全部缺少摘要；`final_take_id` 为 0；无导入视频任务；按模型粗分含 `h3`/`seedance`/`xiangongyun` 的任务 41 条、其他 34 条。1 个系列项目无独立视频任务。
 - 结论：全部存量已完成/已选用视频都属于“缺少素材版本证据”的旧结果，按当前预检规则不会自动复用；用户在旧项目中选择这些镜头提交正式 H3 批次时会出现 `reuse_evidence="missing"` 提示，保留旧版本需取消选择该镜头，重拍则保持选中并按新请求生成。未尝试用当前参考图回填摘要，避免参考图变更后把旧结果误标为可复用；历史数据保持原样。
+
+## 2026-12-20 镜头连续性与审片首版（媒体规格检查）
+
+- 分支和基线为 `feature/skill-runtime-production` / `a526e08` 工作树。责任文件：`src/apps/comic_gen/models.py`、`continuity.py`、`pipeline.py`、`api.py`、`project_package.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/ShotContinuityPanel.tsx`、`StoryboardR2V.tsx`、`frontend/messages/{zh,en}.json`、对应后端/前端回归、测试矩阵。
+- 剧本模型新增 `continuity_links`，保存相邻镜头对的结束动作、下一镜开场动作、共同特征（去重、限长）、是否继承结束动作、共同场景标识和绑定的人物/产品/场景素材版本。素材版本为当前选中参考素材稳定快照的 SHA-256 前 16 位；链接身份与镜头对唯一，不能自连或指向不存在的镜头。新增 `GET /projects/{script_id}/continuity`、`GET /projects/{script_id}/continuity/review`、`POST /projects/{script_id}/continuity/links` 与 `DELETE /projects/{script_id}/continuity/links/{from_frame_id}/{to_frame_id}`；写操作校验项目访问、根版本与相邻镜头，陈旧版本返回冲突，跨场景继承返回 422。
+- 同场景衔接可由上一镜结束动作默认下一镜开场并启用继承；换场可解除继承并保留记录。素材缺失、素材版本变化、绑定集合增删、场景变化、镜头不再相邻或继承失效均进入只读审片问题列表，不自动删除链接。重排保留链接并在审片与分镜操作后提示复核失效衔接；删除镜头清理相关链接并保留视频任务。工程包导出/导入重映射链接、镜头与素材标识，未打包的素材绑定被丢弃并校验链接引用。
+- 审片首版只做媒体规格检查：对当前选用视频核对任务归属、状态、本地文件存在性与 FFmpeg 探测时长/分辨率，缺失、远程未核对、探测失败或不匹配逐项列出；接口返回 `auto_retake: false`，不创建任务、不改写选用、不触发付费重拍。分镜页新增“镜头衔接”模态框展示失效提示、相邻镜头链接表单、共同特征、素材绑定与媒体检查结果。H3 正式入口未改动，仍只传一张已保存参考图。
+- 验证：隔离后端相关回归 200 项通过（含新增 `tests/test_shot_continuity.py` 9 项，覆盖同场继承、跨场解除、场景/素材变化审片、重排失效与恢复、合成 MP4 规格核对、探测不匹配/缺失、API 鉴权与版本冲突、删除清理、工程包重映射，以及第一阶段联调 1 项）；前端 `ShotContinuityPanel.spec.tsx`、`StoryboardContinuityEntry.spec.tsx` 5 项通过，TypeScript 检查通过。测试使用合成视频与假数据；未调用真实供应商、未扣费、未部署生产。
+- 已知边界：带证据帧的视觉审片按计划留待后续单独试验，当前不做画面语义判定，也不自动重拍或改写提示词；历史项目没有衔接记录时需人工新建。

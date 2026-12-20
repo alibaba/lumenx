@@ -932,6 +932,21 @@ def _make_independent_script(
         _remap_task(task, project_id=project_id, id_map=id_map, timestamp=timestamp)
         for task in source_script.video_tasks
     ]
+    for link in script.continuity_links:
+        link.id = id_map["continuity_links"][link.id]
+        link.from_frame_id = _require_map(link.from_frame_id, id_map["frames"], "continuity frame")
+        link.to_frame_id = _require_map(link.to_frame_id, id_map["frames"], "continuity frame")
+        if link.scene_id:
+            link.scene_id = id_map["scenes"].get(link.scene_id, "")
+        remapped_bindings = []
+        for binding in link.asset_bindings:
+            collection = {"character": "characters", "scene": "scenes", "prop": "props"}[binding.kind]
+            mapped_id = id_map[collection].get(binding.asset_id)
+            if mapped_id is None:
+                continue
+            binding.asset_id = mapped_id
+            remapped_bindings.append(binding)
+        link.asset_bindings = remapped_bindings
     _remap_variants(script, id_map)
     _validate_required_references(script)
 
@@ -946,6 +961,7 @@ def _build_identity_map(source_script: Script, source_assets: GlobalAssetLibrary
     id_map: dict[str, dict[str, str]] = {
         "projects": {source_script.id: project_id},
         "frames": {frame.id: _new_id("frame") for frame in source_script.frames},
+        "continuity_links": {link.id: _new_id("link") for link in source_script.continuity_links},
         "tasks": {},
         "characters": {asset.id: _new_id("character") for asset in source_assets.characters},
         "scenes": {asset.id: _new_id("scene") for asset in source_assets.scenes},
@@ -1109,6 +1125,18 @@ def _validate_required_references(script: Script) -> None:
     task_ids = {task.id for task in script.video_tasks}
     tasks = {task.id: task for task in script.video_tasks}
     frame_ids = {frame.id for frame in script.frames}
+    link_ids: set[str] = set()
+    link_pairs: set[tuple[str, str]] = set()
+    for link in script.continuity_links:
+        if link.id in link_ids:
+            raise ProjectPackageError("Duplicate continuity link identity")
+        link_ids.add(link.id)
+        pair = (link.from_frame_id, link.to_frame_id)
+        if link.from_frame_id == link.to_frame_id or pair in link_pairs:
+            raise ProjectPackageError("Duplicate or invalid continuity link pair")
+        link_pairs.add(pair)
+        if link.from_frame_id not in frame_ids or link.to_frame_id not in frame_ids:
+            raise ProjectPackageError("Continuity link points at a missing packaged frame")
     asset_ids = character_ids | scene_ids | prop_ids
     for frame in script.frames:
         if frame.scene_id != "" and frame.scene_id not in scene_ids:

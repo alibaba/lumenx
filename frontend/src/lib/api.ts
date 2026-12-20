@@ -553,6 +553,157 @@ export interface ProjectTaskCenterResponse {
     active_batches: ProjectTaskH3Batch[];
 }
 
+export type ContinuityAssetKind = "character" | "scene" | "prop";
+
+export interface ContinuityIssue {
+    code: string;
+    severity: "warning" | "error";
+    message: string;
+    frame_id?: string;
+    task_id?: string;
+    link_id?: string;
+    from_frame_id?: string;
+    to_frame_id?: string;
+    asset_kind?: ContinuityAssetKind;
+    asset_id?: string;
+    bound_version?: string;
+    current_version?: string;
+    expected_scene_id?: string;
+    current_scene_id?: string;
+    expected_duration?: number;
+    actual_duration?: number;
+    expected_width?: number;
+    expected_height?: number;
+    actual_width?: number;
+    actual_height?: number;
+    detail?: string;
+    added_assets?: Array<{ kind: ContinuityAssetKind; asset_id: string; name: string }>;
+    removed_assets?: Array<{ kind: ContinuityAssetKind; asset_id: string; name: string }>;
+}
+
+export interface ContinuityBindingCheck {
+    kind: ContinuityAssetKind;
+    asset_id: string;
+    name: string;
+    version: string;
+    current_version: string | null;
+    status: "ok" | "changed" | "missing" | "removed";
+}
+
+export interface ContinuityLinkView {
+    id: string;
+    from_frame_id: string;
+    to_frame_id: string;
+    from_frame_index: number | null;
+    to_frame_index: number | null;
+    scene_id: string;
+    current_scene_id: string;
+    from_scene_id: string;
+    to_scene_id: string;
+    same_scene: boolean;
+    scene_changed: boolean;
+    adjacent: boolean;
+    ending_action: string;
+    opening_action: string;
+    shared_features: string[];
+    inherit_ending_action: boolean;
+    inheritance_active: boolean;
+    bindings: ContinuityBindingCheck[];
+    issues: ContinuityIssue[];
+    status: "active" | "needs_review";
+    created_at: number;
+    updated_at: number;
+}
+
+export interface ContinuityAdjacentPair {
+    from_frame_id: string;
+    to_frame_id: string;
+    from_index: number;
+    to_index: number;
+    same_scene: boolean;
+    scene_id: string;
+    from_scene_id: string;
+    to_scene_id: string;
+    link_id: string | null;
+    link_status: "active" | "needs_review" | null;
+    ending_action_default: string;
+    opening_action_default: string;
+    shared_assets: Array<{ kind: ContinuityAssetKind; asset_id: string; name: string }>;
+}
+
+export interface ContinuityFrameSummary {
+    frame_id: string;
+    index: number;
+    scene_id: string;
+    scene_name: string;
+    action_description: string;
+    shot_size: string | null;
+    character_ids: string[];
+    prop_ids: string[];
+    selected_video_id: string | null;
+    assets: Array<{ kind: ContinuityAssetKind; asset_id: string; name: string; available: boolean }>;
+}
+
+export interface ContinuitySummary {
+    frames: number;
+    adjacent_pairs: number;
+    links: number;
+    linked_adjacent_pairs: number;
+    stale_links: number;
+    links_needing_review: number;
+}
+
+export interface ProjectContinuityView {
+    schema_version: 1;
+    project_id: string;
+    revision: number;
+    generated_at: number;
+    frames: ContinuityFrameSummary[];
+    adjacent: ContinuityAdjacentPair[];
+    links: ContinuityLinkView[];
+    summary: ContinuitySummary;
+}
+
+export interface ContinuityMediaCheck {
+    frame_id: string;
+    selected_video_id: string | null;
+    task_id: string | null;
+    status: "ok" | "mismatch" | "unavailable" | "remote" | "no_selected_video";
+    expected: { duration: number | null; width: number | null; height: number | null } | null;
+    actual: {
+        width: number | null;
+        height: number | null;
+        duration: number | null;
+        stream_duration: number | null;
+        fps: number | null;
+    } | null;
+    issues: ContinuityIssue[];
+}
+
+export interface ProjectContinuityReview extends ProjectContinuityView {
+    review_status: "ok" | "needs_review";
+    auto_retake: false;
+    media_checks: ContinuityMediaCheck[];
+    issues: ContinuityIssue[];
+    summary: ContinuitySummary & {
+        media_checked: number;
+        media_ok: number;
+        media_mismatch: number;
+        media_unavailable: number;
+        issue_count: number;
+    };
+}
+
+export interface UpsertContinuityLinkRequest {
+    expected_revision: number;
+    from_frame_id: string;
+    to_frame_id: string;
+    ending_action?: string;
+    opening_action?: string;
+    shared_features?: string[];
+    inherit_ending_action?: boolean;
+}
+
 export interface XiangongyunBatchGenerateItem {
     frame_id: string;
     prompt?: string;
@@ -901,6 +1052,37 @@ export const api = {
 
     getProjectTaskCenter: async (projectId: string): Promise<ProjectTaskCenterResponse> => {
         const res = await axios.get(`${API_URL}/projects/${projectId}/task_center`);
+        return res.data;
+    },
+
+    getProjectContinuity: async (projectId: string): Promise<ProjectContinuityView> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/continuity`);
+        return res.data;
+    },
+
+    getProjectContinuityReview: async (projectId: string): Promise<ProjectContinuityReview> => {
+        const res = await axios.get(`${API_URL}/projects/${projectId}/continuity/review`);
+        return res.data;
+    },
+
+    upsertContinuityLink: async (
+        projectId: string,
+        payload: UpsertContinuityLinkRequest,
+    ): Promise<unknown> => {
+        const res = await axios.post(`${API_URL}/projects/${projectId}/continuity/links`, payload);
+        return res.data;
+    },
+
+    removeContinuityLink: async (
+        projectId: string,
+        fromFrameId: string,
+        toFrameId: string,
+        expectedRevision: number,
+    ): Promise<unknown> => {
+        const res = await axios.delete(
+            `${API_URL}/projects/${projectId}/continuity/links/${encodeURIComponent(fromFrameId)}/${encodeURIComponent(toFrameId)}`,
+            { data: { expected_revision: expectedRevision } },
+        );
         return res.data;
     },
 
