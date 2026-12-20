@@ -1,9 +1,10 @@
 """
-LLM Adapter - Unified interface for DashScope and OpenAI-compatible APIs.
+LLM Adapter - Unified interface for DashScope, OpenAI-compatible, and MiniMax text APIs.
 
-Supports two providers:
+Supports:
   - dashscope (default): Alibaba Cloud DashScope via OpenAI-compatible endpoint
   - openai: Any OpenAI-compatible API (OpenAI, DeepSeek, Ollama, etc.)
+  - minimax: MiniMax text models (MiniMax-M* IDs) via the OpenAI-compatible endpoint
 
 Configuration via environment variables:
   LLM_PROVIDER=dashscope|openai
@@ -11,6 +12,8 @@ Configuration via environment variables:
   OPENAI_API_KEY=...
   OPENAI_BASE_URL=https://api.openai.com/v1
   OPENAI_MODEL=gpt-4o
+  MINIMAX_API_KEY=...
+  MINIMAX_BASE_URL=https://api.minimaxi.com
 """
 import os
 import logging
@@ -48,21 +51,59 @@ class LLMAdapter:
         self._env = os.environ if env is None else MappingProxyType(dict(env))
         self.provider = self._env.get("LLM_PROVIDER", "dashscope").lower()
         self._client = None
+        self._minimax_clients: Dict[str, Any] = {}
         logger.info(f"LLM Adapter initialized with provider: {self.provider}")
 
-    @property
-    def is_configured(self) -> bool:
-        credential = current_provider_credential(self.provider if self.provider == "openai" else "dashscope")
+    @staticmethod
+    def _credential_provider(provider: str) -> str:
+        return provider if provider in {"openai", "minimax"} else "dashscope"
+
+    def _provider_configured(self, provider: str) -> bool:
+        credential = current_provider_credential(self._credential_provider(provider))
         billing = current_compute_billing() or {}
         if billing.get("mode") == "byok":
             return bool(credential and credential.get("secret"))
-        return bool((credential or {}).get("secret") or self._env.get("OPENAI_API_KEY" if self.provider == "openai" else "DASHSCOPE_API_KEY"))
+        env_key = {
+            "openai": "OPENAI_API_KEY",
+            "minimax": "MINIMAX_API_KEY",
+        }.get(provider, "DASHSCOPE_API_KEY")
+        return bool((credential or {}).get("secret") or self._env.get(env_key))
+
+    @property
+    def is_configured(self) -> bool:
+        return self._provider_configured(self.provider)
+
+    @staticmethod
+    def is_minimax_model(model: Optional[str]) -> bool:
+        normalized = (model or "").strip().lower()
+        return normalized.startswith("minimax/") or normalized.startswith("minimax-")
+
+    @staticmethod
+    def normalize_model(model: str) -> str:
+        """Normalize provider-prefixed model IDs before routing or pricing."""
+        raw = (model or "").strip()
+        if raw.lower().startswith("minimax/"):
+            raw = raw.split("/", 1)[1].strip()
+        if raw.lower().startswith("minimax-"):
+            known = {
+                "minimax-m4": "MiniMax-M4",
+                "minimax-m4-highspeed": "MiniMax-M4-Highspeed",
+                "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+                "minimax-m3": "MiniMax-M3",
+            }
+            return known.get(raw.lower(), "MiniMax-" + raw[len("minimax-"):])
+        return raw
+
+    def is_model_configured(self, model: Optional[str]) -> bool:
+        if self.is_minimax_model(model):
+            return self._provider_configured("minimax")
+        return self.is_configured
 
     def _get_client(self):
         """Never cache a request-bound credential on the shared adapter."""
         if not self.is_configured:
             raise RuntimeError("LLM provider credentials are not configured for the selected provider")
-        credential = current_provider_credential(self.provider if self.provider == "openai" else "dashscope")
+        credential = current_provider_credential(self._credential_provider(self.provider))
         if credential or self._client is None:
             try:
                 from openai import OpenAI
@@ -83,6 +124,71 @@ class LLMAdapter:
             self._client = client
         return self._client
 
+    def _minimax_base_urls(self, api_key: str) -> List[str]:
+        configured = (self._env.get("MINIMAX_BASE_URL", "") or "").strip().rstrip("/")
+        if configured:
+            return [configured if configured.endswith("/v1") else f"{configured}/v1"]
+        if api_key.startswith("sk-cp-"):
+            bases = ["https://api.minimaxi.com", "https://api.minimax.io"]
+        else:
+            bases = ["https://api.minimaxi.chat", "https://api.minimaxi.com", "https://api.minimax.io"]
+        return [f"{base}/v1" for base in bases]
+
+    def _get_minimax_client(self, api_key: str, base_url: str, credential: dict[str, Any] | None):
+        """Never cache a request-bound BYOK credential on the shared adapter."""
+        try:
+            from openai import OpenAI
+        except ImportError:
+            raise RuntimeError("openai package not installed. Run: pip install openai>=1.0.0")
+        if credential:
+            return OpenAI(api_key=api_key, base_url=base_url)
+        client = self._minimax_clients.get(base_url)
+        if client is None:
+            client = OpenAI(api_key=api_key, base_url=base_url)
+            self._minimax_clients[base_url] = client
+        return client
+
+    def _chat_minimax(
+        self,
+        model: str,
+        messages: List[Dict[str, str]],
+        response_format: Optional[Dict[str, str]],
+        *,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        enable_thinking: Optional[bool] = None,
+    ) -> str:
+        if not self._provider_configured("minimax"):
+            raise RuntimeError("MiniMax provider credentials are not configured for the selected provider")
+        credential = current_provider_credential("minimax")
+        api_key = (credential or {}).get("secret") or self._env.get("MINIMAX_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("MiniMax API Key 未配置，请先在设置中配置 MINIMAX_API_KEY。")
+        api_model = self.normalize_model(model)
+        base_urls = self._minimax_base_urls(api_key)
+        last_error: Optional[RuntimeError] = None
+        for index, base_url in enumerate(base_urls):
+            client = self._get_minimax_client(api_key, base_url, credential)
+            try:
+                return self._chat_once(
+                    client,
+                    api_model,
+                    messages,
+                    response_format,
+                    timeout=timeout,
+                    max_retries=max_retries,
+                    enable_thinking=enable_thinking,
+                    provider="minimax",
+                )
+            except RuntimeError as exc:
+                last_error = exc
+                status = getattr(exc.__cause__, "status_code", None)
+                if status in (401, 403, 404) and index < len(base_urls) - 1:
+                    logger.warning("MiniMax endpoint %s unavailable; trying fallback endpoint", base_url)
+                    continue
+                raise
+        raise last_error if last_error else RuntimeError("MiniMax: no endpoints available")
+
     # DashScope qwen 系列：首选 qwen3.7-plus（最新），不可用时回退到 qwen3.6-plus，
     # 最终回退到 qwen-plus alias（始终指向最新稳定通用版）。
     # 维护 fallback chain 而不是硬写一个名字，避免新版本上下线时整条 LLM 链断掉。
@@ -91,6 +197,8 @@ class LLMAdapter:
     def _get_default_model(self) -> str:
         if self.provider == "openai":
             return self._env.get("OPENAI_MODEL", "gpt-4o")
+        if self.provider == "minimax":
+            return "MiniMax-M4"
         return self._DASHSCOPE_MODEL_FALLBACK_CHAIN[0]
 
     def chat(
@@ -120,11 +228,24 @@ class LLMAdapter:
         Raises:
             RuntimeError: If the API call fails.
         """
+        requested_model = (model or "").strip()
+        if (requested_model and self.is_minimax_model(requested_model)) or (
+            not requested_model and self.provider == "minimax"
+        ):
+            return self._chat_minimax(
+                requested_model or self._get_default_model(),
+                messages,
+                response_format,
+                timeout=timeout,
+                max_retries=max_retries,
+                enable_thinking=enable_thinking,
+            )
+
         client = self._get_client()
 
         # 显式 model override 路径：单次尝试，失败就抛。
-        if model:
-            return self._chat_once(client, model, messages, response_format, timeout=timeout, max_retries=max_retries, enable_thinking=enable_thinking)
+        if requested_model:
+            return self._chat_once(client, requested_model, messages, response_format, timeout=timeout, max_retries=max_retries, enable_thinking=enable_thinking)
 
         # Provider 默认路径：DashScope 走 fallback chain，OpenAI 单次尝试。
         if self.provider == "openai":
@@ -265,16 +386,16 @@ class LLMAdapter:
     def _estimated_prompt_tokens(messages: List[Dict[str, str]]) -> int:
         return max(1, math.ceil(sum(len(str(message.get("content") or "")) for message in messages) / 4))
 
-    def _reserve(self, model: str, messages: List[Dict[str, str]], completion_tokens: int) -> tuple[dict[str, Any] | None, str | None]:
+    def _reserve(self, model: str, messages: List[Dict[str, str]], completion_tokens: int, *, provider: Optional[str] = None) -> tuple[dict[str, Any] | None, str | None]:
         context = current_compute_billing()
         reserve = context.get("reserve") if context else None
         if context is None or context.get("mode") != "platform_credits" or reserve is None:
             return None, None
         key = f"llm:{uuid.uuid4()}"
-        result = reserve(self.provider, model, self._estimated_prompt_tokens(messages), completion_tokens, key, key)
+        result = reserve(provider or self.provider, model, self._estimated_prompt_tokens(messages), completion_tokens, key, key)
         return result, key
 
-    def _finish_billing(self, reservation: dict[str, Any] | None, model: str, messages: List[Dict[str, str]], usage: Dict[str, Optional[int]], *, failed: bool = False) -> None:
+    def _finish_billing(self, reservation: dict[str, Any] | None, model: str, messages: List[Dict[str, str]], usage: Dict[str, Optional[int]], *, failed: bool = False, provider: Optional[str] = None) -> None:
         if reservation is None:
             return
         context = current_compute_billing() or {}
@@ -284,7 +405,7 @@ class LLMAdapter:
             return
         settle = context.get("settle")
         if settle:
-            settle(reservation["reservation_id"], self.provider, model, usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0)
+            settle(reservation["reservation_id"], provider or self.provider, model, usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0)
 
     def _chat_once(
         self,
@@ -296,14 +417,16 @@ class LLMAdapter:
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
         enable_thinking: Optional[bool] = None,
+        provider: Optional[str] = None,
     ) -> str:
+        effective_provider = provider or self.provider
         kwargs: Dict[str, Any] = {
             "model": model,
             "messages": messages,
         }
         if response_format:
             kwargs["response_format"] = response_format
-        if self.provider != "openai":
+        if effective_provider == "dashscope":
             thinking = enable_thinking if enable_thinking is not None else False
             kwargs["extra_body"] = {"enable_thinking": thinking}
 
@@ -316,22 +439,29 @@ class LLMAdapter:
                 options["max_retries"] = max_retries
             request_client = client.with_options(**options)
 
-        reservation, _ = self._reserve(model, messages, 1024)
+        reservation, _ = self._reserve(model, messages, 1024, provider=effective_provider)
         try:
             response = request_client.chat.completions.create(**kwargs)
             usage = self._extract_result_usage(response)
-            self._finish_billing(reservation, model, messages, usage)
-            self._record_usage(response, model, metadata={"charged_credits": True if reservation else 0})
+            self._finish_billing(reservation, model, messages, usage, provider=effective_provider)
+            self._record_usage(
+                response,
+                model,
+                metadata={"charged_credits": True if reservation else 0},
+                provider=effective_provider,
+            )
             return response.choices[0].message.content
         except Exception as e:
-            self._finish_billing(reservation, model, messages, {}, failed=True)
-            provider_label = "DashScope" if self.provider != "openai" else "OpenAI"
+            self._finish_billing(reservation, model, messages, {}, failed=True, provider=effective_provider)
+            provider_label = {"dashscope": "DashScope", "openai": "OpenAI", "minimax": "MiniMax"}.get(
+                effective_provider, effective_provider
+            )
             status = getattr(e, "status_code", None)
             code = self._provider_error_code(e)
             normalized_code = code.lower()
             error_text = str(e).lower()
 
-            if provider_label == "DashScope":
+            if effective_provider == "dashscope":
                 if normalized_code == "arrearage" or "arrearage" in error_text:
                     raise RuntimeError(
                         "DashScope 账户欠费或计费异常 (Arrearage)："
@@ -349,6 +479,17 @@ class LLMAdapter:
                         f"DashScope Access denied ({detail})：请检查当前 API Key、服务地域及所选模型的调用权限。"
                     ) from None
 
+            if effective_provider == "minimax" and (
+                status in (401, 403)
+                or normalized_code in {"invalidapikey", "invalid_api_key", "unauthorized", "accessdenied", "1004", "2049"}
+            ):
+                detail = f"{status}, {code}" if status is not None and code else (
+                    str(status) if status is not None else (code or "unknown")
+                )
+                raise RuntimeError(
+                    f"MiniMax Access denied ({detail})：请检查当前 MiniMax API Key 及所选模型的调用权限。"
+                ) from e
+
             raise RuntimeError(f"{provider_label} API error: {e}") from e
 
     @staticmethod
@@ -365,11 +506,11 @@ class LLMAdapter:
         code = code.strip()
         return code if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else ""
 
-    def _record_usage(self, response, requested_model: str, metadata: dict[str, Any] | None = None) -> None:
+    def _record_usage(self, response, requested_model: str, metadata: dict[str, Any] | None = None, *, provider: Optional[str] = None) -> None:
         usage = self._extract_result_usage(response)
         record_token_usage(
             operation="llm.chat",
-            provider=self.provider,
+            provider=provider or self.provider,
             requested_model=requested_model,
             provider_model=self._get_response_value(response, "model"),
             prompt_tokens=usage["prompt_tokens"],

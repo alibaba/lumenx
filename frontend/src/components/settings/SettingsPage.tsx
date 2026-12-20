@@ -1200,7 +1200,7 @@ export default function SettingsPage({
             </details>
           </FormRow>
 
-          <FormRow label="MiniMax 开放平台" hint="配置 MiniMax API Key，支持 H3-Image 旗舰图像大模型与超低成本 Image-01。全面兼容 M Plan Explore 订阅套餐 (sk-cp-...) 与按量付费 Key">
+          <FormRow label="MiniMax 开放平台" hint="配置 MiniMax API Key，支持 MiniMax-M4 / M4-Highspeed / M3.1-Flash / M3 文本模型（剧本改写等），以及 H3-Image 旗舰图像大模型与超低成本 Image-01。全面兼容 M Plan Explore 订阅套餐 (sk-cp-...) 与按量付费 Key">
             <FieldLabel>MINIMAX_API_KEY</FieldLabel>
             <KeyField
               value={config.MINIMAX_API_KEY}

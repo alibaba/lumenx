@@ -375,7 +375,7 @@ export default function ComputeSettings() {
                 setProvider(val === "custom" ? "" : val);
               }}
             >
-              <option value="minimax">MiniMax 开放平台 (H3-Image / Image-01)</option>
+              <option value="minimax">MiniMax 开放平台 (文本 / H3-Image / Image-01)</option>
               <option value="dashscope">阿里百炼 (DashScope / 万相 / Qwen)</option>
               <option value="kling">快手可灵 (Kling 视频大模型)</option>
               <option value="vidu">生数科技 (Vidu 视频大模型)</option>
@@ -415,7 +415,7 @@ export default function ComputeSettings() {
         {provider === "minimax" && (
           <div className="text-xs text-text-muted flex items-center gap-1.5 bg-surface-inset/60 p-2.5 rounded-lg border border-glass-border">
             <span className="text-primary font-semibold">MiniMax 独立隔离凭证：</span>
-            <span>已支持 H3-Image 旗舰图像模型与 Image-01，调用直接扣减您个人的 MiniMax 账户额度。</span>
+            <span>已支持 MiniMax-M4 等文本模型（剧本改写）与 H3-Image / Image-01 图像模型，调用直接扣减您个人的 MiniMax 账户额度。</span>
             <a
               href="https://platform.minimaxi.com/"
               target="_blank"

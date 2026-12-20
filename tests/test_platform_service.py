@@ -93,6 +93,8 @@ def test_credit_reservation_settlement_release_and_idempotency(tmp_path):
     assert grant["amount_credits"] == 100
     estimate = svc.estimate_credits("dashscope", "qwen3.7-plus", 1200, 800)
     assert estimate["estimated_credits"] == 6
+    minimax_estimate = svc.estimate_credits("minimax", "MiniMax-M4", 1200, 800)
+    assert minimax_estimate["estimated_credits"] == 6
     reservation = svc.reserve_credits(creator, 20, "generation-1", estimate["pricing_version"], "reserve-1")
     assert svc.reserve_credits(creator, 20, "generation-1", estimate["pricing_version"], "reserve-1")["idempotent_replay"]
     settled = svc.settle_credits(creator, reservation["reservation_id"], 7)

@@ -1945,7 +1945,11 @@ async def _execute_script_rewrite(
     from .llm_adapter import LLMAdapter
     env = getattr(http_request.app.state, "runtime_environment", None)
     adapter = LLMAdapter(env=env.snapshot() if env else None)
-    if not adapter.is_configured:
+    requested_model = (request.model or "").strip()
+    if requested_model and adapter.is_minimax_model(requested_model):
+        if not adapter.is_model_configured(requested_model):
+            raise HTTPException(status_code=502, detail="MiniMax 服务未配置或 API Key 缺失")
+    elif not adapter.is_configured:
         raise HTTPException(status_code=502, detail="LLM 服务未配置或 API Key 缺失")
 
     system_prompt = (
@@ -1966,7 +1970,7 @@ async def _execute_script_rewrite(
         {"role": "user", "content": user_message},
     ]
 
-    model = (request.model or "").strip() or adapter._get_default_model()
+    model = adapter.normalize_model(requested_model) if requested_model else adapter._get_default_model()
     try:
         # to_thread copies the request context, so the adapter keeps the caller's credentials.
         result = await asyncio.to_thread(

@@ -273,7 +273,7 @@ export default function ApiKeySettings() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-base font-bold text-foreground">
-                      MiniMax 开放平台 · 图像大模型
+                      MiniMax 开放平台 · 文本 / 图像大模型
                     </h3>
                     <a
                       href="https://platform.minimaxi.com/"
@@ -285,7 +285,7 @@ export default function ApiKeySettings() {
                     </a>
                   </div>
                   <p className="text-xs text-text-secondary mt-0.5">
-                    支持 MiniMax H3-Image (原生 4K / 多图参考) 与 Image-01 (¥0.025/张极致性价比)。
+                    支持 MiniMax-M4 / M4-Highspeed / M3.1-Flash / M3 文本模型（剧本改写等），以及 H3-Image (原生 4K / 多图参考) 与 Image-01 生图模型。
                   </p>
                 </div>
               </div>

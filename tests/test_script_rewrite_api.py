@@ -117,3 +117,37 @@ def test_script_rewrite_blank_model_falls_back_to_default(rewrite_client):
     assert response.status_code == 200
     assert chat.call_args.kwargs["model"] == "qwen3.7-plus"
     assert response.json()["model"] == "qwen3.7-plus"
+
+
+def test_script_rewrite_minimax_model_forwards_normalized_model(rewrite_client):
+    _, client = rewrite_client
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_model_configured", return_value=True), \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat", return_value="MiniMax 改写结果") as chat:
+        response = client.post(
+            "/script/rewrite",
+            json={
+                "script_text": "原稿",
+                "skill_prompt": "指令",
+                "model": "minimax/minimax-m4",
+            },
+        )
+    assert response.status_code == 200
+    assert chat.call_args.kwargs["model"] == "MiniMax-M4"
+    assert response.json()["model"] == "MiniMax-M4"
+
+
+def test_script_rewrite_minimax_model_reports_missing_key(rewrite_client):
+    _, client = rewrite_client
+    with patch("src.apps.comic_gen.llm_adapter.LLMAdapter.is_model_configured", return_value=False), \
+         patch("src.apps.comic_gen.llm_adapter.LLMAdapter.chat") as chat:
+        response = client.post(
+            "/script/rewrite",
+            json={
+                "script_text": "原稿",
+                "skill_prompt": "指令",
+                "model": "MiniMax-M4",
+            },
+        )
+    assert response.status_code == 502
+    assert "MiniMax" in response.json()["detail"]
+    chat.assert_not_called()

@@ -53,7 +53,7 @@ describe('MiniMax API Key Settings', () => {
     render(<ApiKeySettings />);
 
     await waitFor(() => {
-      expect(screen.getByText('MiniMax 开放平台 · 图像大模型')).toBeInTheDocument();
+      expect(screen.getByText('MiniMax 开放平台 · 文本 / 图像大模型')).toBeInTheDocument();
     });
 
     const minimaxInput = screen.getByPlaceholderText(/如: sk-cp-/);
@@ -84,7 +84,7 @@ describe('MiniMax API Key Settings', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: '保存配置' })).toBeEnabled());
     expect(screen.getByText('MiniMax 开放平台')).toBeInTheDocument();
-    expect(screen.getByText(/H3-Image 旗舰图像大模型/)).toBeInTheDocument();
+    expect(screen.getByText(/MiniMax-M4.*H3-Image 旗舰图像大模型/)).toBeInTheDocument();
 
     // Verify MiniMax model setting buttons in API Keys tab
     expect(screen.getByText('MiniMax 生图模型设置')).toBeInTheDocument();

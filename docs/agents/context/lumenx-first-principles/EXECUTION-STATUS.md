@@ -846,3 +846,13 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `870669`→`871267`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`，重启后 5 分钟日志匹配 traceback/exception/error 的行数为 0。本机 `/health` 正常（`studio_projects=26`）；OpenAPI 共 334 条路径，两条改写路由均存在，`RewriteScriptRequest.model` 为 `maxLength=128` 可空字符串；对不存在项目提交带 `model` 的改写请求返回 404，129 字符模型名返回 422。部署前后 H3 批次均为 `completed=10`、`failed=2`。
 - 验证仅做健康、OpenAPI、静态哈希、只读队列计数与无副作用错误请求探测；未登录生产工作区写入，未调用真实 LLM、供应商、GPU 或付费接口。
 - 回滚方式：恢复 `backend-before/api.py`、将 `static-before/` 同步回 `/www/wwwroot/yingban.renban.net` 并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
+
+## 2026-12-20 剧本改写支持 MiniMax 文本模型
+
+- 分支和基线为 `feature/skill-runtime-production` / `f433dd7` 工作树。责任文件：`src/apps/comic_gen/llm_adapter.py`、`api.py`、`src/apps/platform/migrations/031_minimax_llm_pricing.sql`、`frontend/src/components/modules/ScriptRewriteModal.tsx`、平台/设置页 MiniMax 文案、`frontend/messages/{zh,en}.json`、对应后端/前端回归与测试矩阵。
+- 根因：此前剧本改写下拉框只硬编码 DashScope 选项，`LLMAdapter` 也只构造 DashScope/OpenAI 客户端；`MINIMAX_API_KEY` 仅被 MiniMax 生图适配器使用，因此即使平台上已配置 MiniMax Key 也无法在改写任务选择 MiniMax 模型。
+- 后端：`LLMAdapter` 按 `MiniMax-*` / `minimax/*` 模型标识路由到 MiniMax OpenAI 兼容接口，规范化模型 ID；平台积分模式或 BYOK 模式分别使用 `MINIMAX_API_KEY` 或匹配的 `minimax` 个人凭证，不从 BYOK 回退到平台 Key。默认端点按 Key 类型选择（`sk-cp-` 走 `api.minimaxi.com` / `api.minimax.io`，普通 Key 走 `api.minimaxi.chat` / `api.minimaxi.com` / `api.minimax.io`），可在鉴权/端点不可用时回退下一候选；请求不附带 DashScope 专属 `enable_thinking`，计费与用量记录统一标记 `provider=minimax`。剧本改写接口在请求 MiniMax 模型时检查 MiniMax 凭证，并把规范化后的请求模型传给适配器。
+- 定价：新增迁移 `031_minimax_llm_pricing.sql`，为 `MiniMax-M4`、`MiniMax-M4-Highspeed`、`MiniMax-M3.1-Flash`、`MiniMax-M3` 写入默认定价版本 `2026-12-20.1`（输入 1 积分/1k；输出 M4/M4-Highspeed/M3 为 4、M3.1-Flash 为 3）。这是上线前需执行的生产迁移，未执行部署或迁移。
+- 前端：剧本改写“本次任务模型”新增四个 MiniMax 文本模型选项，选择后按原 `model` 字段提交；提示文案说明 DashScope 与 MiniMax 各自凭证来源。平台 API Key 卡片、设置页与 BYOK 文案同步说明同一 MiniMax Key/凭证可同时用于文本模型与生图模型。
+- 验证：隔离后端新增 `tests/test_llm_minimax.py` 6 项（路由/请求结构/计费 provider、订阅 Key 端点回退、自定义端点与模型规范化、BYOK 凭证隔离、缺失匹配凭证拒绝、错误脱敏），与 `test_llm_environment.py`、`test_llm_bounded_result.py`、`test_script_rewrite_api.py`、`test_api_key_verification.py`、`test_platform_db.py`、`test_platform_service.py`、`test_platform_admin_api.py` 共 105 项通过；前端 `ScriptRewriteModal.spec.tsx` 6 项、`AdminComputeTabs.spec.tsx` 5 项、`minimax-key-settings.test.tsx` 2 项通过，TypeScript 检查通过。测试使用 LLM 替身与假客户端，未调用真实 MiniMax/DashScope 接口，未产生真实扣费。
+- 已知边界：仅有全局 `MINIMAX_API_KEY` 时平台积分模式仍需执行迁移 031 以具备 MiniMax 定价；BYOK 模式需在个人凭证中选择 MiniMax 凭证。生产配置中虽已存在 MiniMax Key，但本次未部署、未执行迁移，线上尚需发布后生效；真实模型响应质量与生产密钥调用需另行授权验证。
