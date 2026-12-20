@@ -943,3 +943,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：BYOK 模式下选择 MiniMax 模型时的提示条使用固定 `text-amber-300` / `text-amber-200` 浅黄色文字与浅琥珀背景，亮色主题下对比度不足，用户反馈字体颜色看不清。
 - 实现：提示条与「前往算力设置」按钮改用主题语义色 `text-status-processing-fg`、`border-status-processing-border`、`bg-status-processing-bg`，在亮色和暗色主题下分别使用高对比度前景色；保留原有文案与跳转行为。
 - 验证：`ScriptRewriteModal.spec.tsx` 8 项通过（新增提示与按钮语义前景色断言），TypeScript 检查通过。本次为纯前端样式修复，待部署静态资源。
+
+## 2026-12-20 剧本改写 BYOK 提示对比度修复生产部署
+
+- 部署提交：`3e611cb`（`feature/skill-runtime-production`，`fix: 提高剧本改写 BYOK 提示文字对比度`）。发布目录 `/www/server/yingban-minimax-contrast-release-20261220T100310Z`，包含 `static-before.tar.gz` 全量静态备份、`static-candidate/` 候选静态与 SQLite 备份 `platform.db.before`、`h3-scheduler.sqlite3.before`。本次无后端与数据库变更，未重启 `lumenx.service`。
+- 前端：在 `3e611cb` 工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件并以 rsync 同步至 `/www/wwwroot/yingban.renban.net`，保留 `501:wheel` 属主并清理 AppleDouble（站点 93 个文件，无 `._*`）。`index.html`（11,613 字节）SHA-256 `db13955e…`，含 `rewrite-byok-minimax-hint` 与 `text-status-processing-fg` 的 chunk `/_next/static/chunks/5575.fe2b3de1787bf0bf.js`（837,152 字节）SHA-256 `7ab4cefe…`，本地、线上文件与公网 `/static/` 读回哈希一致且返回 200。
+- 读回：`lumenx.service` MainPID 保持 `873088`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 正常（`studio_projects=26`），journal 无 traceback/exception/error。
+- 验证仅做静态哈希/公网 200、健康与日志检查；未登录生产写入，未调用真实供应商或产生扣费。
+- 回滚方式：将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net` 即可；本次未触发回滚。
