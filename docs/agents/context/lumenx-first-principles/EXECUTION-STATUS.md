@@ -1293,3 +1293,18 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `881890`→`882267`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表、H3 调度库 `batches` 仍为 12 行；重启后 journal 无 error/traceback/exception。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、公开读回与数据计数；未代替用户调用真实供应商部署接口，未创建实例、未开机、未产生扣费。用户需重新加载页面获取新前端；仙宫云账户仍需充值到至少覆盖 1 小时 GPU + 镜像合计费用（当前账户 ¥3.39，合计约 ¥3.69/小时）后再提交。
 - 回滚方式：将 `backend-before/api.py` 与 `backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend` 对应路径（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-21 H3 自动创建实例异步启动竞态修复
+
+- 分支 `feature/skill-runtime-production`，部署提交 `63c5d78`（`fix: 处理 H3 自动创建实例异步启动竞态`；基线 `86ec187`）。责任文件：`src/models/xiangongyun_manager.py`、`src/apps/comic_gen/api.py`、`src/apps/comic_gen/xiangongyun_scheduler.py`、`tests/test_xiangongyun_manager.py`、`tests/test_xiangongyun_staging_admission.py`、H3 API 文档与测试矩阵。
+- 问题：仙宫云部署接口为异步返回且会自动启动新实例；原逻辑在 `deploy_instance` 返回后立即执行接纳 `preflight`，新建实例仍处 `deploying` 等过渡状态时被 `formal_48g_preflight` 以 `H3 48 GB 要求浙江一区原单卡实例已关机` 拒绝，约 16 秒后实例转为 `running` 并开始计费，但批次未进入队列，且不同幂等键重试可能再次部署。
+- 实现：新增 `is_formal_48g_starting_instance` 识别 `booting/starting/deploying/creating` 过渡态，要求机房匹配且已知型号/卡数不冲突；自动创建接纳在确认实例 ID 与镜像后允许启动过渡态入队，复用筛选也包含启动中实例以避免重复部署；调度器对个人正式批次启动过渡态不调用开机、不提交生成，保持排队等待至 `running` 后再执行严格规格复核并进入既有 ComfyUI 推理/写回/释放流程，启动失败或超过就绪上限时走既有失败与自动释放收尾。
+- 验证：H3 后端相关五套测试共 186 项通过（`tests/test_xiangongyun_manager.py`、`tests/test_xiangongyun_scheduler.py`、`tests/test_xiangongyun_comfyui.py`、`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_h3.py`）；文档检查与 `git diff --check` 通过。测试使用假供应商与临时队列，不调用真实部署或关机接口，不创建实例或产生扣费。本次改动随后已生产部署，见下节。
+
+## 2026-12-21 H3 自动创建实例异步启动竞态修复生产部署
+
+- 部署提交：`63c5d78`（`feature/skill-runtime-production`；基线 `86ec187`）。发布目录 `/www/server/yingban-h3-async-start-release-20261220T190807Z`，包含 `backend-before/api.py`、`backend-before/xiangongyun_scheduler.py`、`backend-before/xiangongyun_manager.py`、`candidate/`，以及 SQLite 在线备份 `platform.db.before`（987,136 字节）与 `h3-scheduler.sqlite3.before`（36,864 字节）。本次仅后端三文件与文档变更，无前端静态变更、无数据库迁移、未改写项目数据与 H3 队列。
+- 后端：核对生产三个文件 SHA-256（`api.py 6975d839…`、`xiangongyun_scheduler.py b7440378…`、`xiangongyun_manager.py a7362390…`）与上次部署版本一致后备份并原子替换，保持 `root:root 600`；部署后 SHA-256 为 `api.py 1afea21c…`（421,637 字节）、`xiangongyun_scheduler.py 2331948c…`（64,684 字节）、`xiangongyun_manager.py 60a2e8ac…`（36,401 字节），均与本地候选一致。
+- 重启与读回：`lumenx.service` MainPID `882267`→`886039`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表，H3 调度库 `batches` 仍为 12 行、`provisions` 3 行（最新创建记录仍指向 `4t1rjot4vwj8g162`）；重启后 journal 无 error/traceback/exception。本次无前端变更，页面无需更新静态资源。
+- 验证边界：已确认部署文件哈希、权限、服务健康与数据计数；未调用真实供应商部署、开机或关机接口。此前提交失败时创建的实例 `4t1rjot4vwj8g162` 仍为 `running`（约 ¥3.69/小时），本次未在未确认的情况下释放；用户在页面刷新后重试提交将复用该可用实例，若暂不生成需手动释放以免继续计费。
+- 回滚方式：将 `backend-before/api.py`、`backend-before/xiangongyun_scheduler.py`、`backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend` 对应路径（保留 `root:root 600`）并重启 `lumenx.service`；本次无前端与数据库变更，未触发回滚。
