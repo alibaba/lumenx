@@ -781,3 +781,14 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `825329`→`850851`，ActiveState `active`、SubState `running`、`ExecMainStatus=0`；本机 `127.0.0.1:17177/health` 与公网 `https://yingban.dajilin.net/health` 均返回 `{"ok":true,"service":"lumenx-core","protocol_version":1,"studio_projects":25}`。OpenAPI 包含 `GET /projects/{script_id}/task_center`；公网 `https://yingban.dajilin.net/static/index.html` 返回 200（11613 字节），含任务视图标记的构建 chunk `/_next/static/chunks/8027.586a9876941657ee.js` 经 `/static/` 返回 200（807746 字节）。
 - 数据与日志：H3 队列表部署前后均为 12 行（completed 10、failed 2），无在途批次，队列和业务库未被部署改写；服务重启后 journal 无 traceback/exception/error。验证仅做只读健康、OpenAPI、静态资源和哈希检查，未登录生产工作区写入，未调用真实供应商、未开机、未发起付费生成或扣费。
 - 回滚方式：将 `backend-before` 四个后端文件恢复原位、将 `static-before` 同步回站点根目录并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
+
+## 2026-12-19 线上只读验收与配置缺口复核
+
+- 验收方式：仅执行公网匿名 GET、服务器回环 GET、生产配置键存在性与生效值检查、SQLite 只读查询；未登录或读取用户项目、未写入数据库、未调用供应商、未开机、未发起付费生成或扣费。
+- 静态与合同：公网 `https://yingban.dajilin.net/static/index.html` 返回 200，页面引用的 16 个 JS/CSS/favicon 资源全部返回 200，含任务中心标记的 chunk `/_next/static/chunks/8027.586a9876941657ee.js` 可经 `/static/` 读取（200）。公网与本机健康检查正常；OpenAPI 共 329 条路径，`GET /projects/{script_id}/task_center` 存在，`UpdateFrameRequest.reference_image_urls` 仍为 `maxItems: 3` 且允许 `null`，生产热修复未回退。未登录访问不存在的项目任务中心返回 404，未返回项目数据。
+- 验收边界：本次没有可用登录会话，未在浏览器内实际登录并打开真实项目的「项目任务」弹窗，也未用两个真实账号复测跨账号隔离；该部分仍以隔离回归证据为准，需由授权账号在浏览器做一次只读冒烟。
+- 支付宝充值缺口：服务进程环境中 `LUMENX_ALIPAY_APP_ID`、`LUMENX_ALIPAY_PRIVATE_KEY`、`LUMENX_ALIPAY_PUBLIC_KEY`、`LUMENX_ALIPAY_NOTIFY_URL` 均未配置，可选 `LUMENX_ALIPAY_RETURN_URL` 与 `LUMENX_ALIPAY_GATEWAY` 亦未配置；`alipay_enabled` 为假，充值创建接口仍按设计返回 503。未打印或读取任何密钥内容。
+- 平台媒体计费缺口：`LUMENX_PLATFORM_ENABLED` 为真；`LUMENX_PLATFORM_MEDIA_BILLING_PROVIDERS` 未显式设置，按默认仅 `mulerouter` 走平台积分，`dashscope` 未启用平台扣费。生产 `platform.db` 当前生效媒体单价为 `dashscope/*/image=4`、`dashscope/*/audio=2`、`kling/*/video=20`；无 `mulerouter` 的 `gpt-image-2` 图片单价。
+- GPT Image 2 平台通道缺口：生产 `data/config.json` 中 `MULEROUTER_API_KEY` 与 `MULERUN_TOKEN` 均为空，`MULEROUTER_SITE`/`MULEROUTER_BASE_URL` 使用默认 `mulerouter`/官方地址；`mulerun` CLI 可执行文件在服务 PATH 中存在，但未验证登录态或真实供应商调用。即使补齐媒体单价，平台 GPT Image 2 仍需补齐平台供应商凭证/通道后才能真实执行。
+- H3 配置现状：`XIANGONGYUN_H3_COMFYUI_FORMAL_48G_ENABLED=1`、`PERSONAL_ENABLED=1`，已配置固定 `PROJECT`、`ACTOR` 和单个 `INSTANCE`，`PILOT_ENABLED=0`；未配置 `INSTANCES` 实例池、`MAX_CONCURRENCY`、`WARM_IDLE_SEC`，因此当前为单实例、并发上限 1、保温默认 600 秒；如需 5 路并发仍需运营准备并配置 5 个实例池。`XIANGONGYUN_H3_BATCH_PROTOCOL` 与 `XIANGONGYUN_H3_ENDPOINT` 未在运行时配置中显式设置。
+- 结论：05/06 部署后的静态资源、健康检查、任务中心路由合同和分镜参考图热修复均通过只读验收；上线商业闭环剩余配置集中在支付宝商户参数、GPT Image 2 平台凭证/通道及 `mulerouter` 图片积分单价，H3 当前保持单实例可用。真实付费灰度仍需单独授权。
