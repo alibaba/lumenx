@@ -43,6 +43,16 @@
     "exportSubtitle": "选择分辨率与格式，渲染最终视频",
     "comingSoon": "即将上线"
   },
+  "stepModels": {
+    "analysisModel": "分析模型",
+    "styleModel": "风格模型",
+    "castImageModel": "角色生图模型",
+    "storyboardModel": "分镜模型",
+    "storyboardImageModel": "分镜生图模型",
+    "videoModel": "视频模型",
+    "defaultOption": "系统默认（自动选择）",
+    "saveFailed": "模型选择保存失败，请重试"
+  },
   "reconcile": {
     "title": "实体对齐到系列",
     "subtitle": "已识别 {total} 个 · {merge} 匹配 / {create} 新增",

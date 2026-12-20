@@ -4,8 +4,9 @@ import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore
 import { motion } from "framer-motion";
 import { Plus, Loader2, Sparkles, PanelBottomOpen, PanelBottomClose, Link2 } from "lucide-react";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
+import StepModelSelect from "@/components/shared/StepModelSelect";
 import { useTranslations } from "next-intl";
-import { useProjectStore, type AssetUnit, type ImageAsset, type Project } from "@/store/projectStore";
+import { useProjectStore, IMAGE_MODELS, type AssetUnit, type ImageAsset, type Project } from "@/store/projectStore";
 import { API_URL, api, crudApi, type ComputeRouteAdmissionRequest, type ComputeRoutePreviewRequest, type VideoTask, type RefineSSEEvent } from "@/lib/api";
 import { usePlatformStore } from "@/store/platformStore";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, requireActiveRuntimeEnvironment, subscribeRuntimeEnvironment, type RuntimeEnvironment } from "@/lib/runtimeEnvironment";
@@ -13,7 +14,7 @@ import { getAssetUrl } from "@/lib/utils";
 import { selectedVariantUrl } from "@/lib/characterImage";
 import { debugLog } from "@/lib/debugLog";
 import type { BatchSummary } from "./storyboard-r2v/shot-panel/CandidatesSection";
-import { getR2vRouteModelId, isR2vImageBased, VIDEO_I2V_MODELS, VIDEO_R2V_MODELS, DEFAULT_I2V_MODEL_ID, DEFAULT_R2V_MODEL_ID } from "@/lib/modelCatalog";
+import { getR2vRouteModelId, isR2vImageBased, resolveModelSettings, VIDEO_I2V_MODELS, VIDEO_R2V_MODELS, DEFAULT_I2V_MODEL_ID, DEFAULT_R2V_MODEL_ID } from "@/lib/modelCatalog";
 import ShotCard, { type ShotNode } from "./storyboard-r2v/ShotCard";
 import { shotDurationOptions } from "./storyboard-r2v/shotDurationOptions";
 import { buildAssembledPrompt } from "./storyboard-r2v/buildAssembledPrompt";
@@ -47,6 +48,8 @@ import { dialogueAudioOperationKey } from '@/lib/dialogueAudioState';
 import { selectCurrentVideoTask, getVideoTaskUrl, selectVerifiedAppliedDubUrlForTask } from '@/lib/dubSource';
 import { confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from '@/lib/projectReadback';
 import { sameReadVersion } from '@/lib/frameCommandSnapshot';
+import { LLM_MODEL_OPTIONS } from '@/lib/llmModels';
+import { savePromptModel, saveProjectModelSetting } from '@/lib/stepModelSettings';
 import { useStudioAssetImageRequests, usesStudioQwenImageCore } from '@/lib/useStudioAssetImageRequests';
 import type { StudioAssetImageRequestInput } from '@/lib/studioAssetImageRequest';
 import StudioImageRequestResults from '@/components/shared/StudioImageRequestResults';
@@ -181,11 +184,13 @@ export default function StoryboardR2V() {
 
 function StoryboardR2VSession() {
     const currentProject = useProjectStore((state) => state.currentProject);
+    const currentSeries = useProjectStore((state) => state.currentSeries);
     const t = useTranslations("storyboardR2V");
     const [h3Status, setH3Status] = useState<{ projectId: string; automatic: boolean; personalFormal?: boolean; accountId?: string } | null>(null);
     const h3AccountId = usePlatformStore(state => state.user?.id);
     const h3BatchBarRef = useRef<HTMLDivElement>(null);
     const tStep = useTranslations("stepHeader");
+    const tsm = useTranslations("stepModels");
     const tCommand = useTranslations('frameCommands');
     const projectId = currentProject?.id;
     const audioOperation = dialogueAudioOperationKey(projectId ?? "");
@@ -2080,6 +2085,18 @@ function StoryboardR2VSession() {
         : (VIDEO_I2V_MODELS.find(m => m.id === videoConfig.model)?.name ?? (isProviderVideoModel(videoConfig.model) ? videoConfig.model : videoConfig.model));
 
     const activeVideoModelId = isR2VWorkflow ? videoConfig.r2vModel : videoConfig.model;
+    const resolvedSettings = resolveModelSettings(currentProject?.model_settings, "project_settings");
+    const stepModelOptions = LLM_MODEL_OPTIONS.map(option =>
+        option.id === "" ? { ...option, label: tsm("defaultOption") } : option);
+    const videoModelOptions = (isR2VWorkflow ? VIDEO_R2V_MODELS : VIDEO_I2V_MODELS)
+        .map(model => ({ id: model.id, label: model.name }));
+    const stepModelDisabled = !currentProject || command.busy || requiresReadback || isStructureBusy()
+        || hasUnsavedEdits() || generating || !!refineProgress || !!dialogueProgress
+        || imagePreparingRef.current.size > 0 || imageBusyRef.current.size > 0
+        || shots.some(shot => shot.id.startsWith('shot_')
+            || ['pending', 'processing'].includes(shot.videoStatus ?? '')
+            || ['pending', 'processing'].includes(shot.t2iStatus ?? ''))
+        || (currentProject?.video_tasks ?? []).some(task => ['pending', 'processing'].includes(task.status));
     const isXiangongyunModel = Boolean(
         activeVideoModelId?.includes("xiangongyun") ||
         activeVideoModelId?.includes("h3") ||
@@ -2646,7 +2663,55 @@ function StoryboardR2VSession() {
                         {currentProject?.art_direction?.style_config?.name ? (
                             <StepPill label={t("artStyleLabel")} value={currentProject.art_direction.style_config.name} />
                         ) : null}
-                        <StepPill label={t("currentModel")} value={currentModelName} />
+                        <StepModelSelect
+                            label={tsm("storyboardModel")}
+                            value={currentProject?.prompt_config?.storyboard_model || currentSeries?.prompt_config?.storyboard_model || ""}
+                            options={stepModelOptions}
+                            onSave={async (value) => {
+                                const projectId = currentProject?.id;
+                                if (!projectId) throw new Error("Project is no longer active");
+                                const isCurrent = currentProjectReadGuard(projectId);
+                                await savePromptModel(projectId, "storyboard_model", value, { isCurrent });
+                            }}
+                            disabled={stepModelDisabled}
+                            testId="step-model-storyboard"
+                        />
+                        <StepModelSelect
+                            label={tsm("storyboardImageModel")}
+                            value={resolvedSettings.i2i_model}
+                            options={IMAGE_MODELS.map(model => ({ id: model.id, label: model.name }))}
+                            onSave={async (value) => {
+                                const projectId = currentProject?.id;
+                                if (!projectId) throw new Error("Project is no longer active");
+                                const isCurrent = currentProjectReadGuard(projectId);
+                                await saveProjectModelSetting(projectId, "i2i_model", value, { isCurrent });
+                            }}
+                            disabled={stepModelDisabled}
+                            testId="step-model-storyboard-image"
+                        />
+                        <StepModelSelect
+                            label={tsm("videoModel")}
+                            value={activeVideoModelId}
+                            options={videoModelOptions}
+                            onSave={async (value) => {
+                                const projectId = currentProject?.id;
+                                if (!projectId) throw new Error("Project is no longer active");
+                                const isR2v = isR2VWorkflow;
+                                const isCurrent = currentProjectReadGuard(projectId);
+                                await saveProjectModelSetting(projectId, isR2v ? "r2v_model" : "i2v_model", value, { isCurrent });
+                                setVideoConfig(prev => isR2v
+                                    ? { ...prev, r2vModel: value }
+                                    : { ...prev, model: value });
+                                if (typeof window !== "undefined") {
+                                    window.localStorage.setItem(
+                                        isR2v ? "storyboard-r2v-r2v-model" : "storyboard-r2v-model",
+                                        value,
+                                    );
+                                }
+                            }}
+                            disabled={stepModelDisabled}
+                            testId="step-model-video"
+                        />
                     </>
                 )}
                 trailing={(

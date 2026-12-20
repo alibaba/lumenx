@@ -775,34 +775,57 @@ class ScriptProcessor:
             return f"{custom_prompt}\n\nText:\n{text}"
         return DEFAULT_ENTITY_EXTRACTION_PROMPT.replace("{text}", text)
 
-    def analyze_script_for_styles(self, script_text: str, custom_style_prompt: str = "") -> List[Dict[str, Any]]:
+    def analyze_script_for_styles(
+        self,
+        script_text: str,
+        custom_style_prompt: str = "",
+        *,
+        model: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """使用 LLM 分析剧本并推荐视觉风格
 
         custom_style_prompt: optional per-project override
         (PromptConfig.style_analysis). Empty = use the built-in system prompt.
+        model: optional per-project style analysis model override. Empty = system default.
         """
-        
+        requested_model = (model or "").strip() or None
         logger.info("Analyzing script for visual style recommendations...")
-        
-        if not self.is_configured:
+
+        checker = getattr(self.llm, "is_model_configured", None)
+        configured = checker(requested_model) if requested_model and callable(checker) else self.is_configured
+        if not configured:
+            if requested_model:
+                detail = None
+                describe = getattr(self.llm, "missing_credential_detail", None)
+                if callable(describe):
+                    try:
+                        candidate = describe(requested_model)
+                    except Exception:
+                        candidate = None
+                    if isinstance(candidate, str) and candidate:
+                        detail = candidate
+                raise RuntimeError(detail or "LLM API Key 未配置，请检查所选模型或凭证配置后重试。")
             logger.warning("DASHSCOPE_API_KEY not set. Returning default recommendations.")
             return self._mock_style_recommendations()
-        
+
         if custom_style_prompt and custom_style_prompt.strip():
             system_prompt = custom_style_prompt
         else:
             system_prompt = DEFAULT_STYLE_ANALYSIS_PROMPT
 
         user_prompt = f"剧本内容：\n\n{script_text[:2000]}"  # 限制长度避免 token 限制
-        
+
         try:
-            content = self.llm.chat(
-                messages=[
+            chat_kwargs: Dict[str, Any] = {
+                "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                response_format={'type': 'json_object'},
-            )
+                "response_format": {'type': 'json_object'},
+            }
+            if requested_model:
+                chat_kwargs["model"] = requested_model
+            content = self.llm.chat(**chat_kwargs)
             logger.debug(f"Style Analysis Response:\n{content}")
 
             # Clean up markdown code blocks if present
@@ -888,6 +911,8 @@ class ScriptProcessor:
                         if not recommendations:
                             raise ValueError("Regex extraction failed")
                     except:
+                        if requested_model:
+                            raise ValueError("Style analysis returned unreadable JSON")
                         return self._mock_style_recommendations()
 
             recommendations = data.get("recommendations", [])
@@ -901,6 +926,8 @@ class ScriptProcessor:
 
         except Exception as e:
             logger.error(f"Error analyzing script for styles: {e}", exc_info=True)
+            if requested_model:
+                raise RuntimeError("风格分析模型调用失败或返回无效结果，请检查模型设置或凭证后重试。") from e
             return self._mock_style_recommendations()
     
     def _mock_style_recommendations(self) -> List[Dict[str, Any]]:
@@ -935,16 +962,39 @@ class ScriptProcessor:
             }
         ]
     
-    def _call_storyboard_json(self, messages: List[Dict[str, Any]], *, json_object: bool = False) -> Dict[str, Any]:
+    def _call_storyboard_json(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        json_object: bool = False,
+        model: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """One transport call; never substitute drafts or invent storyboard data."""
-        if not self.is_configured:
+        requested_model = (model or "").strip() or None
+        checker = getattr(self.llm, "is_model_configured", None)
+        configured = checker(requested_model) if requested_model and callable(checker) else self.is_configured
+        if not configured:
+            detail_zh = "LLM 未配置（缺少 DASHSCOPE_API_KEY），请到设置中检查。"
+            detail_en = "LLM not configured (missing DASHSCOPE_API_KEY). Please check settings."
+            if requested_model:
+                describe = getattr(self.llm, "missing_credential_detail", None)
+                if callable(describe):
+                    try:
+                        candidate = describe(requested_model)
+                    except Exception:
+                        candidate = None
+                    if isinstance(candidate, str) and candidate:
+                        detail_zh = candidate
+                        detail_en = candidate
             raise PolishError(
                 reason="is_configured_false",
-                message_zh="LLM 未配置（缺少 DASHSCOPE_API_KEY），请到设置中检查。",
-                message_en="LLM not configured (missing DASHSCOPE_API_KEY). Please check settings.",
+                message_zh=detail_zh,
+                message_en=detail_en,
             )
         try:
-            kwargs = {"response_format": {"type": "json_object"}} if json_object else {}
+            kwargs: Dict[str, Any] = {"response_format": {"type": "json_object"}} if json_object else {}
+            if requested_model:
+                kwargs["model"] = requested_model
             content = self.llm.chat(messages=messages, **kwargs)
         except Exception as exc:
             logger.exception("Storyboard LLM API error")
@@ -971,7 +1021,14 @@ class ScriptProcessor:
             )
         return result
 
-    def analyze_to_storyboard(self, text: str, entities_json: Dict[str, Any], custom_extraction_prompt: str = "") -> List[Dict[str, Any]]:
+    def analyze_to_storyboard(
+        self,
+        text: str,
+        entities_json: Dict[str, Any],
+        custom_extraction_prompt: str = "",
+        *,
+        model: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Analyzes script text and generates storyboard frames using Prompt B (Storyboard Director).
         Returns a list of frame dictionaries with visual atoms.
@@ -1003,7 +1060,7 @@ class ScriptProcessor:
         result = self._call_storyboard_json([
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": "请开始生成分镜帧列表，确保覆盖剧本中的所有内容。"},
-        ])
+        ], model=model)
         frames = result.get("frames")
         if not isinstance(frames, list) or not frames:
             raise PolishError(
@@ -1028,6 +1085,8 @@ class ScriptProcessor:
         scene_assets: List[Dict[str, Any]],
         prev_frame_context: Optional[str] = None,
         next_frame_context: Optional[str] = None,
+        *,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Phase 2: Refine a coarse frame into a rich frame with full structured fields."""
         system_prompt = f"""# Role
@@ -1113,7 +1172,7 @@ Return a JSON object with ALL fields below. null is acceptable for optional fiel
         result = self._call_storyboard_json([
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": "Please refine this frame. Output valid JSON only, no markdown fences."},
-        ], json_object=True)
+        ], json_object=True, model=model)
         known_fields = {
             "visual_description", "shot_size", "camera_angle", "duration", "transition_hint",
             "camera_movement", "blocking", "dialogue_structured", "audio_note", "lighting",
@@ -1126,7 +1185,15 @@ Return a JSON object with ALL fields below. null is acceptable for optional fiel
             )
         return result
 
-    def polish_storyboard_prompt(self, draft_prompt: str, assets: List[Dict[str, Any]], feedback: str = "", custom_system_prompt: str = "") -> Dict[str, str]:
+    def polish_storyboard_prompt(
+        self,
+        draft_prompt: str,
+        assets: List[Dict[str, Any]],
+        feedback: str = "",
+        custom_system_prompt: str = "",
+        *,
+        model: Optional[str] = None,
+    ) -> Dict[str, str]:
         """
         Polishes the storyboard prompt using Qwen-Plus, incorporating asset references.
         Returns a dict with 'prompt_cn' and 'prompt_en'.
@@ -1160,7 +1227,7 @@ Return a JSON object with ALL fields below. null is acceptable for optional fiel
 
         result = self._call_storyboard_json([
             {"role": "user", "content": user_content},
-        ], json_object=True)
+        ], json_object=True, model=model)
         if any(not isinstance(result.get(key), str) or not result[key].strip() for key in ("prompt_cn", "prompt_en")):
             raise PolishError(
                 reason="missing_keys",

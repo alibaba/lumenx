@@ -43,6 +43,7 @@ def runtime(tmp_path, monkeypatch):
             video_polish="episode committed video prompt",
             style_analysis="episode committed style prompt",
             polish_model="episode-committed-model",
+            style_model="episode-committed-style-model",
         ),
         next_hook_cache="stored hook",
         next_hook_revision="stored-revision",
@@ -159,7 +160,9 @@ def test_style_analysis_uses_committed_prompt_config(runtime):
     result = asyncio.run(api.analyze_script_for_styles("current", api.AnalyzeStyleRequest(script_text="body"), pipeline=item))
 
     assert result == {"recommendations": [{"id": "ok"}]}
-    processor.analyze_script_for_styles.assert_called_once_with("body", "episode committed style prompt")
+    processor.analyze_script_for_styles.assert_called_once_with(
+        "body", "episode committed style prompt", model="episode-committed-style-model",
+    )
 
 
 def test_polish_helpers_use_committed_prompt_and_model(runtime):

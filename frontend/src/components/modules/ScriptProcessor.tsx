@@ -8,11 +8,14 @@ import { getRuntimeEnvironment, isCurrentRuntimeEnvironment, subscribeRuntimeEnv
 import { extractionPreviewOperationKey, useProjectStore } from "@/store/projectStore";
 import { toast } from "@/store/toastStore";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
+import StepModelSelect from "@/components/shared/StepModelSelect";
 import PreviousEpisodeSummary from "@/components/modules/PreviousEpisodeSummary";
 import ReconcileModal from "@/components/modules/ReconcileModal";
 import ScriptRewriteModal from "@/components/modules/ScriptRewriteModal";
 import { scriptDraftKey, useScriptDraftStore } from "@/store/scriptDraftStore";
 import { readProjectOnce } from "@/lib/projectReadback";
+import { LLM_MODEL_OPTIONS } from "@/lib/llmModels";
+import { savePromptModel } from "@/lib/stepModelSettings";
 
 let extractionSessionCounter = 0;
 
@@ -24,6 +27,7 @@ function hasOtherExtractionOperation(runningOps: Record<string, boolean>, operat
 export default function ScriptProcessor() {
     const ts = useTranslations("script");
     const tp = useTranslations("persistence");
+    const tsm = useTranslations("stepModels");
     const currentProject = useProjectStore((state) => state.currentProject);
     const environment = useSyncExternalStore(subscribeRuntimeEnvironment, getRuntimeEnvironment, () => null);
     const activeProject = environment && currentProject?.readEnvironment === environment.key ? currentProject : null;
@@ -124,6 +128,30 @@ export default function ScriptProcessor() {
             interaction: draftInteractionRef.current, promise,
         } : null;
         return request;
+    };
+
+    const flushDraftForModelSave = async () => {
+        if (!draftKey || !environment || !isCurrentRuntimeEnvironment(environment.key, environment.generation)) {
+            throw new Error("Script draft is no longer active");
+        }
+        const isClean = (state: { saving: boolean; error: unknown; text: string; savedText: string } | undefined) =>
+            !!state && !state.saving && !state.error && state.text === state.savedText;
+        let latest = useScriptDraftStore.getState().drafts[draftKey];
+        if (!latest) throw new Error("Script draft is unavailable");
+        if (latest.saving) {
+            const blurSave = blurSaveRef.current;
+            if (!blurSave || blurSave.key !== draftKey || blurSave.generation !== environment.generation) {
+                throw new Error("Script draft save is already in progress");
+            }
+            await blurSave.promise;
+        } else if (latest.error) {
+            throw new Error("Script draft has an unresolved save error");
+        } else if (latest.text !== latest.savedText) {
+            const request = saveDraft();
+            if (request) await request;
+        }
+        latest = useScriptDraftStore.getState().drafts[draftKey];
+        if (!isClean(latest)) throw new Error("Script draft could not be saved before changing the model");
     };
 
     const readLatest = async () => {
@@ -304,12 +332,40 @@ export default function ScriptProcessor() {
                     englishName="SCRIPT"
                     title={tStep("scriptTitle")}
                     subtitle={tStep("scriptSubtitle")}
-                    pills={script ? (
+                    pills={(
                         <>
-                            <StepPill label={ts("wordsLabel")} value={script.length} />
-                            <StepPill label={ts("scenesLabel")} value={currentProject?.frames?.length ?? 0} />
+                            <StepModelSelect
+                                label={tsm("analysisModel")}
+                                value={activeProject?.prompt_config?.analysis_model || ""}
+                                options={LLM_MODEL_OPTIONS.map(option =>
+                                    option.id === "" ? { ...option, label: tsm("defaultOption") } : option)}
+                                onSave={async (value) => {
+                                    if (!projectId || !environment || !isCurrentRuntimeEnvironment(environment.key, environment.generation)) {
+                                        throw new Error("Project is no longer active");
+                                    }
+                                    await flushDraftForModelSave();
+                                    await savePromptModel(projectId, "analysis_model", value, {
+                                        isCurrent: () => {
+                                            const runtime = getRuntimeEnvironment();
+                                            const active = useProjectStore.getState().currentProject;
+                                            return mountedRef.current && !!environment
+                                                && runtime?.key === environment.key
+                                                && isCurrentRuntimeEnvironment(environment.key, environment.generation)
+                                                && active?.id === projectId;
+                                        },
+                                    });
+                                }}
+                                disabled={!activeProject || isAnalyzing || isWaitingForSave || draft.saving || !!draft.error}
+                                testId="step-model-analysis"
+                            />
+                            {script ? (
+                                <>
+                                    <StepPill label={ts("wordsLabel")} value={script.length} />
+                                    <StepPill label={ts("scenesLabel")} value={currentProject?.frames?.length ?? 0} />
+                                </>
+                            ) : null}
                         </>
-                    ) : null}
+                    )}
                     trailing={(
                         <div className="flex items-center gap-2">
                             <button

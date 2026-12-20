@@ -2645,11 +2645,12 @@ class ComicGenPipeline:
             fields = {
                 "storyboard_polish", "video_polish", "r2v_polish", "entity_extraction",
                 "style_analysis", "storyboard_extraction", "polish_model", "analysis_model",
+                "style_model", "storyboard_model",
             }
             if set(prompts) - fields:
                 raise ValueError("Unknown editable prompt field")
             values = deepcopy(prompts)
-            for field in ("polish_model", "analysis_model"):
+            for field in ("polish_model", "analysis_model", "style_model", "storyboard_model"):
                 if values.get(field) is None:
                     values.pop(field, None)
                     values[field] = getattr(script.prompt_config, field)
@@ -2668,6 +2669,15 @@ class ComicGenPipeline:
             raise ProjectContextError("Script not found", not_found=True)
         resolved = self._resolve_asset_layers(script, series, library)
         prompt = None
+        model = ""
+        for owner in (script, series):
+            if owner is None:
+                continue
+            prompt_config = getattr(owner, "prompt_config", None)
+            candidate = getattr(prompt_config, "storyboard_model", "") if prompt_config is not None else ""
+            if isinstance(candidate, str) and candidate.strip():
+                model = candidate.strip()
+                break
         if kind == "analyze":
             dependency = {
                 name: [{"id": item.id, "name": item.name, "description": item.description} for item in items]
@@ -2691,7 +2701,7 @@ class ComicGenPipeline:
         else:
             dependency = {}
             prompt = self.get_effective_prompt("storyboard_polish", script, series)
-        return script, resolved, prompt, (dependency, prompt)
+        return script, resolved, prompt, (dependency, prompt, model)
 
     def _check_frame_generation_result(self, snapshot: Script, kind: str, frame_id: Optional[str], dependency) -> Script:
         """Caller holds the short command lock; no LLM or yield runs here."""
@@ -2721,8 +2731,10 @@ class ComicGenPipeline:
         all_characters, all_scenes, all_props = (resolved[name] for name in ("characters", "scenes", "props"))
         self.assert_storage_available()
         try:
+            model = dependency[2]
+            call_kwargs = {"model": model} if model else {}
             raw_frames = self.script_processor.analyze_to_storyboard(
-                text, deepcopy(dependency[0]), custom_extraction_prompt=prompt,
+                text, deepcopy(dependency[0]), custom_extraction_prompt=prompt, **call_kwargs,
             )
             if not raw_frames or not isinstance(raw_frames, list):
                 raise ValueError("AI 分镜分析未返回有效帧数据，请重试。")
@@ -2843,8 +2855,10 @@ class ComicGenPipeline:
 
         self.assert_storage_available()
         try:
+            model = dependency[2]
+            call_kwargs = {"model": model} if model else {}
             result = self.script_processor.refine_frame_to_rich(
-                coarse, char_assets, scene_assets, prev_ctx, next_ctx,
+                coarse, char_assets, scene_assets, prev_ctx, next_ctx, **call_kwargs,
             )
             candidate = self._build_rich_frame(frame, result, all_characters, all_scenes)
         except (StorageError, PolishError):
@@ -3035,7 +3049,11 @@ class ComicGenPipeline:
             custom_prompt = ""
         self.assert_storage_available()
         try:
-            result = self.script_processor.polish_storyboard_prompt(raw_prompt, deepcopy(assets), feedback, custom_prompt)
+            model = dependency[2]
+            call_kwargs = {"model": model} if model else {}
+            result = self.script_processor.polish_storyboard_prompt(
+                raw_prompt, deepcopy(assets), feedback, custom_prompt, **call_kwargs,
+            )
             if not isinstance(result, dict):
                 raise ValueError("Polished prompt result must be an object")
             if any(not isinstance(result.get(key), str) or not result[key].strip() for key in ("prompt_cn", "prompt_en")):

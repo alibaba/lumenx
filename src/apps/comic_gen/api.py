@@ -6955,6 +6955,8 @@ class UpdatePromptConfigRequest(BaseModel):
     storyboard_extraction: str = ""
     polish_model: Optional[str] = Field(None, max_length=128)
     analysis_model: Optional[str] = Field(None, max_length=128)
+    style_model: Optional[str] = Field(None, max_length=128)
+    storyboard_model: Optional[str] = Field(None, max_length=128)
 
 
 @router.get("/projects/{script_id}/prompt_config")
@@ -8134,17 +8136,21 @@ async def analyze_script_for_styles(script_id: str, request: AnalyzeStyleRequest
 ):
     """Analyze script content and recommend visual styles using LLM"""
     try:
-        # Get the committed script to ensure it exists and freeze prompt config.
+        # Get the committed project view to ensure it exists and freeze prompt/model config.
         try:
-            script = pipeline.read_committed_script(script_id)
+            script, series, _ = pipeline.read_committed_project_view(script_id)
         except ValueError:
+            raise HTTPException(status_code=404, detail="Script not found")
+        if script is None:
             raise HTTPException(status_code=404, detail="Script not found")
 
         # Use LLM to analyze and recommend styles; to_thread keeps the loop free and
         # preserves the caller's credential and billing context.
         custom_style = getattr(getattr(script, "prompt_config", None), "style_analysis", "")
+        style_model = _prompt_model_from_view(script, series, "style_model")
+        call_kwargs = {"model": style_model} if style_model else {}
         recommendations = await asyncio.to_thread(
-            pipeline.script_processor.analyze_script_for_styles, request.script_text, custom_style
+            pipeline.script_processor.analyze_script_for_styles, request.script_text, custom_style, **call_kwargs
         )
 
         return {"recommendations": recommendations}
@@ -8256,6 +8262,18 @@ def _get_custom_prompt(active_pipeline: Any, script_id: str, field: str) -> str:
     if effective == defaults.get(field, ""):
         return ""
     return effective
+
+
+def _prompt_model_from_view(script: Any, series: Any, field: str) -> str:
+    """Resolve an episode/series prompt model with episode-first fallback."""
+    for owner in (script, series):
+        if owner is None:
+            continue
+        prompt_config = getattr(owner, "prompt_config", None)
+        value = getattr(prompt_config, field, "") if prompt_config is not None else ""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def _get_polish_model_for_project(active_pipeline: Any, script_id: str) -> str:

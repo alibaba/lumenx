@@ -902,6 +902,10 @@ class PromptConfig(BaseModel):
     polish_model: str = Field("", description="Override LLM model id used for polish calls; empty = use system default")
     # 剧本实体提取/分析使用的 LLM 模型。空 = 跟随 LLMAdapter 默认（BYOK 仅启用 MiniMax 时为 MiniMax-M4）。
     analysis_model: str = Field("", description="Override LLM model id used for script entity extraction; empty = use system default")
+    # 风格定调（视觉风格推荐）使用的 LLM 模型。空 = 跟随系统默认。
+    style_model: str = Field("", description="Override LLM model id used for visual style analysis; empty = use system default")
+    # 分镜创作（从剧本生成分镜、精修与提示词润色）使用的 LLM 模型。空 = 跟随系统默认。
+    storyboard_model: str = Field("", description="Override LLM model id used for storyboard generation/refinement; empty = use system default")
 
 CONTINUITY_ACTION_MAX_LENGTH = 500
 CONTINUITY_SHARED_FEATURE_LIMIT = 12

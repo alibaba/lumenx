@@ -59,6 +59,58 @@ def test_processor_failures_are_explicit_and_never_call_transport_twice(processo
     assert processor.llm.chat.call_count == (0 if failure == "unconfigured" else 1)
 
 
+@pytest.mark.parametrize("kind", ["analyze", "rich", "prompt"])
+def test_explicit_storyboard_model_is_forwarded(processor, kind):
+    processor.llm.is_model_configured.return_value = True
+    processor.llm.chat.return_value = json.dumps(good_result(kind))
+    if kind == "analyze":
+        result = processor.analyze_to_storyboard("source", {"characters": [], "scenes": [], "props": []}, model="DeepSeek-Flash")
+    elif kind == "rich":
+        result = processor.refine_frame_to_rich({"action_summary": "draft"}, [], [], model="DeepSeek-Flash")
+    else:
+        result = processor.polish_storyboard_prompt("draft", [], model="DeepSeek-Flash")
+    assert result == (good_result("analyze")["frames"] if kind == "analyze" else good_result(kind))
+    processor.llm.is_model_configured.assert_called_once_with("DeepSeek-Flash")
+    assert processor.llm.chat.call_args.kwargs["model"] == "DeepSeek-Flash"
+
+
+@pytest.mark.parametrize("kind", ["analyze", "rich", "prompt"])
+def test_explicit_storyboard_model_missing_credentials_is_explicit(processor, kind):
+    processor.llm.is_model_configured.return_value = False
+    processor.llm.missing_credential_detail.return_value = "请启用 MiniMax 个人凭证后重试"
+    with pytest.raises(PolishError) as caught:
+        if kind == "analyze":
+            processor.analyze_to_storyboard("source", {"characters": [], "scenes": [], "props": []}, model="MiniMax-M4")
+        elif kind == "rich":
+            processor.refine_frame_to_rich({"action_summary": "draft"}, [], [], model="MiniMax-M4")
+        else:
+            processor.polish_storyboard_prompt("draft", [], model="MiniMax-M4")
+    assert caught.value.reason == "is_configured_false"
+    assert "MiniMax 个人凭证" in caught.value.message_zh
+    processor.llm.chat.assert_not_called()
+
+
+def test_style_analysis_forwards_explicit_model_and_reports_missing_credentials(processor):
+    processor.llm.is_model_configured.return_value = True
+    processor.llm.chat.return_value = json.dumps({"recommendations": [{
+        "name": "Noir", "description": "d", "reason": "r", "positive_prompt": "p", "negative_prompt": "n",
+    }]})
+    result = processor.analyze_script_for_styles("script", model="MiniMax-M4")
+    assert result[0]["name"] == "Noir"
+    processor.llm.is_model_configured.assert_called_once_with("MiniMax-M4")
+    assert processor.llm.chat.call_args.kwargs["model"] == "MiniMax-M4"
+
+    processor.llm.is_model_configured.return_value = False
+    processor.llm.missing_credential_detail.return_value = "请启用 MiniMax 个人凭证后重试"
+    with pytest.raises(RuntimeError, match="MiniMax 个人凭证"):
+        processor.analyze_script_for_styles("script", model="MiniMax-M4")
+
+    processor.llm.is_model_configured.return_value = True
+    processor.llm.chat.side_effect = RuntimeError("upstream failed")
+    with pytest.raises(RuntimeError, match="风格分析模型调用失败"):
+        processor.analyze_script_for_styles("script", model="MiniMax-M4")
+
+
 @pytest.mark.parametrize("kind,payload", [
     ("prompt", {"prompt_cn": "CN"}),
     ("prompt", {"prompt_cn": "CN", "prompt_en": None}),

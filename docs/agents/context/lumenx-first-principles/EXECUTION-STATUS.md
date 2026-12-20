@@ -1163,3 +1163,18 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 问题：用户在角色生图工作台选择 MiniMax 模型并切换到个人凭证模式后，提示「此生图入口不支持个人凭证，请使用支持个人凭证的入口或手动切换算力来源。」旧单资产/批量/分镜生图入口统一拒绝 BYOK，但 MiniMax 适配器已支持请求级个人凭证，导致 MiniMax 个人凭证无法在旧入口生图。
 - 实现：将旧生图入口的 BYOK 守卫改为按实际有效模型校验：仅当所有将使用的图像模型均路由到 MiniMax 且请求绑定了有效 MiniMax 个人凭证时允许使用个人凭证；其余模型、缺失或供应商不匹配凭证、独立 Series 的 DashScope/Wan 派生路径继续以原 422 语义拒绝。`MinimaxImageModel` 在 BYOK 模式下只读取绑定个人凭证，缺少时不回退 `MINIMAX_API_KEY` 或实例默认 Key；平台积分模式计费与调用行为保持不变。
 - 验证：后端隔离回归 490 项通过（`test_minimax_image_byok_legacy.py`、`test_minimax_image.py`、`test_platform_minimax_billing.py`、`test_studio_gpt_reference_sheet_core.py`、`test_storyboard_image_*`、`test_asset_image_*`、`test_asset_generation_*`、`test_studio_core_image_*`、`test_studio_scene_prop_api.py`、`test_legacy_generation_contracts.py`、`test_media_access_boundary.py`）；`git diff --check` 通过。测试使用假 HTTP 传输与临时 SQLite，不调用真实供应商，不产生扣费。本次修复待提交/部署生产。
+
+## 2026-12-20 Studio 旧生图入口 MiniMax 个人凭证支持生产部署
+
+- 部署提交：`8f87d77`（`feature/skill-runtime-production`，`fix: 支持旧生图入口使用 MiniMax 个人凭证`）。发布目录 `/www/server/yingban-minimax-legacy-byok-release-20261220T122629Z`，包含四个原后端文件 `backend-before/` 与 `candidate/`。本次仅后端四个 Python 文件变更，无前端静态变更、无数据库迁移，未改写项目数据与 H3 队列。
+- 后端：核对生产基线 SHA-256（`api.py c17d0df3…`、`assets.py 85669b5a…`、`storyboard.py 40f466c4…`、`minimax_image.py 6b086f05…`）与 `8f87d77` 父提交一致后备份并原子替换，保留原属主/权限（`api.py` root:root 600，其余 501:20 644）；部署后 SHA-256 分别为 `a96c461c…`、`6bcc8bf9…`、`b182e148…`、`e78fd995…`，与候选一致。
+- 重启与读回：`lumenx.service` MainPID `877791`→`878117`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200（`studio_projects=26`），OpenAPI 334 条路径，重启后 journal 无 error/traceback/exception。
+- 验证边界：已确认部署文件哈希、权限、服务健康与公开读回；未登录生产写入，未调用真实供应商或产生扣费。
+- 回滚方式：将 `backend-before/` 四个后端文件原子恢复至 `/www/server/lumenx-backend` 对应路径并保持原属主/权限，重启 `lumenx.service`；本次未触发回滚。
+
+## 2026-12-20 Studio 五步工作流模型手动选择
+
+- 分支和基线为 `feature/skill-runtime-production` / `8f87d77` 工作树。责任文件：`src/apps/comic_gen/models.py`、`src/apps/comic_gen/api.py`、`src/apps/comic_gen/pipeline.py`、`src/apps/comic_gen/llm.py`、前端 `src/components/shared/StepModelSelect.tsx`、`src/lib/stepModelSettings.ts`、`src/lib/llmModels.ts`、`ScriptProcessor.tsx`、`ArtDirection.tsx`、`Cast.tsx`、`StoryboardR2V.tsx`、`src/lib/api.ts`、`src/store/projectStore.ts`、中英文消息、相关后端/前端测试，以及 `PRODUCT-CONTRACT.md` 与本矩阵。
+- 实现：步骤 1 页头手动选择 `analysis_model`（切换前先保存未提交剧本草稿）；步骤 2 选择 `style_model`，后端风格分析路由按已提交分集→系列配置解析并透传显式模型（保存推进版本后按原艺术指导未变重基草稿）；步骤 3 选择项目默认 `t2i_model`；步骤 4 选择 `storyboard_model`、`i2i_model` 与当前工作流的 `r2v_model`/`i2v_model`，分镜生成/精修/润色读取 `storyboard_model` 并在依赖签名中包含该值；步骤 5 成片合成没有 AI 模型选择，未添加虚假选择器。所有步骤选择均通过写回执与项目读回验证后更新显示，保存失败或读回值不一致会提示且不伪报成功。显式 LLM 模型在缺失对应供应商凭证时返回可操作说明且不调用供应商。
+- 验证：后端隔离回归 284 项通过（`test_committed_api_reads.py`、`test_setting_commands.py`、`test_long_project_commands.py`、`test_frame_refinement_commands.py`、`test_storyboard_processor_errors.py`）；前端 UI 回归 10 个文件 185 项通过（含新增 `StepModelSelection.spec.tsx`、`StoryboardR2VStepModels.spec.tsx` 与既有剧本/风格/分镜/素材/成片/设置读回用例）；`tsc --noEmit` 通过。测试使用替身与临时存储，不调用真实 LLM/图像/视频供应商，不产生扣费。
+- 处理边界：本次仅完成代码、测试与本地提交，未部署线上；未改写既有生产项目数据或凭证配置。

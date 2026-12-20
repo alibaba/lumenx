@@ -50,6 +50,28 @@ def setup_llm(runtime, kind, callback):
 
 
 @pytest.mark.parametrize("kind", ["analyze", "rich", "prompt"])
+def test_storyboard_model_from_committed_prompt_config_is_passed(runtime, kind):
+    runtime.scripts["p"].prompt_config.storyboard_model = "DeepSeek-Flash"
+    runtime._save_data()
+    setup_llm(runtime, kind, lambda *args, **kwargs: result(kind))
+    app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
+    with TestClient(app) as client:
+        response = call(client, kind)
+        assert response.status_code == 200, response.text
+    name = {"analyze": "analyze_to_storyboard", "rich": "refine_frame_to_rich", "prompt": "polish_storyboard_prompt"}[kind]
+    getattr(runtime.script_processor, name).assert_called_once()
+    assert getattr(runtime.script_processor, name).call_args.kwargs["model"] == "DeepSeek-Flash"
+
+
+def test_storyboard_model_falls_back_to_series_prompt_config(runtime):
+    runtime.series_store["s"].prompt_config.storyboard_model = "MiniMax-M4"
+    runtime._commit_storage("series.json")
+    setup_llm(runtime, "rich", lambda *args, **kwargs: result("rich"))
+    runtime.refine_frame("p", "f")
+    assert runtime.script_processor.refine_frame_to_rich.call_args.kwargs["model"] == "MiniMax-M4"
+
+
+@pytest.mark.parametrize("kind", ["analyze", "rich", "prompt"])
 @pytest.mark.parametrize("change", ["edit", "delete_project", "delete_frame", "shared_asset"])
 def test_refine_rejects_changed_inputs_before_committing(runtime, kind, change):
     def llm(*args, **kwargs):

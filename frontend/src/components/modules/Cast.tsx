@@ -21,17 +21,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Users, MapPin, Box, AlertTriangle, Sparkles, Plus, Upload, X, Loader2, Play, Pause, Volume2, Wand2, Layers, Maximize2 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useProjectStore } from "@/store/projectStore";
+import { useProjectStore, IMAGE_MODELS } from "@/store/projectStore";
+import { resolveModelSettings } from "@/lib/modelCatalog";
 import { isAssetGenerationActive } from "@/lib/assetGenerationOwnership";
 import { api } from "@/lib/api";
 import { requireActiveRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { isReadConfirmed } from "@/lib/frameCommandSnapshot";
 import { readProjectOnce } from "@/lib/projectReadback";
+import { saveProjectModelSetting } from "@/lib/stepModelSettings";
 import { VoiceBindingReadbackError, voiceBindingFailure } from "@/lib/voiceBindingFeedback";
 import { toast } from "@/store/toastStore";
 import { getAssetUrl } from "@/lib/utils";
 import { useLightbox } from "@/components/shared/preview/LightboxProvider";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
+import StepModelSelect from "@/components/shared/StepModelSelect";
 import PreviewImage from "@/components/shared/preview/PreviewImage";
 import WorkflowActionButton from "@/components/shared/WorkflowActionButton";
 import VoicePickerModal from "./cast/VoicePickerModal";
@@ -81,8 +84,11 @@ function resolvePropImage(p: any): string | undefined {
 
 export default function Cast() {
     const tStep = useTranslations("stepHeader");
+    const tsm = useTranslations("stepModels");
     const t = useTranslations("cast");
     const currentProject = useProjectStore((state) => state.currentProject);
+    const generatingTasks = useProjectStore((state) => state.generatingTasks);
+    const runningOps = useProjectStore((state) => state.runningOps);
 
     // R2V v2 Phase 5 — add new asset modal (placeholder for full
     // generation flow which lands in a follow-up patch). For now this
@@ -165,6 +171,11 @@ export default function Cast() {
     }, [currentProject?.frames, currentProject?.characters, currentProject?.scenes, currentProject?.props]);
 
     const totalCast = characters.length + scenes.length + props.length;
+    const resolvedSettings = resolveModelSettings(currentProject?.model_settings, "project_settings");
+    const encodedProjectId = currentProject?.id ? encodeURIComponent(currentProject.id) : null;
+    const hasActiveProjectOp = !!encodedProjectId
+        && Object.entries(runningOps).some(([key, active]) => active && key.includes(encodedProjectId));
+    const isGeneratingAssets = generatingTasks.some(task => isAssetGenerationActive(task));
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden">
@@ -173,15 +184,36 @@ export default function Cast() {
                 englishName="CAST"
                 title={tStep("castTitle")}
                 subtitle={tStep("castSubtitle")}
-                pills={totalCast > 0 ? (
+                pills={(
                     <>
-                        <StepPill label={t("charactersLabel")} value={characters.length} />
-                        <StepPill
-                            label={t("voiceBoundLabel")}
-                            value={(currentProject?.characters ?? []).filter((c: any) => c.voice_id).length}
+                        <StepModelSelect
+                            label={tsm("castImageModel")}
+                            value={resolvedSettings.t2i_model}
+                            options={IMAGE_MODELS.map(model => ({ id: model.id, label: model.name }))}
+                            onSave={async (value) => {
+                                if (!currentProject?.id) throw new Error("Project is no longer active");
+                                const projectId = currentProject.id;
+                                await saveProjectModelSetting(projectId, "t2i_model", value, {
+                                    isCurrent: () => {
+                                        const active = useProjectStore.getState().currentProject;
+                                        return active?.id === projectId && active.readEnvironment === currentProject.readEnvironment;
+                                    },
+                                });
+                            }}
+                            disabled={!currentProject || hasActiveProjectOp || isGeneratingAssets}
+                            testId="step-model-cast-image"
                         />
+                        {totalCast > 0 ? (
+                            <>
+                                <StepPill label={t("charactersLabel")} value={characters.length} />
+                                <StepPill
+                                    label={t("voiceBoundLabel")}
+                                    value={(currentProject?.characters ?? []).filter((c: any) => c.voice_id).length}
+                                />
+                            </>
+                        ) : null}
                     </>
-                ) : null}
+                )}
             />
 
             {/* Empty state — no entities extracted yet */}

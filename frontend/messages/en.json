@@ -43,6 +43,16 @@
     "exportSubtitle": "Pick resolution and format, render the final cut",
     "comingSoon": "Coming Soon"
   },
+  "stepModels": {
+    "analysisModel": "Analysis model",
+    "styleModel": "Style model",
+    "castImageModel": "Asset image model",
+    "storyboardModel": "Storyboard model",
+    "storyboardImageModel": "Storyboard image model",
+    "videoModel": "Video model",
+    "defaultOption": "System default (auto)",
+    "saveFailed": "Failed to save model selection. Please try again."
+  },
   "reconcile": {
     "title": "Reconcile entities with the series",
     "subtitle": "{total} extracted · {merge} matched / {create} new",

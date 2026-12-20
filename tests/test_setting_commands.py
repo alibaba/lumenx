@@ -218,6 +218,8 @@ def test_prompt_http_replacement_preserves_polish_model(runtime):
 def test_prompt_http_updates_selected_models_and_preserves_when_omitted(runtime):
     runtime.scripts["p"].prompt_config.polish_model = "old-polish"
     runtime.scripts["p"].prompt_config.analysis_model = "old-analysis"
+    runtime.scripts["p"].prompt_config.style_model = "old-style"
+    runtime.scripts["p"].prompt_config.storyboard_model = "old-storyboard"
     runtime._save_data()
     app = api.create_app(data_dir=runtime.data_dir, load_config=False, pipeline_instance=runtime)
     payload = {
@@ -229,6 +231,8 @@ def test_prompt_http_updates_selected_models_and_preserves_when_omitted(runtime)
         "storyboard_extraction": "",
         "polish_model": "qwen3.6-flash",
         "analysis_model": "DeepSeek-Flash",
+        "style_model": "MiniMax-M4",
+        "storyboard_model": "qwen3.7-plus",
     }
     with TestClient(app) as client:
         response = client.put("/projects/p/prompt_config", json=payload)
@@ -236,14 +240,20 @@ def test_prompt_http_updates_selected_models_and_preserves_when_omitted(runtime)
         value = response.json()["prompt_config"]
         assert value["polish_model"] == "qwen3.6-flash"
         assert value["analysis_model"] == "DeepSeek-Flash"
+        assert value["style_model"] == "MiniMax-M4"
+        assert value["storyboard_model"] == "qwen3.7-plus"
         assert runtime.scripts["p"].prompt_config.polish_model == "qwen3.6-flash"
         assert runtime.scripts["p"].prompt_config.analysis_model == "DeepSeek-Flash"
+        assert runtime.scripts["p"].prompt_config.style_model == "MiniMax-M4"
+        assert runtime.scripts["p"].prompt_config.storyboard_model == "qwen3.7-plus"
 
         partial = client.put("/projects/p/prompt_config", json={"storyboard_polish": "partial"})
         assert partial.status_code == 200, partial.text
         value = partial.json()["prompt_config"]
         assert value["polish_model"] == "qwen3.6-flash"
         assert value["analysis_model"] == "DeepSeek-Flash"
+        assert value["style_model"] == "MiniMax-M4"
+        assert value["storyboard_model"] == "qwen3.7-plus"
 
 
 @pytest.mark.parametrize("kind", ["character", "scene", "prop"])

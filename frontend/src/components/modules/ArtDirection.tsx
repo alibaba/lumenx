@@ -10,10 +10,13 @@ import { publicAssetPath } from "@/lib/publicAsset";
 import { getRuntimeEnvironment, isCurrentRuntimeEnvironment } from "@/lib/runtimeEnvironment";
 import { persistenceFailure, type PersistenceFailure } from "@/lib/persistenceFeedback";
 import StepPageHeader, { StepPill } from "@/components/shared/StepPageHeader";
+import StepModelSelect from "@/components/shared/StepModelSelect";
 import WorkflowActionButton from "@/components/shared/WorkflowActionButton";
 import { toast } from "@/store/toastStore";
 import { confirmRawProjectAck, ProjectReadbackError, readProjectOnce } from "@/lib/projectReadback";
 import { frameCommandSnapshot } from "@/lib/frameCommandSnapshot";
+import { LLM_MODEL_OPTIONS } from "@/lib/llmModels";
+import { savePromptModel } from "@/lib/stepModelSettings";
 
 type SessionEnvironment = string | null;
 type RuntimeSession = { environment: SessionEnvironment; generation: number | undefined };
@@ -65,7 +68,8 @@ export default function ArtDirection() {
     const tp = useTranslations("persistence");
     const tf = useTranslations("frameCommands");
     const tStep = useTranslations("stepHeader");
-    const { currentProject } = useProjectStore();
+    const tsm = useTranslations("stepModels");
+    const { currentProject, currentSeries } = useProjectStore();
     const runtimeSessionFor = (environment: SessionEnvironment): RuntimeSession => {
         const runtime = getRuntimeEnvironment();
         return { environment, generation: runtime?.key === environment ? runtime.generation : undefined };
@@ -498,9 +502,14 @@ export default function ArtDirection() {
         } catch (error) {
             if (!isActive()) return;
             console.error("Failed to analyze script:", error);
+            const responseDetail = (error as { response?: { data?: { detail?: unknown } } } | null)?.response?.data?.detail;
+            const detail = typeof responseDetail === "string"
+                ? responseDetail
+                : (error instanceof Error ? error.message : "");
             toast.error(ta("analysisFailed"), {
                 projectId: currentProject?.id,
                 projectTitle: currentProject?.title,
+                ...(detail ? { body: detail.slice(0, 240) } : {}),
             });
         } finally {
             if (isActive()) setIsAnalyzingArtStyle(false);
@@ -764,9 +773,41 @@ export default function ArtDirection() {
                 englishName="STYLE"
                 title={tStep("styleTitle")}
                 subtitle={tStep("styleSubtitle")}
-                pills={projectStyle?.name ? (
-                    <StepPill label={ta("styleLabel")} value={projectStyle.name} />
-                ) : null}
+                pills={(
+                    <>
+                        <StepModelSelect
+                            label={tsm("styleModel")}
+                            value={currentProject?.prompt_config?.style_model || currentSeries?.prompt_config?.style_model || ""}
+                            options={LLM_MODEL_OPTIONS.map(option =>
+                                option.id === "" ? { ...option, label: tsm("defaultOption") } : option)}
+                            onSave={async (value) => {
+                                const activeProject = useProjectStore.getState().currentProject;
+                                const projectId = activeProject?.id;
+                                const environment = currentEnvironment;
+                                const generation = sessionRef.current.generation;
+                                const token = sessionRef.current.token;
+                                if (!projectId || !environment || !isActiveRuntimeEnvironment({ environment, generation })) {
+                                    throw new Error("Project is no longer active");
+                                }
+                                const beforeArt = JSON.stringify(activeProject?.art_direction ?? null);
+                                const beforeRevision = draftBaseRevisionRef.current;
+                                const snapshot = await savePromptModel(projectId, "style_model", value, {
+                                    isCurrent: () => isActiveSession(projectId, environment, generation, token),
+                                });
+                                if (JSON.stringify(snapshot.art_direction ?? null) === beforeArt
+                                    && draftBaseRevisionRef.current === beforeRevision) {
+                                    draftBaseRevisionRef.current = snapshot.revision;
+                                }
+                            }}
+                            disabled={!currentProject || isSaving || isAnalyzingArtStyle || bannerBusy || isReadingLatest
+                                || !!readbackError || styleFailure === "conflict"}
+                            testId="step-model-style"
+                        />
+                        {projectStyle?.name ? (
+                            <StepPill label={ta("styleLabel")} value={projectStyle.name} />
+                        ) : null}
+                    </>
+                )}
             />
 
             {/* Scrollable content — full width */}
