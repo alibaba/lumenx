@@ -807,3 +807,11 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 审片首版只做媒体规格检查：对当前选用视频核对任务归属、状态、本地文件存在性与 FFmpeg 探测时长/分辨率，缺失、远程未核对、探测失败或不匹配逐项列出；接口返回 `auto_retake: false`，不创建任务、不改写选用、不触发付费重拍。分镜页新增“镜头衔接”模态框展示失效提示、相邻镜头链接表单、共同特征、素材绑定与媒体检查结果。H3 正式入口未改动，仍只传一张已保存参考图。
 - 验证：隔离后端相关回归 200 项通过（含新增 `tests/test_shot_continuity.py` 9 项，覆盖同场继承、跨场解除、场景/素材变化审片、重排失效与恢复、合成 MP4 规格核对、探测不匹配/缺失、API 鉴权与版本冲突、删除清理、工程包重映射，以及第一阶段联调 1 项）；前端 `ShotContinuityPanel.spec.tsx`、`StoryboardContinuityEntry.spec.tsx` 5 项通过，TypeScript 检查通过。测试使用合成视频与假数据；未调用真实供应商、未扣费、未部署生产。
 - 已知边界：带证据帧的视觉审片按计划留待后续单独试验，当前不做画面语义判定，也不自动重拍或改写提示词；历史项目没有衔接记录时需人工新建。
+
+## 2026-12-20 镜头连续性首版生产部署
+
+- 部署提交：`24953e7`（`feature/skill-runtime-production`）。发布目录 `/www/server/yingban-continuity-release-20261220T074255Z`，包含 `backend-before/` 四个原后端文件、在线备份的 `platform.db`（970,752 字节）与 `.h3-scheduler.sqlite3`、`static-before/` 全量静态备份（349 个文件）及候选包。未执行数据库迁移，未改动项目数据与队列。
+- 后端仅替换 `src/apps/comic_gen/{api,models,pipeline,project_package}.py` 并新增 `continuity.py`，五个文件使用临时文件保留原属主/权限后原子替换，部署后线上 SHA-256 与 `24953e7` 候选一致。前端在 `24953e7` 独立工作树执行 `LUMENX_BUILD_CACHE=0 npm run build`，静态导出 93 个文件，入口资源校验 49 项通过，打包归档无 AppleDouble/DS_Store 文件，解包后以 rsync 同步至 `/www/wwwroot/yingban.renban.net`。
+- 重启与读回：`lumenx.service` MainPID `850851`→`870281`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`，重启后日志无 traceback/exception/error。本机与公网 `/health` 正常（`studio_projects=25`）；OpenAPI 共 333 条路径，四个连续性路由（视图、审片、保存链接、删除链接）均已注册；公网 `/static/index.html` 返回 200（11,613 字节），含镜头衔接入口的 chunk `/_next/static/chunks/5668.b60f47e74a960080.js` 经 `/static/` 返回 200（828,360 字节），两者 SHA-256 与本地候选一致；未登录访问不存在项目的连续性审片返回 404。部署前后 H3 批次均为 `completed=10`、`failed=2`，无在途批次。
+- 验证仅做只读健康、OpenAPI、静态哈希与队列计数检查；未登录生产工作区写入，未调用真实供应商、未开机、未发起付费生成或扣费。
+- 回滚方式：恢复 `backend-before/` 四个后端文件、移除新增的 `continuity.py`、将 `static-before/` 同步回站点根目录并重启 `lumenx.service`，保留现有数据与队列文件；本次未触发回滚。
