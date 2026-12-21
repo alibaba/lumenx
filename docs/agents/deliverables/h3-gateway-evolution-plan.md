@@ -1,6 +1,6 @@
 # LumenX H3 Gateway 演进实施计划
 
-> 状态：G0 合同与离线 Mock 已实现，G1 Core 适配层与离线回执/媒体导入已实现，G1 Atelier 手动视频候选已接入，G2 PostgreSQL 离线状态机已实现，G3 真实适配器已通过离线验证，G4 已完成专用实例/独立凭证配置、首轮真实单任务证据复核与生产主机未启用后端准备（HTTPS 入口与付费 worker 未启用），完整验收记录与 G5–G6 待执行
+> 状态：G0 合同与离线 Mock 已实现，G1 Core 适配层与离线回执/媒体导入已实现，G1 Atelier 手动视频候选已接入，G2 PostgreSQL 离线状态机已实现，G3 真实适配器已通过离线验证，G4 已完成专用实例/独立凭证配置、首轮真实单任务证据复核与生产主机未启用后端准备（HTTPS 入口与付费 worker 未启用），G5 已按用户决策暂停、生产后端保持 inactive，完整验收记录与 G5–G6 待执行
 > 适用范围：LumenX Core、Studio H3 运行时、仙宫云 H3 Gateway
 > 关联规范：[产品契约](../context/lumenx-first-principles/PRODUCT-CONTRACT.md)、[架构责任](../context/lumenx-first-principles/ARCHITECTURE-DRAFT.md)、[ADR-0005](../context/lumenx-first-principles/adr/0005-recover-submitted-work-without-resubmission.md)、[ADR-0006](../context/lumenx-first-principles/adr/0006-converge-execution-with-product-owned-state.md)、[仙宫云 H3 API 参考](../../1-api-reference/xiangongyun-h3.md)
 
@@ -718,7 +718,7 @@ ComfyUI prompt ID
 
 ### G5：受控生产切换
 
-2026-12-21 已完成 G4 后续生产部署模板、只读核验脚本和生产主机未启用后端准备（发布目录、专库/角色、系统用户、环境文件与未启用 unit），但 HTTPS 入口、常驻 API、真实 worker、G5 的产品路由配置、白名单、监控告警与回滚演练尚未启用或验收；生产仍默认本地后端。
+2026-12-21 已完成 G4 后续生产部署模板、只读核验脚本和生产主机未启用后端准备（发布目录、专库/角色、系统用户、环境文件与未启用 unit）。用户已明确暂停 G5，生产 API/worker/入口转发保持 inactive，不配置生产 HTTPS 入口，不启用 G5 产品路由配置、白名单、监控告警与回滚演练；生产仍默认本地后端。后续如需恢复，须重新确认访问方式、门禁与计费授权。
 
 生产默认仍使用本地后端，通过显式配置选择 Gateway：
 

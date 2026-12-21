@@ -1422,3 +1422,9 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 生产后端准备：固定提交 `e0142544df47a76fd1138cd430803be8189e0c04` 发布到 `/opt/lumenx-h3-gateway/releases/` 并建立 `current` 符号链接，上一准备版本 `da6f1c8c47e2958f47fd09a9b17171e55fdf298c` 保留用于回滚；独立 `.venv` 已安装 Gateway 依赖。创建无登录用户 `h3_gateway_api`、`h3_gateway_worker`、`h3-tunnel`，专用数据库 `h3_gateway_prod`（owner `postgres`）及同名登录角色，应用 `schema.sql` 和最小 DML 授权。Unix socket peer 认证实测通过：任务与租约均为空，API 角色不能读取 `instance_leases` 或删除任务，worker 角色不能删除或 truncate 任务。`/etc/h3-gateway/api.env`、`worker.env`、`tunnel.env` 分别归对应服务用户只读（目录 `0711`、文件 `0400`），未输出或提交密钥；`/etc/h3-gateway/paid.env` 不存在。API、worker、入口转发 systemd unit 已安装但未 enable/start（API/worker disabled/inactive，转发 static/inactive）。
 - 验证：`.venv/bin/python -S scripts/run_tests_isolated.py --postgres -- tests/test_h3_gateway_production_prep.py tests/test_h3_gateway_service.py -q` 共 41 项通过；临时 PostgreSQL 已停止。生产主机分角色本地预检为 `local_pass`，`--remote-readonly` 预检为 `readonly_pass`、`hardware_verified=false`（仅只读查询数据库与供应商状态/库存/报价/余额）。临时以 API 用户启动回环自检：健康检查 200、无令牌 401、认证后模型列表为空、未知任务 404，随后停止并确认 `8098` 关闭。现有 `lumenx.service`、Nginx、PostgreSQL 均保持 active，监听端口未新增 `8098`/`18188`。未调用供应商开机、推理或释放接口。
 - 边界与下一步：专用生产域名/TLS 证书、Nginx HTTPS 站点安装与重载、入口转发启用及对端确认、常驻 API、真实 worker 激活、G5 白名单/路由与监控告警仍需操作员或后续切片完成；生产仍默认本地后端，部署准备与只读预检不等于生产验收或计费授权。
+
+## 2026-12-21 H3 Gateway G5 暂停决策
+
+- 决策：用户明确暂停 G5 产品路由与白名单实现，不启用生产 Gateway；生产后端保持 inactive，不配置生产 HTTPS 入口，不启动 API/worker/入口转发，不安装付费开关，不切换 Studio/Atelier 产品后端。
+- 当前状态复核：生产 `h3-gateway-api.service` 与 `h3-gateway-worker.service` 为 disabled/inactive，`h3-gateway-ingress-forward.service` 为 static/inactive；`/etc/h3-gateway/paid.env` 不存在；无 Gateway 进程；`/etc/nginx/conf.d/h3-gateway.conf` 不存在；`current` 仍指向 `e0142544df47a76fd1138cd430803be8189e0c04`。现有 `lumenx.service`、Nginx 与 PostgreSQL 未改动，产品默认本地后端不变。
+- 恢复条件：如后续重新考虑生产 Gateway，需重新确认访问方式（公网独立 HTTPS 或同机/内网 HTTPS）、白名单与回滚门禁、监控告警及单独计费授权；不得因已准备生产后端而自动启用。
