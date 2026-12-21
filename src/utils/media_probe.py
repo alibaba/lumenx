@@ -74,8 +74,11 @@ class FrozenImageMetadata:
     has_alpha: bool = False
 
 
-def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = None) -> FrozenMediaMetadata:
+def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = None,
+                     expected_audio: bool | None = None) -> FrozenMediaMetadata:
     """Probe a caller-owned private file; callers own its lifecycle/identity."""
+    if expected_audio is not None and kind != "video":
+        raise MediaProbeError("Audio track validation requires video")
     if kind not in AV_FORMATS:
         raise MediaProbeError("Unsupported probe media type")
     if probe_executable is None:
@@ -84,7 +87,7 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
     try:
         result = subprocess.run(
             [probe_executable, "-protocol_whitelist", "file", "-format_whitelist", AV_FORMATS[kind],
-             "-v", "error", "-select_streams", "v:0" if kind == "video" else "a:0",
+             "-v", "error", *([] if expected_audio is not None else ["-select_streams", "v:0" if kind == "video" else "a:0"]),
              "-show_entries", "stream=codec_type,width,height,duration,avg_frame_rate,r_frame_rate:format=duration,format_name",
              "-of", "json", str(path)],
             capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True, timeout=20,
@@ -98,6 +101,10 @@ def probe_media_file(path: Path, kind: str, *, probe_executable: str | None = No
         raise MediaProbeError("Invalid media metadata") from exc
     if not isinstance(info, dict) or not isinstance(info.get("streams"), list):
         raise MediaProbeError("Invalid media metadata")
+    if expected_audio is not None:
+        has_audio = any(isinstance(item, dict) and item.get("codec_type") == "audio" for item in info["streams"])
+        if has_audio != expected_audio:
+            raise MediaProbeError("Audio track does not match output metadata")
     stream = next((item for item in info["streams"] if isinstance(item, dict) and item.get("codec_type") == kind), None)
     if stream is None:
         raise MediaProbeError("Media content does not match its type")

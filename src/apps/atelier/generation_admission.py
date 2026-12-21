@@ -19,6 +19,7 @@ from ...utils.request_identity import (
 from ...utils.storage_identity import initialize_storage_identity
 from .generation_commands import (
     CreateVideoCandidateCommand,
+    H3VideoCandidateCommand,
     OrderedVideoCandidateCommand,
     fingerprint_ordered_video_candidate_request,
     fingerprint_video_candidate_request,
@@ -26,6 +27,7 @@ from .generation_commands import (
 )
 from .generation_ledger import GENERATION_CANDIDATE_CONTRACT
 from .generation_preview import build_generation_preview
+from .h3_execution import AtelierH3Runtime, prepare_h3
 from .models import (
     AtelierGenerationAttempt,
     AtelierGenerationFirstFrameSource,
@@ -86,12 +88,14 @@ class AtelierGenerationAdmissionService:
         storage: AtelierStorage,
         *,
         credential_provider: Callable[..., ResolvedCredential],
+        h3_runtime: AtelierH3Runtime | None = None,
         clock: Callable[[], float] = time.time,
         id_factory: Callable[[], str] | None = None,
         server_storage_identity: Callable[[], str] | str | None = None,
     ):
         self.storage = storage
         self._credential_provider = credential_provider
+        self._h3_runtime = h3_runtime
         self._clock = clock
         self._id_factory = id_factory or (lambda: uuid.uuid4().hex)
         self._server_storage_identity = (
@@ -108,12 +112,15 @@ class AtelierGenerationAdmissionService:
         self,
         project_id: str,
         node_id: str,
-        command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand,
+        command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand | H3VideoCandidateCommand,
         *,
         skill_snapshot: AtelierProductSkillSnapshot | None = None,
     ) -> GenerationAdmissionAck | GenerationBatchAdmissionAck:
         batch_size = _manual_batch_size(command)
-        ordered = isinstance(command, OrderedVideoCandidateCommand)
+        h3 = isinstance(command, H3VideoCandidateCommand)
+        if h3 and skill_snapshot is not None:
+            raise ValueError("H3 requires manual admission")
+        ordered = h3 or isinstance(command, OrderedVideoCandidateCommand)
         fingerprint = (fingerprint_ordered_video_candidate_request if ordered else fingerprint_video_candidate_request)(command, node_id=node_id)
         skill_binding = bind_skill_to_video_request(skill_snapshot, command.model_dump(mode="json")) if skill_snapshot is not None else None
         if skill_binding is not None:
@@ -126,17 +133,15 @@ class AtelierGenerationAdmissionService:
             scope = self.storage._media_write_scope()
             ids = [(self._id_factory(), self._id_factory()) for _ in range(batch_size)]
             first_attempt_id, _ = ids[0]
-            preview = build_generation_preview(
-                project,
-                node_id,
-                command,
-                media_scope=scope,
-                credential=self._credential_provider,
-                server_storage_identity=self._resolve_server_storage_identity(),
-                attempt_id=first_attempt_id,
-            )
+            if h3:
+                node, first_record = prepare_h3(project, node_id, command, scope, first_attempt_id, self._h3_runtime)
+            else:
+                preview = build_generation_preview(
+                    project, node_id, command, media_scope=scope, credential=self._credential_provider,
+                    server_storage_identity=self._resolve_server_storage_identity(), attempt_id=first_attempt_id,
+                )
+                node, first_record = preview.target_node, preview.record
             now = self._clock()
-            node = preview.target_node
             data = dict(node.data)
             candidates = data.get("candidates", [])
             if not isinstance(candidates, list):
@@ -144,7 +149,7 @@ class AtelierGenerationAdmissionService:
             appended_candidates: list[dict[str, Any]] = []
             receipt_members: list[AtelierGenerationRequestReceiptMember] = []
             for index, (attempt_id, candidate_id) in enumerate(ids):
-                record = preview.record if index == 0 else build_accepted_provider_submission_and_record(
+                record = first_record if index == 0 else build_accepted_provider_submission_and_record(
                     preview.intent,
                     provider_model_id=preview.provider_model_id,
                     media=preview.submission.media,
@@ -221,7 +226,7 @@ class AtelierGenerationAdmissionService:
         return value
 
 
-def _manual_batch_size(command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand) -> int:
+def _manual_batch_size(command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand | H3VideoCandidateCommand) -> int:
     value = getattr(command, "batch_size", 1)
     if type(value) is not int or not 1 <= value <= 6:
         raise ValueError("atelier_generation_batch_size_invalid")

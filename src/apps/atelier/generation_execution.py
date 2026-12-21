@@ -11,6 +11,8 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict
 
 from .agent_authorization import require_agent_authorization
+from . import h3_execution
+from .h3_record import H3Record
 from .generation_ledger import GENERATION_CANDIDATE_CONTRACT
 from .models import AtelierGenerationAttempt, AtelierProject
 from .storage import AtelierStorage
@@ -51,10 +53,12 @@ class AtelierGenerationExecutionService:
         *,
         runtime_provider: Callable[[ProviderScope], ProviderRecoveryRuntime | None],
         credential_store: ProviderCredentialStore,
+        h3_runtime: h3_execution.AtelierH3Runtime | None = None,
         clock: Callable[[], float] = time.time,
         server_storage_identity: Callable[[], str] | str | None = None,
     ):
         self.storage = storage
+        self._h3_runtime = h3_runtime
         self._runtime_provider = runtime_provider
         self._credential_store = credential_store
         self._clock = clock
@@ -150,6 +154,11 @@ class AtelierGenerationExecutionService:
             )
 
         with self._claim(project_id, attempt_id):
+            if isinstance(attempt.provider_execution, H3Record):
+                ack = self.read_attempt(project_id, attempt_id)
+                _require_identity(ack.attempt, candidate_id=candidate_id, expected_attempt_revision=expected_attempt_revision,
+                                  execution_fingerprint=execution_fingerprint)
+                return h3_execution.step(self, ack, self._h3_runtime, cancel=True)
             return self._update(project_id, attempt_id, expected_attempt_revision, execution_fingerprint, cancel)
 
     def _run_step(
@@ -160,11 +169,14 @@ class AtelierGenerationExecutionService:
         execution_fingerprint: str,
     ) -> GenerationAttemptAck:
         with self._claim(project_id, attempt_id):
-            attempt = self.read_attempt(project_id, attempt_id).attempt
+            ack = self.read_attempt(project_id, attempt_id)
+            attempt = ack.attempt
             if attempt.attempt_revision != expected_attempt_revision:
                 raise StorageConflictError("Atelier generation attempt changed; reload before continuing")
             if attempt.provider_execution.fingerprint != execution_fingerprint:
                 raise StorageConflictError("Atelier generation execution identity changed")
+            if isinstance(attempt.provider_execution, H3Record):
+                return h3_execution.step(self, ack, self._h3_runtime)
             if attempt.status in {"completed", "failed", "cancelled"}:
                 return _ack(self.storage.get_project(project_id), attempt)
             record = attempt.provider_execution

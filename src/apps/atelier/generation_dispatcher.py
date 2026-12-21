@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Callable
 
+from .h3_record import H3Record
 from ...models import provider_recovery
 from ...models.provider_tasks import ProviderTaskStatus
 from ...utils.json_storage import StorageConflictError, StorageError
@@ -289,9 +290,24 @@ class AtelierGenerationDispatcher:
         return None
 
     def _candidate_for_attempt(self, project_id: str, attempt, now: float) -> _RecoveryCandidate | None:
+        record = getattr(attempt, "provider_execution", None)
+        if isinstance(record, H3Record):
+            # A crash between the submit claim and the receipt can only be marked uncertain.
+            if record.phase == "submitting" and attempt.status == "processing":
+                return self._candidate_if_ready("repair", project_id, attempt.attempt_id, now)
+            if not record.gateway_task_id:
+                return None
+            if attempt.status in {"completed", "failed", "cancelled"}:
+                if not record.release_pending:
+                    return None
+            elif attempt.status == "needs_confirmation" and attempt.error_code not in _TRANSIENT_ERRORS:
+                return None
+            elif record.output:
+                action = "repair" if record.prepared_ref else "fetch"
+                return self._candidate_if_ready(action, project_id, attempt.attempt_id, now)
+            return self._candidate_if_ready("query", project_id, attempt.attempt_id, now)
         if getattr(attempt, "status", None) in {"completed", "failed", "cancelled"}:
             return None
-        record = getattr(attempt, "provider_execution", None)
         if record is None:
             return None
         attempt_id = getattr(attempt, "attempt_id", None)

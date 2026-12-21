@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from . import h3_record
 from .models import (
     AtelierGenerationAttempt,
     AtelierMediaGenerationAttempt,
@@ -65,9 +66,12 @@ def validate_generation_ledger(project: AtelierProject, error: type[Exception]) 
         candidate_ids.add(attempt.candidate_id)
         if attempt.provider_execution.attempt_id != attempt.attempt_id:
             raise error("Atelier provider execution attempt does not match generation attempt")
-        _validate_provider_execution_identity(attempt, error)
-        _validate_ordered_input_media(attempt, error)
-        _validate_attempt_execution_state(attempt, error)
+        if isinstance(attempt.provider_execution, h3_record.H3Record):
+            h3_record.validate_attempt(attempt, error)
+        else:
+            _validate_provider_execution_identity(attempt, error)
+            _validate_ordered_input_media(attempt, error)
+            _validate_attempt_execution_state(attempt, error)
         owner_node = nodes_by_id.get(attempt.node_id)
         if owner_node is not None:
             if _is_media_attempt(attempt):
@@ -103,6 +107,10 @@ def validate_generation_ledger(project: AtelierProject, error: type[Exception]) 
                 or member.execution_fingerprint != attempt.provider_execution.fingerprint
             ):
                 raise error("Atelier generation receipt execution fingerprint does not match attempt")
+            if isinstance(attempt.provider_execution, h3_record.H3Record) and (
+                receipt.schema_version != 1 or receipt.client_request_id != attempt.provider_execution.request.lumenx_request_id
+            ):
+                raise error("Invalid H3 request binding")
             if receipt.entrypoint == GENERATION_ORDERED_ENTRYPOINT:
                 if _is_media_attempt(attempt) or attempt.input_contract_version != GENERATION_ORDERED_INPUT_CONTRACT:
                     raise error("Atelier ordered generation receipt points at legacy attempt")
@@ -153,6 +161,8 @@ def validate_generation_transition(
         new.pop(field)
     if old != new:
         raise error("Atelier generation update cannot change attempt identity or revision")
+    if isinstance(before.provider_execution, h3_record.H3Record) or isinstance(after.provider_execution, h3_record.H3Record):
+        return h3_record.validate_transition(before, after, error)
     if before.status in GENERATION_TERMINAL_STATUSES and before != after:
         raise error("Atelier terminal generation attempt is immutable")
     old_record, new_record = before.provider_execution, after.provider_execution

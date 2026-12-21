@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 from ...models.provider_execution import ProviderExecutionRecord
 from .product_skills import AtelierProductSkillSnapshot
 from .skill_runtime import SkillExecutionBinding
+from .h3_record import H3Record
 from .paid_admission import PaidAdmissionIntent
 
 
@@ -703,7 +704,7 @@ class AtelierGenerationAttempt(BaseModel):
     input_contract_version: Literal["ordered-media-v1"] | None = None
     input_media: list[AtelierGenerationMediaSource] | None = None
     output_ref: str | None = Field(None, min_length=1)
-    provider_execution: ProviderExecutionRecord
+    provider_execution: ProviderExecutionRecord | H3Record
     skill_binding: SkillExecutionBinding | None = None
     agent_authorization_ref: AtelierAgentAuthorizationRef | None = None
     created_at: float = Field(..., allow_inf_nan=False)

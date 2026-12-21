@@ -29,6 +29,7 @@ from .generation_selection import (
 )
 from .media_upload import DEFAULT_MAX_BYTES, ManagedUpload
 from .candidate_branch_types import BranchRecipeStatus, BranchSource
+from .h3_record import H3Record
 from .models import (
     AtelierGenerationAttempt,
     AtelierMediaGenerationAttempt,
@@ -201,7 +202,7 @@ class AtelierCandidateBranchService:
         attempt: AtelierGenerationAttempt | AtelierMediaGenerationAttempt,
     ) -> tuple[BranchRecipeStatus, str, dict[str, Any] | None, list[AtelierNode], list[dict[str, Any]], list[ManagedUpload]]:
         record = attempt.provider_execution
-        if len(record.media) > 20:
+        if isinstance(record, H3Record) or len(record.media) > 20:
             return "unsupported", "", None, [], [], []
         try:
             if isinstance(attempt, AtelierMediaGenerationAttempt):

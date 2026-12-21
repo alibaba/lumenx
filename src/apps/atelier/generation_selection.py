@@ -19,6 +19,7 @@ from .generation_ledger import (
     GENERATION_TERMINAL_STATUSES,
     MEDIA_GENERATION_CANDIDATE_CONTRACT,
 )
+from .h3_record import H3Record
 from .models import (
     AtelierGenerationAttempt,
     AtelierGenerationRequestReceipt,
@@ -70,6 +71,17 @@ class AtelierGenerationSelectionService:
             if requires_ledger:
                 attempt = _matching_completed_attempt(project, node_id=node_id, candidate=candidate)
                 _matching_receipt(project, attempt)
+                if isinstance(attempt.provider_execution, H3Record):
+                    proof = attempt.provider_execution.output
+                    scope = self.storage._media_write_scope()
+                    try:
+                        media_versions.verify_managed_media_file(
+                            attempt.output_ref, output_root=scope.data_dir, writer_lock=scope.writer_lock,
+                            storage_guard=scope.storage_guard, expected_sha256=proof.sha256,
+                            expected_size=proof.size_bytes, max_bytes=proof.size_bytes,
+                        )
+                    except media_versions.MediaVersionError as exc:
+                        raise GenerationCandidateNotSelectable("H3 candidate proof mismatch") from exc
             video_url = candidate["video_url"]
             if node.data.get("selected_candidate_id") == candidate_id and node.media_urls == [video_url]:
                 return

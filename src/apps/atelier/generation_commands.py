@@ -111,6 +111,31 @@ class OrderedMediaSelection(BaseModel):
         return self
 
 
+class H3Parameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    duration: Literal[5, 15] = 5
+    resolution: Literal["768p"] = "768p"
+    audio: bool = True
+
+
+class H3VideoCandidateCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_revision: int = Field(ge=0)
+    client_request_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    contract_version: Literal["ordered-media-v1"]
+    model_id: Literal["xiangongyun-h3-r2v"]
+    mode: Literal["r2v"]
+    prompt: str = Field(min_length=1, max_length=20000)
+    media: list[OrderedMediaSelection] = Field(min_length=1, max_length=1)
+    params: H3Parameters = Field(default_factory=H3Parameters)
+
+    @model_validator(mode="after")
+    def validate_reference(self):
+        if self.media[0].role != "reference_image" or self.media[0].ordinal != 0 or not self.prompt.strip():
+            raise ValueError("H3 requires a prompt and one reference image")
+        return self
+
+
 class OrderedVideoCandidateCommand(BaseModel):
     """Explicit Wan3 ordered-media request for durable admission."""
 
@@ -274,7 +299,7 @@ def fingerprint_video_candidate_request(command: CreateVideoCandidateCommand, *,
     )
 
 
-def fingerprint_ordered_video_candidate_request(command: OrderedVideoCandidateCommand, *, node_id: str) -> str:
+def fingerprint_ordered_video_candidate_request(command: OrderedVideoCandidateCommand | H3VideoCandidateCommand, *, node_id: str) -> str:
     return fingerprint_request(
         {
             "node_id": node_id,
@@ -301,9 +326,9 @@ def fingerprint_image_candidate_request(command: ImageCandidateCommand, *, node_
 
 
 def generation_entrypoint_for_command(
-    command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand,
+    command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand | H3VideoCandidateCommand,
 ) -> Literal["atelier.provider_video.v1", "atelier.provider_video.v2"]:
-    if isinstance(command, OrderedVideoCandidateCommand):
+    if isinstance(command, (OrderedVideoCandidateCommand, H3VideoCandidateCommand)):
         return ATELIER_ORDERED_VIDEO_ENTRYPOINT
     if isinstance(command, CreateVideoCandidateCommand):
         return ATELIER_VIDEO_ENTRYPOINT

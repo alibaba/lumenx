@@ -34,6 +34,7 @@ from ...utils.media_versions import MediaVersion, freeze_media, read_verified_me
 from ...utils.model_catalog import get_catalog_accessor
 from .generation_commands import (
     CreateVideoCandidateCommand,
+    H3VideoCandidateCommand,
     OrderedVideoCandidateCommand,
     generation_entrypoint_for_command,
     normalize_ordered_video_candidate_request,
@@ -160,12 +161,12 @@ def _resolve_credential(
 def require_generation_source(
     project: AtelierProject,
     node_id: str,
-    command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand,
+    command: CreateVideoCandidateCommand | OrderedVideoCandidateCommand | H3VideoCandidateCommand,
 ) -> AtelierNode:
     target = next((node for node in project.nodes if node.id == node_id), None)
     if target is None or target.type != "video":
         raise ValueError("Atelier video generation requires a video node")
-    ordered = isinstance(command, OrderedVideoCandidateCommand)
+    ordered = isinstance(command, (OrderedVideoCandidateCommand, H3VideoCandidateCommand))
     selections = command.media if ordered else (command.first_frame,)
     references = canonical_atelier_reference_data(target, project.nodes)
     for selection in selections:

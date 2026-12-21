@@ -939,8 +939,9 @@ def _configure_runtime(
                 mulerun_profile_home=mulerun_profile_home(),
             )
 
+        h3_runtime = getattr(target_app.state, "atelier_h3_runtime", None)
         target_app.state.atelier_generation_admission = AtelierGenerationAdmissionService(
-            atelier_store, credential_provider=bind_generation_credential,
+            atelier_store, credential_provider=bind_generation_credential, h3_runtime=h3_runtime,
         )
         target_app.state.atelier_media_generation_admission = AtelierMediaGenerationAdmissionService(
             atelier_store,
@@ -949,6 +950,7 @@ def _configure_runtime(
         )
         target_app.state.atelier_video_generation_execution = AtelierGenerationExecutionService(
             atelier_store, runtime_provider=generation_runtime_for_scope, credential_store=generation_credentials,
+            h3_runtime=h3_runtime,
         )
         target_app.state.atelier_media_generation_execution = AtelierMediaGenerationExecutionService(
             atelier_store, authority_resolver=resolve_media_generation_authority,
@@ -1370,6 +1372,7 @@ def create_app(
     access_cookie_secure: bool | None = None,
     paid_admission_callbacks_factory: Callable[..., dict[str, Any]] | None = None,
     offline_h3: OfflineH3Adapters | None = None,
+    atelier_h3_runtime=None,
 ) -> FastAPI:
     if offline_h3 is not None and (load_config or recover_orphan_tasks or warmup_demucs or
                                    not Path(data_dir).is_absolute() or pipeline_instance is None):
@@ -1395,6 +1398,7 @@ def create_app(
             offline_h3=offline_h3,
         ),
     )
+    target_app.state.atelier_h3_runtime = atelier_h3_runtime
     target_app.state.app_access = access_state
     target_app.include_router(router)
     if offline_h3 is not None:

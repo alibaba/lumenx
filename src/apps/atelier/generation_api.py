@@ -7,6 +7,7 @@ from typing import Callable, TypeVar
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from .generation_commands import H3VideoCandidateCommand
 from .generation_admission import GenerationAdmissionAck, GenerationBatchAdmissionAck, GenerationRequestNotFound
 from .candidate_branch import (
     BranchCandidateCommand,
@@ -72,7 +73,7 @@ def update_generation_draft(
 def create_video_candidate(
     project_id: str,
     node_id: str,
-    payload: ManualVideoCandidateBatchCommand | ManualOrderedVideoCandidateBatchCommand,
+    payload: ManualVideoCandidateBatchCommand | ManualOrderedVideoCandidateBatchCommand | H3VideoCandidateCommand,
     request: Request,
 ) -> GenerationAdmissionAck | GenerationBatchAdmissionAck:
     ack = _call_service(lambda: _admission(request).admit(project_id, node_id, payload))
