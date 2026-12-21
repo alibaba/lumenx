@@ -7,6 +7,9 @@
 | [h3-gateway-api.service](h3-gateway-api.service) | API systemd 模板，仅监听回环 `8098` |
 | [h3-gateway-worker.service](h3-gateway-worker.service) | 真实 worker systemd 模板，缺少付费开关或 `paid.env` 时不启动 |
 | [nginx-h3-gateway.conf](nginx-h3-gateway.conf) | 独立 HTTPS 源站反向代理模板，域名和证书需现场替换 |
+| [h3-gateway-ingress-forward.service](h3-gateway-ingress-forward.service) | Pinngoo 平台容器入口到回环 `18188` 的转发单元模板，禁止公网暴露 |
+| [ingress-forward.js](ingress-forward.js) | 仅绑定 `127.0.0.1:18188` 的受控转发脚本，上游主机只由专用实例 ID 推导 |
+| [tunnel.env.template](tunnel.env.template) | 转发进程专用环境模板，只含实例 ID，不含管理或推理凭证 |
 | [api.env.template](api.env.template) | API 侧环境变量模板，不含真实密钥 |
 | [worker.env.template](worker.env.template) | worker 侧环境变量模板，不含真实密钥 |
 | [paid.env.template](paid.env.template) | 仅获准计费窗口使用的付费开关模板 |

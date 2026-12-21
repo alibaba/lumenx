@@ -41,4 +41,5 @@ After the single-shard check passes, stage the rest with `hf download MiniMaxAI/
 
 - 在专用实例中关闭镜像默认的公网应用入口和旧 ComfyUI 自启动项。设置 `H3_COMFY_HOME` 指向预装 ComfyUI 目录，可用 `H3_COMFY_PYTHON` 指定镜像解释器。将 `sh /opt/h3/serve-comfyui.sh` 配为开机命令，脚本取自 [serve-comfyui.sh](serve-comfyui.sh)。核实只监听 `127.0.0.1:8188`，禁用代理公开转发。限制自定义节点日志和输入输出目录访问，验收后清理残留媒体。
 - 在 Linux worker 主机安装 [gateway-tunnel.service](gateway-tunnel.service)。为独立账号 `h3-tunnel` 配置 `/etc/h3/ssh_config` 的 `Host h3-dedicated`，由运维填写该实例 SSH 的 `HostName`、`Port`、`User` 和 `IdentityFile`。通过独立可信渠道核实该实例主机密钥，固定到 `/etc/h3/known_hosts`。限制远端密钥只能转发至 `127.0.0.1:8188`。实例重启若 SSH 地址变化，先复核绑定再更新。禁止关闭主机密钥校验。
+- 若 Pinngoo 实例只暴露平台容器入口而没有可用 SSH，改用生产模板 [h3-gateway-ingress-forward.service](../../deploy/h3-gateway/h3-gateway-ingress-forward.service)：独立账号 `h3-tunnel` 读取 `/etc/h3-gateway/tunnel.env` 中的专用实例 ID，[ingress-forward.js](../../deploy/h3-gateway/ingress-forward.js) 只监听 `127.0.0.1:18188` 并转发到该实例的容器入口；两种转发方式不要同时启用。生产环境需要 `node` 可执行文件且禁止公网暴露 `18188` 或容器 ComfyUI 端口。
 - 由 worker 主机的 systemd 在验收窗口启动该单元，实例启动期间会重连。本地 `127.0.0.1:18188` 仅供同一可信主机的 worker 使用。先确认隧道对端和专用实例一致，禁止多实例复用此端口。验收结束停止单元。未确认私有链路时保持付费开关关闭。

@@ -63,6 +63,24 @@ def test_production_env_templates_keep_role_and_paid_boundaries():
     assert "4t1rjot4" not in api + worker
 
 
+def test_ingress_forward_is_loopback_only_and_derived_from_instance():
+    unit = (DEPLOY / "h3-gateway-ingress-forward.service").read_text(encoding="utf-8")
+    script = (DEPLOY / "ingress-forward.js").read_text(encoding="utf-8")
+    env = (DEPLOY / "tunnel.env.template").read_text(encoding="utf-8")
+    assert "User=h3-tunnel" in unit and "Group=h3-tunnel" in unit
+    assert "EnvironmentFile=/etc/h3-gateway/tunnel.env" in unit
+    assert "ExecStart=/usr/bin/node /opt/lumenx-h3-gateway/current/deploy/h3-gateway/ingress-forward.js" in unit
+    assert "NoNewPrivileges=yes" in unit and "ProtectSystem=strict" in unit
+    assert 'const LISTEN_HOST = "127.0.0.1";' in script
+    assert "const LISTEN_PORT = 18188;" in script
+    assert 'const UPSTREAM_SUFFIX = "-8188.container.x-gpu.com";' in script
+    assert "0.0.0.0" not in script and "::" not in script
+    assert "process.env.H3_XGY_FORWARD" not in script
+    assert "H3_XGY_INSTANCE=" in env
+    assert "TOKEN" not in env and "DSN" not in env
+    assert 'module.exports = { upstreamHost };' in script
+
+
 def test_postgres_grants_are_minimal_runtime_dml_only():
     sql = (DEPLOY / "postgres-grants.sql").read_text(encoding="utf-8")
     assert "GRANT SELECT, INSERT, UPDATE ON generation_tasks TO :\"api_role\";" in sql

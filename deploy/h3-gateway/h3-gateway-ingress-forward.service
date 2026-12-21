@@ -1,0 +1,30 @@
+[Unit]
+Description=LumenX H3 Gateway Private Ingress Forward (Loopback)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=h3-tunnel
+Group=h3-tunnel
+WorkingDirectory=/opt/lumenx-h3-gateway/current
+EnvironmentFile=/etc/h3-gateway/tunnel.env
+ExecStart=/usr/bin/node /opt/lumenx-h3-gateway/current/deploy/h3-gateway/ingress-forward.js
+Restart=always
+RestartSec=10
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
