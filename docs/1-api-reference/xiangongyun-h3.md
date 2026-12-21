@@ -241,6 +241,12 @@ Studio 先读取同一项目的 `/xiangongyun/status`。能力返回 `staging`�
 
 并发能力仍需要每个在途批次绑定不同可用实例：固定入口和运营侧 5 路并行需先准备符合镜像、48 GB 单卡和机房要求的实例池并设置相应环境变量；个人入口仅在明确确认且没有符合条件实例时按单个幂等请求创建实例，已有可用实例优先复用。供应商仍按实际开机时长计费，5 路并行的峰值成本约为单路的 5 倍；本轮只用假供应商与假 ComfyUI 验证调度与创建行为，未进行生产部署、真机并发或真实扣费验收。
 
+### 推理超时与人工释放入口（2026-12-21）
+
+ComfyUI 回执持久化进入 `comfy_reading` 时为当前镜头记录推理截止时间。配置项 `XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC` 按镜头控制最长等待（默认 `1800` 秒，范围 `1–7200`；`0` 关闭超时；非法值回退默认值以保护计费）。每完成一个镜头进入 `comfy_next` 时清空旧截止时间，下一镜提交回执后重新计时；旧批次缺少该字段时按默认值从 `comfy_reading`/`comfy_submitting` 时间补算。超时后调度器再读取一次原回执，仍未完成则把当前镜头标记失败并说明超时原因，同时把后续未派发镜头标记失败；不重发 `/prompt`，随后走既有失败收尾与自动释放流程。结果未知（待核验）分支仍不会自动重发或释放。
+
+人工释放入口位于分镜页 H3 批次栏：保温复用中的批次显示「立即释放 GPU」，`release_unconfirmed` / `release_failed` 的正式批次显示「手动释放 GPU」。后端 `POST /projects/{script_id}/xiangongyun/server/shutdown` 接受 `{ "instance_id": "...", "batch_id": "..." }`（`batch_id` 可选）。该入口只允许对当前项目、当前账号、原管理凭证匹配的终止/待核验正式批次执行，且批次释放状态须为 `warm`、`release_unconfirmed` 或 `release_failed`；仍在 `queued`、`booting`、`checking`、推理或 `release_pending` 等活跃状态的实例返回 409，不会与自动调度争抢。请求前将目标批次置为 `observing_release` / `release_unconfirmed` 并清空保温期，正式批次按 `formal_48g=True` 调用仙宫云释放接口；受理成功后为 `release_requested`，由调度器独立读回 `shutdown` 后结算为 `released`。供应商结果不明确或拒绝时返回 502，并保留 `release_unconfirmed`/`release_failed`，用户可再次显式点击重试，后台不会自动补发。
+
 ## 两次真机预发布测试方案（待批准执行）
 
 目标是在同一预发布项目、同一既有 RTX 4090 D 24 GB 实例上独立完成两批，每批一镜、5 秒、768p（1344×768）、一张已保存的本地参考图，强制自动释放。第二批检验第一批完成后可重复使用同一项目和实例。全程保持一个在途批次，仅通过影伴预发布入口提交，不使用供应商网站提交、不新建实例、不切换生产灰度。

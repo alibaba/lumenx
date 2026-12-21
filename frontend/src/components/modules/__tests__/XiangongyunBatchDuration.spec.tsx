@@ -360,6 +360,36 @@ it('shows warm instance reuse and allows another formal batch without waiting fo
     await waitFor(() => expect(submit).toHaveBeenCalledOnce());
 });
 
+it('offers manual GPU release for unconfirmed and warm formal batches', async () => {
+    const failed = formalBatch({
+        batch_id: 'failed-batch', status: 'failed', current_step: '执行结果待核验',
+        release_status: 'release_unconfirmed',
+    });
+    const status = vi.spyOn(api, 'getXiangongyunServerStatus').mockResolvedValue({
+        ...formalStatus, active_batch: failed, active_batches: [failed],
+    });
+    const shutdown = vi.spyOn(api, 'shutdownXiangongyunServer').mockResolvedValue({ status: 'shutdown_requested' });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const view = renderWithIntl(<XiangongyunBatchBar {...formalProps} />);
+    const button = await screen.findByRole('button', { name: '手动释放 GPU' });
+    fireEvent.click(button);
+    await waitFor(() => expect(shutdown).toHaveBeenCalledExactlyOnceWith('formal-p', 'instance', 'failed-batch'));
+    expect(confirm).toHaveBeenCalledOnce();
+    view.unmount();
+
+    const warm = formalBatch({
+        batch_id: 'warm-batch', release_status: 'warm', warm_until: Date.now() / 1000 + 300,
+    });
+    status.mockResolvedValue({
+        ...formalStatus, active_batch: warm, active_batches: [warm],
+        capability: { ...formalStatus.capability, warm_idle_sec: 600 },
+    });
+    renderWithIntl(<XiangongyunBatchBar {...formalProps} />);
+    const warmButton = await screen.findByRole('button', { name: '立即释放 GPU' });
+    fireEvent.click(warmButton);
+    await waitFor(() => expect(shutdown).toHaveBeenLastCalledWith('formal-p', 'instance', 'warm-batch'));
+});
+
 it('tracks multiple concurrent formal batches in one project and allows a disjoint batch while capacity remains', async () => {
     const first = formalBatch({
         batch_id: 'multi-1', frame_ids: ['a'], status: 'running', current_step: '镜头 1 生成中',

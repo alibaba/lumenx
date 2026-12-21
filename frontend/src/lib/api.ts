@@ -1156,10 +1156,12 @@ export const api = {
 
     shutdownXiangongyunServer: async (
         projectId: string,
-        instanceId?: string
+        instanceId?: string,
+        batchId?: string,
     ): Promise<{ status: string; message?: string }> => {
         const res = await axios.post(`${API_URL}/projects/${projectId}/xiangongyun/server/shutdown`, {
             instance_id: instanceId,
+            ...(batchId ? { batch_id: batchId } : {}),
         });
         return res.data;
     },

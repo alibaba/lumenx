@@ -1308,3 +1308,10 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `882267`→`886039`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机与公网 `/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表，H3 调度库 `batches` 仍为 12 行、`provisions` 3 行（最新创建记录仍指向 `4t1rjot4vwj8g162`）；重启后 journal 无 error/traceback/exception。本次无前端变更，页面无需更新静态资源。
 - 验证边界：已确认部署文件哈希、权限、服务健康与数据计数；未调用真实供应商部署、开机或关机接口。此前提交失败时创建的实例 `4t1rjot4vwj8g162` 仍为 `running`（约 ¥3.69/小时），本次未在未确认的情况下释放；用户在页面刷新后重试提交将复用该可用实例，若暂不生成需手动释放以免继续计费。
 - 回滚方式：将 `backend-before/api.py`、`backend-before/xiangongyun_scheduler.py`、`backend-before/xiangongyun_manager.py` 原子恢复至 `/www/server/lumenx-backend` 对应路径（保留 `root:root 600`）并重启 `lumenx.service`；本次无前端与数据库变更，未触发回滚。
+
+
+## 2026-12-21 H3 推理超时与人工释放入口
+
+- 分支 `feature/skill-runtime-production`。责任文件：`src/apps/comic_gen/xiangongyun_scheduler.py`、`src/apps/comic_gen/api.py`、`frontend/src/lib/api.ts`、`frontend/src/components/modules/storyboard-r2v/XiangongyunBatchBar.tsx`、后端/前端相关测试、H3 API 文档与测试矩阵。
+- 实现：ComfyUI 推理增加逐镜截止时间，配置项 `XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC` 默认 1800 秒、上限 7200 秒、0 关闭，非法值回退默认值；回执持久化进入 `comfy_reading` 时写入 `inference_deadline`，超时后最后一次读取原回执仍未完成则将当前镜头标记推理超时、后续镜头标记未派发，并走既有自动释放流程，不重发 `/prompt`。`POST /projects/{script_id}/xiangongyun/server/shutdown` 支持 `batch_id`，正式批次按 `formal_48g=True` 释放；活跃调度行仍返回 409，仅允许 `warm`、`release_unconfirmed` 或 `release_failed` 且归属与凭证匹配的正式行人工释放，结果未知保留未确认并允许再次显式重试。前端在保温、释放未确认/失败状态显示「立即释放 GPU」/「手动释放 GPU」按钮。
+- 验证：H3 后端五套测试共 195 项通过（`tests/test_xiangongyun_manager.py`、`tests/test_xiangongyun_scheduler.py`、`tests/test_xiangongyun_comfyui.py`、`tests/test_xiangongyun_staging_admission.py`、`tests/test_xiangongyun_h3.py`）；前端 `XiangongyunBatchDuration.spec.tsx`、`StoryboardR2VSubmit.spec.tsx` 共 80 项通过；`tsc --noEmit`、文档检查与 `git diff --check` 通过。测试使用假供应商与临时队列，不调用真实释放接口或产生扣费。本次改动随后已提交并生产部署，见下节。

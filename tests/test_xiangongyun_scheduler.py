@@ -171,3 +171,69 @@ def test_release_pending_never_replays_an_unknown_outcome(fixture):
 ])
 def test_warm_idle_configuration(env, expected):
     assert scheduler.warm_idle_sec(env) == expected
+
+
+@pytest.mark.parametrize(('env', 'expected'), [
+    ({}, 1800),
+    ({'XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC': '0'}, 0),
+    ({'XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC': '300'}, 300),
+    ({'XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC': '-5'}, 0),
+    ({'XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC': '99999'}, 7200),
+    ({'XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC': 'invalid'}, 1800),
+])
+def test_inference_timeout_configuration(env, expected):
+    assert scheduler.inference_timeout_sec(env) == expected
+
+
+def test_formal_manual_release_handles_warm_unconfirmed_and_active_rows(tmp_path):
+    queue = scheduler.H3Queue(tmp_path / 'manual.sqlite3')
+    credential = scheduler.digest('fixture')
+    row = record('p', phase='done', status='completed', formal_48g=True,
+                 instance_id='gpu-1', requested_instance='gpu-1', actor='actor',
+                 credential=credential, release_status='warm', warm_until=12345.0,
+                 management_base=None)
+    with queue.db() as db:
+        queue.put(db, row)
+    action = MagicMock(return_value={'success': True})
+    assert queue.formal_release_required('gpu-1', project_id='p', actor='actor',
+                                         credential=credential, batch_id='p') is True
+    queue.manual_release('gpu-1', action, allow_unsettled=True, project_id='p',
+                         actor='actor', credential=credential, batch_id='p')
+    action.assert_called_once_with()
+    updated = queue.get('p')
+    assert (updated['phase'], updated['release_status'], updated['warm_until']) == (
+        'observing_release', 'release_requested', None)
+
+    # Failed/uncertain rows are eligible only through the explicit manual path.
+    queue.update(updated, phase='uncertain', status='failed',
+                 release_status='release_unconfirmed', error='待核验')
+    with pytest.raises(scheduler.H3QueueConflict):
+        queue.manual_release('gpu-1', action)
+    action.reset_mock()
+    queue.manual_release('gpu-1', action, allow_unsettled=True, project_id='p',
+                         actor='actor', credential=credential, batch_id='p')
+    action.assert_called_once_with()
+    assert queue.get('p')['release_status'] == 'release_requested'
+
+    # An unknown manual outcome stays unconfirmed and can be retried explicitly.
+    queue.update(queue.get('p'), phase='uncertain', status='failed',
+                 release_status='release_unconfirmed')
+    action.side_effect = TimeoutError('lost')
+    with pytest.raises(TimeoutError):
+        queue.manual_release('gpu-1', action, allow_unsettled=True, project_id='p',
+                             actor='actor', credential=credential, batch_id='p')
+    retried = queue.get('p')
+    assert (retried['phase'], retried['release_status']) == ('observing_release', 'release_unconfirmed')
+    action.side_effect = None
+    action.return_value = {'success': True}
+    action.reset_mock()
+    queue.manual_release('gpu-1', action, allow_unsettled=True, project_id='p',
+                         actor='actor', credential=credential, batch_id='p')
+    assert queue.get('p')['release_status'] == 'release_requested'
+
+    # An active generation row still blocks manual release.
+    queue.update(queue.get('p'), phase='comfy_reading', status='running', release_status=None)
+    with pytest.raises(scheduler.H3QueueConflict):
+        queue.manual_release('gpu-1', action, allow_unsettled=True, project_id='p',
+                             actor='actor', credential=credential, batch_id='p')
+    action.assert_called_once()

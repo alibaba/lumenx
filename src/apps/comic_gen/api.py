@@ -5230,6 +5230,7 @@ class XiangongyunBatchPreviewRequest(BaseModel):
 
 class XiangongyunShutdownRequest(BaseModel):
     instance_id: Optional[StrictStr] = None
+    batch_id: Optional[StrictStr] = None
 
 
 def _personal_h3_provision_offer(client, env, contract):
@@ -6444,7 +6445,9 @@ def _admit_xiangongyun_batch(script_id, request, batch_req, active_pipeline, scr
     if provision:
         row["datacenter_id"] = provision["datacenter_id"]
     if protocol == "comfyui":
-        row.update(protocol=protocol, references=references, fingerprint=digest([fingerprint, native_key]))
+        from .xiangongyun_scheduler import inference_timeout_sec
+        row.update(protocol=protocol, references=references, fingerprint=digest([fingerprint, native_key]),
+                   inference_timeout_sec=inference_timeout_sec(env))
     if getattr(request.app.state, "platform_service", None) is not None:
         row["platform_scoped"] = True
     if formal_48g:
@@ -6568,17 +6571,45 @@ def shutdown_xiangongyun_server(
     env = _xiangongyun_env(request)
     base = env.get("XIANGONGYUN_OPEN_API_BASE")
     client = XiangongyunClient(token, **({"open_api_base": base} if base else {}))
-    instance_id = body.instance_id if body and body.instance_id else None
+    from .xiangongyun_scheduler import H3QueueConflict, digest
+    queue = request.app.state.h3_queue
+    actor = get_request_user(request)
+    actor_id = actor["id"] if actor else None
+    credential = digest(token)
+    body = body or XiangongyunShutdownRequest()
+    batch_id = body.batch_id or None
+    instance_id = body.instance_id or None
+    batch = queue.get(batch_id) if batch_id else None
+    if batch_id:
+        if (not batch or batch.get("project_id") != script_id
+                or (batch.get("formal_48g") and (not actor_id or batch.get("actor") != actor_id))):
+            raise HTTPException(status_code=404, detail="批次不存在或不属于当前项目")
+        if not instance_id:
+            instance_id = batch.get("instance_id")
+        elif batch.get("instance_id") != instance_id:
+            raise HTTPException(status_code=409, detail="批次与实例不匹配")
     if not instance_id:
-        batch = request.app.state.h3_queue.active(script_id)
-        instance_id = batch.get("instance_id") if batch else None
+        active = queue.active(script_id, actor_id)
+        instance_id = active.get("instance_id") if active else None
     if not instance_id or not client.get_instance(instance_id):
         raise HTTPException(status_code=422, detail="请指定当前仙宫云账号下要释放的实例")
-    from .xiangongyun_scheduler import H3QueueConflict
+    formal_release = queue.formal_release_required(
+        instance_id, project_id=script_id, actor=actor_id, credential=credential, batch_id=batch_id)
+
+    def release():
+        if formal_release:
+            return client.shutdown_release_gpu(instance_id, formal_48g=True)
+        return client.shutdown_release_gpu(instance_id)
+
     try:
-        res = request.app.state.h3_queue.manual_release(instance_id, lambda: client.shutdown_release_gpu(instance_id))
+        res = queue.manual_release(
+            instance_id, release, allow_unsettled=True, project_id=script_id,
+            actor=actor_id, credential=credential, batch_id=batch_id)
     except H3QueueConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Xiangongyun manual GPU release failed: %s", exc)
+        raise HTTPException(status_code=502, detail="仙宫云 GPU 释放请求结果未确认，请刷新状态后重试") from exc
     if not isinstance(res, dict) or res.get("success") is not True:
         raise HTTPException(status_code=502, detail="仙宫云未确认受理 GPU 释放请求")
     return signed_response({"status": "shutdown_requested", "instance_id": instance_id}, runtime=active_pipeline)

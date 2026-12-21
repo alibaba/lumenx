@@ -29,6 +29,13 @@ DEFAULT_WARM_IDLE_SEC = 600
 MAX_WARM_IDLE_SEC = 3600
 WARM_STATUSES = {'warm', 'warm_reused'}
 SETTLED_RELEASE_STATUSES = {'released', 'not_started'}
+DEFAULT_INFERENCE_TIMEOUT_SEC = 1800
+MAX_INFERENCE_TIMEOUT_SEC = 7200
+ACTIVE_GENERATION_PHASES = {
+    'admitting', 'admission_held', 'queued', 'booting', 'checking',
+    'comfy_next', 'comfy_submitting', 'comfy_reading', 'generating',
+}
+MANUAL_RELEASE_STATUSES = {'warm', 'release_unconfirmed', 'release_failed'}
 
 
 def warm_idle_sec(env):
@@ -41,6 +48,24 @@ def warm_idle_sec(env):
     except (TypeError, ValueError):
         return 0
     return max(0, min(value, MAX_WARM_IDLE_SEC))
+
+
+def inference_timeout_sec(env):
+    """Per-task ComfyUI inference wait limit in seconds; 0 disables the timeout.
+
+    Invalid values fall back to the safe default instead of silently disabling
+    the timeout that protects against indefinite GPU billing.
+    """
+    raw = env.get(PREFIX + 'INFERENCE_TIMEOUT_SEC') if env is not None else None
+    if raw is None or str(raw).strip() == '':
+        return DEFAULT_INFERENCE_TIMEOUT_SEC
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_INFERENCE_TIMEOUT_SEC
+    if value <= 0:
+        return 0
+    return min(value, MAX_INFERENCE_TIMEOUT_SEC)
 
 
 def digest(value):
@@ -471,7 +496,45 @@ class H3Queue:
             self.update(row, phase='admission_held' if staging else 'queued')
             return row
 
-    def manual_release(self, instance, action):
+    def formal_release_required(self, instance, *, project_id=None, actor=None, credential=None, batch_id=None):
+        """Whether a manual shutdown must use the formal 48G release contract."""
+        with self.db() as db:
+            rows = self.rows(db)
+        for row in rows:
+            if batch_id is not None:
+                if row['batch_id'] == batch_id:
+                    return bool(row.get('formal_48g'))
+                continue
+            if not row.get('formal_48g') or row.get('instance_id') != instance:
+                continue
+            if project_id is not None and row['project_id'] != project_id:
+                continue
+            if actor is not None and row.get('actor') != actor:
+                continue
+            if credential is not None and row.get('credential') != credential:
+                continue
+            return True
+        return False
+
+    def manual_release(self, instance, action, *, allow_unsettled=False, project_id=None,
+                       actor=None, credential=None, batch_id=None):
+        """Send one explicit user-requested release for an instance.
+
+        The default strict path preserves legacy behavior. ``allow_unsettled``
+        enables explicit manual release for terminal formal batches whose
+        automatic release failed or is unconfirmed, and for warm batches.
+        """
+        if allow_unsettled:
+            with self.db() as db:
+                rows = self.rows(db)
+            formal_mentioned = any(
+                r.get('formal_48g') and (r.get('instance_id') == instance
+                                         or r.get('requested_instance') == instance)
+                for r in rows)
+            if formal_mentioned:
+                return self._manual_formal_release(
+                    instance, action, project_id=project_id, actor=actor, credential=credential,
+                    batch_id=batch_id)
         with self.lock:
             with self.db() as db:
                 rows = self.rows(db)
@@ -489,6 +552,90 @@ class H3Queue:
                                    current_step='等待仙宫云确认释放',
                                    timings=self._extra_timings(row, 'release_started', phase='observing_release'))
                         self.put(db, row)
+        return result
+
+    def _manual_formal_release(self, instance, action, *, project_id=None, actor=None,
+                               credential=None, batch_id=None):
+        with self.lock, self.db() as db:
+            rows = self.rows(db)
+            active = [
+                r for r in rows
+                if (r.get('instance_id') == instance
+                    or (r.get('formal_48g') and r.get('requested_instance') == instance))
+                and r.get('phase') in ACTIVE_GENERATION_PHASES
+            ]
+            if active:
+                raise H3QueueConflict('该实例仍有在途调度任务，不能人工释放')
+            pending_release = [
+                r for r in rows
+                if r.get('instance_id') == instance and r.get('phase') == 'observing_release'
+                and r.get('release_status') not in MANUAL_RELEASE_STATUSES
+            ]
+            if pending_release:
+                raise H3QueueConflict('该实例释放状态待核验，请稍后刷新')
+            matches = []
+            for row in rows:
+                if row.get('instance_id') != instance:
+                    continue
+                if batch_id is not None:
+                    if row['batch_id'] != batch_id:
+                        continue
+                else:
+                    if project_id is not None and row['project_id'] != project_id:
+                        continue
+                    if actor is not None and row.get('actor') != actor:
+                        continue
+                    if credential is not None and row.get('credential') != credential:
+                        continue
+                if not row.get('formal_48g'):
+                    continue
+                if batch_id is not None:
+                    if project_id is not None and row['project_id'] != project_id:
+                        raise H3QueueConflict('批次不属于当前项目')
+                    if actor is not None and row.get('actor') != actor:
+                        raise H3QueueConflict('无权释放该实例')
+                    if credential is not None and row.get('credential') != credential:
+                        raise H3QueueConflict('原账号管理凭证已变更，无法释放该实例')
+                matches.append(row)
+            if not matches:
+                raise H3QueueConflict('批次不存在或不属于当前项目')
+            targets = [
+                row for row in matches
+                if row.get('release_status') in MANUAL_RELEASE_STATUSES
+                and row.get('phase') in {'done', 'uncertain', 'observing_release'}
+            ]
+            if not targets:
+                statuses = {row.get('release_status') for row in matches}
+                if statuses & {'released', 'not_started', 'warm_reused'}:
+                    raise H3QueueConflict('该实例已释放或未启动，无需人工释放')
+                raise H3QueueConflict('该实例释放状态待核验，请稍后刷新')
+            target_ids = set()
+            for row in targets:
+                row.update(phase='observing_release', release_status='release_unconfirmed', warm_until=None,
+                           current_step='正在人工释放 GPU',
+                           timings=self._extra_timings(row, 'release_started', phase='observing_release'))
+                self.put(db, row)
+                target_ids.add(row['batch_id'])
+        try:
+            result = action()
+        except Exception:
+            with self.lock, self.db() as db:
+                for row in self.rows(db):
+                    if row['batch_id'] in target_ids:
+                        row.update(release_status='release_unconfirmed',
+                                   current_step='人工释放请求结果未确认，未自动重试')
+                        self.put(db, row)
+            raise
+        success = isinstance(result, dict) and result.get('success') is True
+        with self.lock, self.db() as db:
+            for row in self.rows(db):
+                if row['batch_id'] in target_ids:
+                    if success:
+                        row.update(release_status='release_requested', current_step='等待仙宫云确认释放')
+                    else:
+                        row.update(release_status='release_failed',
+                                   current_step='人工释放请求未获受理，未自动重试')
+                    self.put(db, row)
         return result
 
     def task_ids(self):
@@ -629,6 +776,8 @@ class H3Queue:
                                         admission_active=lambda: self.formal_dispatch_allowed(resolve, row))
                 continue
             if phase in {'comfy_reading', 'comfy_next'}:
+                if phase == 'comfy_reading':
+                    self.ensure_inference_deadline(row)
                 instance = client.get_instance(row['instance_id']) or {}
                 if formal:
                     ready = self.formal_running(client, contract, row['instance_id'], instance,
@@ -642,11 +791,26 @@ class H3Queue:
                 else:
                     ready = contract.accepts(instance) and instance.get('status') == 'running'
                 if ready:
-                    self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']),
-                                   comfy_factory=comfy_factory,
-                                   admission_active=(lambda: self.formal_dispatch_allowed(resolve, row)) if formal else None)
+                    try:
+                        self.run_comfy(pipeline, row, contract, client, contract.endpoint(row['instance_id']),
+                                       comfy_factory=comfy_factory,
+                                       admission_active=(lambda: self.formal_dispatch_allowed(resolve, row)) if formal else None)
+                    except Exception:
+                        current = self.get(row['batch_id'])
+                        if (current and current.get('phase') == 'comfy_reading'
+                                and self.inference_timed_out(current)):
+                            self.fail_inference_timeout(pipeline, current, client)
+                            continue
+                        raise
+                    current = self.get(row['batch_id'])
+                    if (current and current.get('phase') == 'comfy_reading'
+                            and self.inference_timed_out(current)):
+                        self.fail_inference_timeout(pipeline, current, client)
                 else:
-                    self.update(row, current_step='等待原 H3 实例状态核验')
+                    if phase == 'comfy_reading' and self.inference_timed_out(row):
+                        self.fail_inference_timeout(pipeline, row, client)
+                    else:
+                        self.update(row, current_step='等待原 H3 实例状态核验')
                 continue
             if phase == 'booting':
                 # The request may have reached the provider. Observe only; a
@@ -1027,8 +1191,11 @@ class H3Queue:
                 prompt_id = provider.submit(graph)
                 if not prompt_id:
                     raise ValueError('ComfyUI 明确拒绝工作流')
+                timeout = self._inference_timeout_value(row)
+                deadline = time.time() + timeout if timeout > 0 else None
                 try:
                     self.update(row, phase='comfy_reading', prompt_id=prompt_id,
+                                inference_deadline=deadline,
                                 current_step='H3 视频生成中（GPU 推理约需数分钟，可继续等待）')
                 except Exception as exc:
                     raise H3GenerationUncertain('ComfyUI 回执未能持久化') from exc
@@ -1058,7 +1225,7 @@ class H3Queue:
             task = next((t for t in project.video_tasks if t.id == tid), None) if project else None
         if task and task.status == 'completed':
             self.update(row, phase='comfy_next', completed_count=index + 1, prompt_id=None, current_task=None,
-                        comfy_terminal=False,
+                        comfy_terminal=False, inference_deadline=None,
                         timings=self._extra_timings(row, 'result_validated', phase='comfy_next'))
             if index + 1 == len(row['task_ids']):
                 self.finish(row, client, 'completed', None)
@@ -1070,6 +1237,48 @@ class H3Queue:
             pipeline.mark_h3_task_uncertain(pid, tid)
             self.update(row, phase='uncertain', status='failed', release_status='release_unconfirmed',
                         error='ComfyUI 执行结果待核验；不会自动重发或释放实例')
+
+    @staticmethod
+    def _inference_timeout_value(row):
+        value = row.get('inference_timeout_sec')
+        if type(value) is int:
+            return max(0, min(value, MAX_INFERENCE_TIMEOUT_SEC))
+        return DEFAULT_INFERENCE_TIMEOUT_SEC
+
+    def ensure_inference_deadline(self, row):
+        timeout = self._inference_timeout_value(row)
+        if timeout <= 0:
+            return None
+        deadline = row.get('inference_deadline')
+        if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
+            return float(deadline)
+        timings = row.get('timings') if isinstance(row.get('timings'), dict) else {}
+        started = timings.get('comfy_reading')
+        if not isinstance(started, (int, float)) or isinstance(started, bool):
+            started = timings.get('comfy_submitting')
+        if not isinstance(started, (int, float)) or isinstance(started, bool):
+            started = time.time()
+        deadline = float(started) + timeout
+        self.update(row, inference_timeout_sec=timeout, inference_deadline=deadline)
+        return deadline
+
+    def inference_timed_out(self, row):
+        deadline = self.ensure_inference_deadline(row)
+        return deadline is not None and time.time() >= deadline
+
+    def inference_timeout_reason(self, row):
+        timeout = self._inference_timeout_value(row)
+        minutes = max(1, (timeout + 59) // 60)
+        return f'H3 推理超时（{timeout} 秒，约 {minutes} 分钟）；已停止等待并尝试释放实例，不自动重发'
+
+    def fail_inference_timeout(self, pipeline, row, client):
+        pid = row['project_id']
+        index = row.get('completed_count', 0)
+        reason = self.inference_timeout_reason(row)
+        for offset, task in enumerate(row['task_ids'][index:]):
+            pipeline.mark_video_task_failed(
+                pid, task, reason if offset == 0 else '前一镜头推理超时，后续未派发')
+        self.finish(row, client, 'failed', reason)
 
     def fail_unstarted(self, pipeline, row, client, reason):
         for task in row['task_ids']:

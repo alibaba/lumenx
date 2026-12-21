@@ -113,6 +113,7 @@ export default function XiangongyunBatchBar({
     const [formalPending, setFormalPending] = useState(false);
     const [activeBatches, setActiveBatches] = useState<XiangongyunBatchStatus[]>([]);
     const [shuttingDown, setShuttingDown] = useState(false);
+    const [manualReleaseBatchId, setManualReleaseBatchId] = useState<string | null>(null);
     const [formalPreview, setFormalPreview] = useState<XiangongyunBatchPreviewResponse | null>(null);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [regenerateFrameIds, setRegenerateFrameIds] = useState<Set<string>>(new Set());
@@ -487,6 +488,25 @@ export default function XiangongyunBatchBar({
         }
     };
 
+    const handleManualRelease = async (batch: XiangongyunBatchStatus) => {
+        const instanceId = batch.instance_id;
+        if (!instanceId || manualReleaseBatchId) return;
+        if (!confirm(`确定要人工释放实例 ${instanceId} 的 GPU 吗？未完成的任务不会自动重发，磁盘仍可能计费。`)) {
+            return;
+        }
+        setManualReleaseBatchId(batch.batch_id);
+        try {
+            const res = await api.shutdownXiangongyunServer(projectId, instanceId, batch.batch_id);
+            toast.success(res.message || "已发送 GPU 释放请求，正在核实仙宫云状态");
+            await refreshServerStatus();
+        } catch (err: any) {
+            toast.error(err.response?.data?.detail || err.message || "人工释放请求失败");
+            await refreshServerStatus();
+        } finally {
+            setManualReleaseBatchId(null);
+        }
+    };
+
     const runningInstance = serverStatus?.instances?.find(
         i => i.status?.toLowerCase() === "running"
     );
@@ -715,13 +735,29 @@ export default function XiangongyunBatchBar({
             ))}
 
             {activeBatches.map(batch => {
+                const manualReleaseAvailable = Boolean(formal && batch.instance_id
+                    && ["warm", "release_unconfirmed", "release_failed"].includes(batch.release_status ?? ""));
+                const manualReleaseButton = manualReleaseAvailable ? (
+                    <button
+                        type="button"
+                        onClick={() => void handleManualRelease(batch)}
+                        disabled={manualReleaseBatchId !== null}
+                        className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-rose-200 bg-rose-950/50 hover:bg-rose-900/70 border border-rose-500/30 rounded disabled:opacity-50"
+                        title="向仙宫云发送一次 GPU 释放请求，并核实关机状态"
+                    >
+                        {manualReleaseBatchId === batch.batch_id
+                            ? <Loader2 className="w-3 h-3 animate-spin" />
+                            : <Power className="w-3 h-3" />}
+                        {batch.release_status === "warm" ? "立即释放 GPU" : "手动释放 GPU"}
+                    </button>
+                ) : null;
                 if (["releasing", "release_requested", "release_pending"].includes(batch.release_status ?? "")) {
                     return <p key={`${batch.batch_id}-release`} role="status">正在核实仙宫云 GPU 释放状态…</p>;
                 }
                 if (batch.release_status === "warm") {
                     return (
                         <p key={`${batch.batch_id}-warm`} role="status">
-                            实例保温复用中{batch.warm_until ? `（约 ${Math.max(1, Math.ceil((batch.warm_until - Date.now() / 1000) / 60))} 分钟内继续提交可直接复用）` : ""}，超时自动释放 GPU。
+                            实例保温复用中{batch.warm_until ? `（约 ${Math.max(1, Math.ceil((batch.warm_until - Date.now() / 1000) / 60))} 分钟内继续提交可直接复用）` : ""}，超时自动释放 GPU。{manualReleaseButton}
                         </p>
                     );
                 }
@@ -729,7 +765,11 @@ export default function XiangongyunBatchBar({
                     return <p key={`${batch.batch_id}-released`} role="status">已确认仙宫云 GPU 释放。</p>;
                 }
                 if (batch.release_status === "release_failed" || batch.release_status === "release_unconfirmed") {
-                    return <p key={`${batch.batch_id}-unconfirmed`} role="status">未能确认仙宫云 GPU 释放，请到仙宫云控制台检查。</p>;
+                    return (
+                        <p key={`${batch.batch_id}-unconfirmed`} role="status">
+                            未能确认仙宫云 GPU 释放，可手动重试或到仙宫云控制台检查。{manualReleaseButton}
+                        </p>
+                    );
                 }
                 return null;
             })}

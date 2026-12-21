@@ -2134,3 +2134,253 @@ def test_project_task_center_restores_batches_and_separates_generation_release(s
     assert released['release_status'] == 'released'
     assert released['release_settled'] is True and released['in_flight'] is False
     assert released['stage_timings']['released_at'] == 500.0
+
+
+def test_formal_inference_timeout_fails_without_resubmit_and_releases(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+    from src.models.xiangongyun_comfyui import ComfyPending
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + key: value for key, value in
+                  dict(ENABLED='1', ACTOR='actor', PROJECT='p', INSTANCE='gpu-1').items()})
+    s.env[PREFIX + 'INFERENCE_TIMEOUT_SEC'] = '60'
+    s.provider.get_balance = s.forbidden
+    s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48,
+                                         data_centers=[s.center])]
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.formal_48g_stocked_datacenters = (
+        lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    )
+    s.provider.formal_48g_stock_blocker = (
+        lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
+    )
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    project = s.pipeline.get_script.return_value
+    project.frames.append(StoryboardFrame(id='g', scene_id='', video_prompt='Second',
+                                          rendered_image_url='ref2.png'))
+    (tmp_path / 'ref2.png').write_bytes(b'fixture-two')
+    calls = []
+
+    def boot(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        calls.append('boot')
+        s.instance.update(status='running', gpu_model='RTX 4090 D 48G')
+
+    def wait_ready(instance, **kwargs):
+        return 'https://comfy.invalid'
+
+    def release(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        calls.append('release')
+        s.instance['status'] = 'shutdown_backing_up'
+        return {'success': True}
+
+    prompts = []
+
+    class Comfy:
+        def prepare(self, task, images):
+            return f'graph-{task.id}'
+
+        def submit(self, graph):
+            prompts.append(graph)
+            return f'prompt-{len(prompts)}'
+
+        def result(self, receipt):
+            raise ComfyPending()
+
+        def download(self, descriptor, output):
+            s.forbidden()
+
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', lambda *_: Comfy())
+    s.provider.boot_instance = boot
+    s.provider.wait_until_ready = wait_ready
+    s.provider.shutdown_release_gpu = release
+
+    def process(pid, tid, *, h3_execute, h3_dimensions, **kwargs):
+        task = next(task for task in project.video_tasks if task.id == tid)
+        task.status = 'processing'
+        h3_execute(task, tmp_path / f'{tid}.mp4')
+
+    failures = []
+
+    def mark_failed(pid, tid, reason):
+        task = next(task for task in project.video_tasks if task.id == tid)
+        task.status = 'failed'
+        task.error = reason
+        failures.append((tid, reason))
+        return True
+
+    s.pipeline.process_video_task.side_effect = process
+    s.pipeline.mark_video_task_failed.side_effect = mark_failed
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'timeout.sqlite3')
+    client = TestClient(s.app)
+    submitted = client.post('/projects/p/xiangongyun/batch_generate',
+                            headers={'Authorization': 'Bearer actor'}, json={
+        'client_request_id': 'timeout-first', 'auto_shutdown': True,
+        'items': [dict(frame_id='f', duration=5, resolution='768p'),
+                  dict(frame_id='g', duration=5, resolution='768p')],
+    })
+    assert submitted.status_code == 200, submitted.text
+    batch = submitted.json()['batch_id']
+    resolve = lambda _: ('fixture', s.env.copy())
+    queue.tick(s.pipeline, resolve)
+    row = queue.get(batch)
+    assert (row['phase'], row['prompt_id'], row['inference_timeout_sec']) == (
+        'comfy_reading', 'prompt-1', 60)
+    assert row['inference_deadline'] > time.time()
+    queue.tick(s.pipeline, resolve)
+    assert queue.get(batch)['phase'] == 'comfy_reading'
+    assert calls == ['boot'] and len(prompts) == 1 and prompts[0].startswith('graph-')
+
+    queue.update(queue.get(batch), inference_deadline=time.time() - 1)
+    queue.tick(s.pipeline, resolve)
+    row = queue.get(batch)
+    assert (row['phase'], row['status'], row['release_status']) == (
+        'observing_release', 'failed', 'release_requested')
+    assert calls == ['boot', 'release']
+    assert len(prompts) == 1  # Timeout never submits or replays the prompt.
+    assert len(failures) == 2
+    assert failures[0][1].startswith('H3 推理超时（60 秒')
+    assert failures[1][1] == '前一镜头推理超时，后续未派发'
+    assert row['completed_count'] == 0
+    s.instance['status'] = 'shutdown'
+    queue.tick(s.pipeline, resolve)
+    released = queue.get(batch)
+    assert (released['phase'], released['release_status']) == ('done', 'released')
+
+
+def test_formal_manual_release_api_uses_formal_contract_and_can_retry(setup, monkeypatch, tmp_path):
+    from src.apps.comic_gen import xiangongyun_scheduler as scheduler
+    from src.models import xiangongyun_manager as manager
+
+    s = setup
+    prefix = PREFIX + 'FORMAL_48G_'
+    s.env.update({prefix + key: value for key, value in
+                  dict(ENABLED='1', ACTOR='actor', PROJECT='p', INSTANCE='gpu-1').items()})
+    s.env[PREFIX + 'WARM_IDLE_SEC'] = '600'
+    s.provider.get_balance = s.forbidden
+    s.provider.list_gpus = lambda: [dict(gpu_model='RTX 4090 D 48G', gpu_memory=48,
+                                         data_centers=[s.center])]
+    s.provider.formal_48g_preflight = (
+        lambda instance, **kwargs: XiangongyunClient.formal_48g_preflight(s.provider, instance, **kwargs)
+    )
+    s.provider.is_formal_48g_instance = XiangongyunClient.is_formal_48g_instance
+    s.provider.is_formal_48g_stopped_instance = XiangongyunClient.is_formal_48g_stopped_instance
+    s.provider.formal_48g_stocked_datacenters = (
+        lambda: XiangongyunClient.formal_48g_stocked_datacenters(s.provider)
+    )
+    s.provider.formal_48g_stock_blocker = (
+        lambda **kwargs: XiangongyunClient.formal_48g_stock_blocker(s.provider, **kwargs)
+    )
+    monkeypatch.setattr(manager, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    monkeypatch.setattr(scheduler, 'XiangongyunClient', lambda *_a, **_kw: s.provider)
+    calls = []
+    release_mode = {'fail': False}
+
+    def boot(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        calls.append('boot')
+        s.instance.update(status='running', gpu_model='RTX 4090 D 48G')
+
+    def wait_ready(instance, **kwargs):
+        return 'https://comfy.invalid'
+
+    def release(instance, *, formal_48g):
+        assert (instance, formal_48g) == ('gpu-1', True)
+        if release_mode['fail']:
+            release_mode['fail'] = False
+            raise TimeoutError('release response lost')
+        calls.append('release')
+        s.instance['status'] = 'shutdown_backing_up'
+        return {'success': True}
+
+    class Comfy:
+        def prepare(self, task, images):
+            return 'graph'
+
+        def submit(self, graph):
+            calls.append('prompt')
+            return 'prompt-1'
+
+        def result(self, receipt):
+            return 'mp4'
+
+        def download(self, descriptor, output):
+            output.write_bytes(b'fixture-video')
+
+    monkeypatch.setattr(scheduler, 'ComfyH3Client', lambda *_: Comfy())
+    s.provider.boot_instance = boot
+    s.provider.wait_until_ready = wait_ready
+    s.provider.shutdown_release_gpu = release
+
+    def writeback(pid, tid, *, h3_execute, h3_dimensions, **kwargs):
+        task = next(task for task in s.pipeline.get_script.return_value.video_tasks if task.id == tid)
+        h3_execute(task, tmp_path / f'{tid}.mp4')
+        task.status = 'completed'
+
+    s.pipeline.process_video_task.side_effect = writeback
+    queue = s.app.state.h3_queue = H3Queue(tmp_path / 'manual-release.sqlite3')
+    client = TestClient(s.app)
+    base = '/projects/p/xiangongyun'
+    headers = {'Authorization': 'Bearer actor'}
+    submitted = client.post(base + '/batch_generate', headers=headers, json={
+        'client_request_id': 'manual-first', 'auto_shutdown': True,
+        'items': [dict(frame_id='f', duration=5, resolution='768p')],
+    })
+    assert submitted.status_code == 200, submitted.text
+    batch = submitted.json()['batch_id']
+    active = client.post(base + '/server/shutdown', headers=headers,
+                         json={'instance_id': 'gpu-1', 'batch_id': batch})
+    assert active.status_code == 409  # Queued rows cannot be manually released.
+    assert calls == []
+
+    queue.tick(s.pipeline, lambda _: ('fixture', s.env.copy()))
+    queue.tick(s.pipeline, lambda _: ('fixture', s.env.copy()))
+    warm = queue.get(batch)
+    assert (warm['phase'], warm['status'], warm['release_status']) == ('done', 'completed', 'warm')
+
+    # Warm instance supports early manual release and uses the formal contract.
+    released = client.post(base + '/server/shutdown', headers=headers,
+                           json={'instance_id': 'gpu-1', 'batch_id': batch})
+    assert released.status_code == 200, released.text
+    assert calls == ['boot', 'prompt', 'release']
+    row = queue.get(batch)
+    assert (row['phase'], row['release_status'], row['warm_until']) == (
+        'observing_release', 'release_requested', None)
+    s.instance['status'] = 'shutdown'
+    queue.tick(s.pipeline, lambda _: ('fixture', s.env.copy()))
+    assert queue.get(batch)['release_status'] == 'released'
+
+    # A failed/uncertain row can be manually released; lost outcomes stay retryable.
+    queue.update(queue.get(batch), phase='uncertain', status='failed',
+                 release_status='release_unconfirmed', warm_until=None,
+                 error='ComfyUI 执行结果待核验；不会自动重发或释放实例')
+    s.instance.update(status='running', gpu_model='RTX 4090 D 48G')
+    release_mode['fail'] = True
+    lost = client.post(base + '/server/shutdown', headers=headers,
+                       json={'instance_id': 'gpu-1', 'batch_id': batch})
+    assert lost.status_code == 502, lost.text
+    row = queue.get(batch)
+    assert (row['phase'], row['release_status']) == ('observing_release', 'release_unconfirmed')
+    assert calls == ['boot', 'prompt', 'release']
+
+    retried = client.post(base + '/server/shutdown', headers=headers,
+                          json={'instance_id': 'gpu-1', 'batch_id': batch})
+    assert retried.status_code == 200, retried.text
+    assert calls == ['boot', 'prompt', 'release', 'release']
+    row = queue.get(batch)
+    assert (row['phase'], row['release_status']) == ('observing_release', 'release_requested')
+    s.instance['status'] = 'shutdown'
+    queue.tick(s.pipeline, lambda _: ('fixture', s.env.copy()))
+    assert (queue.get(batch)['phase'], queue.get(batch)['release_status']) == ('done', 'released')
+
+    missing = client.post(base + '/server/shutdown', headers=headers,
+                          json={'instance_id': 'gpu-1', 'batch_id': 'unknown-batch'})
+    assert missing.status_code == 404
