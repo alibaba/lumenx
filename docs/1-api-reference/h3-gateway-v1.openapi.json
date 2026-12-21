@@ -1,0 +1,127 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "LumenX Xiangongyun H3 Gateway",
+    "version": "1",
+    "description": "Versioned remote execution contract. The Gateway owns remote execution and GPU release state. LumenX owns product tasks and final managed media identity."
+  },
+  "servers": [{"url": "https://gateway.example.invalid"}],
+  "security": [{"providerToken": []}],
+  "components": {
+    "securitySchemes": {
+      "providerToken": {"type": "http", "scheme": "bearer", "bearerFormat": "GatewayToken"}
+    },
+    "schemas": {
+      "CreateGenerationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract_version", "model", "mode", "prompt", "reference_image", "duration_sec", "resolution", "lumenx_request_id", "lumenx_attempt_id"],
+        "properties": {
+          "contract_version": {"const": "1"},
+          "model": {"const": "xiangongyun-h3-r2v"},
+          "mode": {"const": "reference-to-video"},
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 20000},
+          "reference_image": {"type": "string", "format": "binary", "description": "Single PNG, JPEG or WebP up to 20 MiB. Use the opaque media ID as filename."},
+          "duration_sec": {"type": "integer", "enum": [5, 15]},
+          "resolution": {"const": "768p"},
+          "aspect_ratio": {"const": "16:9", "default": "16:9"},
+          "generate_audio": {"type": "boolean", "default": true},
+          "lumenx_request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+          "lumenx_attempt_id": {"type": "string", "minLength": 1, "maxLength": 128}
+        }
+      },
+      "InputMedia": {"$ref": "./h3-gateway-v1.schema.json#/$defs/input_media"},
+      "Cost": {"$ref": "./h3-gateway-v1.schema.json#/$defs/cost"},
+      "Output": {"$ref": "./h3-gateway-v1.schema.json#/$defs/output"},
+      "Error": {"$ref": "./h3-gateway-v1.schema.json#/$defs/error"},
+      "Progress": {"$ref": "./h3-gateway-v1.schema.json#/$defs/progress"},
+      "Task": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract_version", "task_id", "generation_status", "phase", "release_status", "cost"],
+        "properties": {
+          "contract_version": {"const": "1"},
+          "task_id": {"type": "string", "pattern": "^xgy_task_[a-z0-9][a-z0-9_-]{5,127}$"},
+          "generation_status": {"enum": ["queued", "preparing", "running", "succeeded", "failed", "cancelled", "uncertain"]},
+          "phase": {"enum": ["admission", "instance_boot", "instance_ready", "input_upload", "comfyui_submit", "inference", "output_fetch", "output_persisted", "release_requested", "release_confirming"]},
+          "release_status": {"enum": ["pending", "allocating", "active", "releasing", "released", "unconfirmed", "failed"]},
+          "progress": {"anyOf": [{"$ref": "#/components/schemas/Progress"}, {"type": "null"}]},
+          "output": {"anyOf": [{"$ref": "#/components/schemas/Output"}, {"type": "null"}]},
+          "cost": {"$ref": "#/components/schemas/Cost"},
+          "error": {"anyOf": [{"$ref": "#/components/schemas/Error"}, {"type": "null"}]},
+          "lumenx_request_id": {"type": "string"},
+          "lumenx_attempt_id": {"type": "string"}
+        }
+      },
+      "CancelResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract_version", "task_id", "cancel_status", "generation_status", "release_status"],
+        "properties": {
+          "contract_version": {"const": "1"},
+          "task_id": {"type": "string"},
+          "cancel_status": {"enum": ["cancel_requested", "already_terminal"]},
+          "generation_status": {"type": "string"},
+          "release_status": {"type": "string"}
+        }
+      },
+      "ModelsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract_version", "models"],
+        "properties": {
+          "contract_version": {"const": "1"},
+          "models": {"type": "array"}
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "security": [],
+        "responses": {"200": {"description": "Gateway is reachable", "content": {"application/json": {"schema": {"type": "object", "required": ["contract_version", "status"], "properties": {"contract_version": {"const": "1"}, "status": {"const": "ok"}}}}}}}
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "operationId": "listModels",
+        "responses": {"200": {"description": "H3 capabilities with per-model release stage", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelsResponse"}}}}}
+      }
+    },
+    "/v1/video/generations": {
+      "post": {
+        "operationId": "createVideoGeneration",
+        "parameters": [{"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 128}}],
+        "requestBody": {"required": true, "content": {"multipart/form-data": {"schema": {"$ref": "#/components/schemas/CreateGenerationRequest"}}}},
+        "responses": {
+          "200": {"description": "New or idempotently replayed task", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Task"}}}},
+          "409": {"description": "Idempotency conflict"},
+          "422": {"description": "Invalid request"}
+        }
+      }
+    },
+    "/v1/video/generations/{task_id}": {
+      "parameters": [{"name": "task_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "operationId": "getVideoGeneration",
+        "responses": {"200": {"description": "Task state", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Task"}}}}, "404": {"description": "Task not found"}}
+      }
+    },
+    "/v1/video/generations/{task_id}/cancel": {
+      "parameters": [{"name": "task_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "operationId": "cancelVideoGeneration",
+        "responses": {"200": {"description": "Cancellation requested", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CancelResponse"}}}}, "404": {"description": "Task not found"}, "409": {"description": "Task state conflict"}}
+      }
+    },
+    "/v1/video/generations/{task_id}/output": {
+      "parameters": [{"name": "task_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "operationId": "downloadVideoGenerationOutput",
+        "responses": {"200": {"description": "Persisted MP4 output", "content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}}, "404": {"description": "Output not available"}, "410": {"description": "Output expired"}}
+      }
+    }
+  }
+}

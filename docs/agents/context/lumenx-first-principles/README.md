@@ -30,6 +30,7 @@
 | [ADR-0004](adr/0004-core-resolves-generation-defaults.md) | 默认值、冻结参数/媒体及重试 |
 | [ADR-0005](adr/0005-recover-submitted-work-without-resubmission.md) | 原任务查询恢复与重新付费的区别 |
 | [ADR-0006](adr/0006-converge-execution-with-product-owned-state.md) | 共用执行协议、产品状态、单写者与正式桌面路径 |
+| [ADR-0007](adr/0007-h3-gateway-contract-and-state-ownership.md) | H3 Gateway 作为远程执行后端，保留 LumenX 产品状态所有权 |
 
 ## 权威与证据边界
 

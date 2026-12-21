@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lumenx.local/schemas/h3-gateway-v1.schema.json",
+  "title": "LumenX H3 Gateway v1 contracts",
+  "type": "object",
+  "required": ["contract_version"],
+  "properties": {
+    "contract_version": {"const": "1"},
+    "task_id": {"type": "string", "pattern": "^xgy_task_[a-z0-9][a-z0-9_-]{5,127}$"},
+    "generation_status": {"enum": ["queued", "preparing", "running", "succeeded", "failed", "cancelled", "uncertain"]},
+    "release_status": {"enum": ["pending", "allocating", "active", "releasing", "released", "unconfirmed", "failed"]},
+    "phase": {"enum": ["admission", "instance_boot", "instance_ready", "input_upload", "comfyui_submit", "inference", "output_fetch", "output_persisted", "release_requested", "release_confirming"]},
+    "cost": {"$ref": "#/$defs/cost"},
+    "output": {"$ref": "#/$defs/output"},
+    "error": {"$ref": "#/$defs/error"}
+  },
+  "$defs": {
+    "input_media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["media_id", "mime_type", "size_bytes", "sha256"],
+      "properties": {
+        "media_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "mime_type": {"enum": ["image/png", "image/jpeg", "image/webp"]},
+        "size_bytes": {"type": "integer", "exclusiveMinimum": 0, "maximum": 20971520},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "create_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "model", "mode", "prompt", "reference_image", "duration_sec", "resolution", "lumenx_request_id", "lumenx_attempt_id"],
+      "properties": {
+        "contract_version": {"const": "1"},
+        "model": {"const": "xiangongyun-h3-r2v"},
+        "mode": {"const": "reference-to-video"},
+        "prompt": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "reference_image": {"$ref": "#/$defs/input_media"},
+        "duration_sec": {"enum": [5, 15]},
+        "resolution": {"const": "768p"},
+        "aspect_ratio": {"const": "16:9", "default": "16:9"},
+        "generate_audio": {"type": "boolean", "default": true},
+        "lumenx_request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "lumenx_attempt_id": {"type": "string", "minLength": 1, "maxLength": 128}
+      }
+    },
+    "progress": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "completed", "total"], "properties": {"kind": {"const": "completed_items"}, "completed": {"type": "integer", "minimum": 0}, "total": {"type": "integer", "minimum": 0}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "elapsed_sec"], "properties": {"kind": {"const": "elapsed"}, "elapsed_sec": {"type": "integer", "minimum": 0}}}
+      ]
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "currency", "amount", "source"],
+      "properties": {
+        "status": {"enum": ["known", "estimated", "unknown", "not_applicable"]},
+        "currency": {"const": "CNY"},
+        "amount": {"type": ["number", "null"], "minimum": 0},
+        "source": {"enum": ["quote", "provider_balance_delta", "estimate", "provider_instance_time", "unknown"]}
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output_id", "mime_type", "sha256", "size_bytes", "width", "height", "duration_sec", "has_audio"],
+      "properties": {
+        "output_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "mime_type": {"const": "video/mp4"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "size_bytes": {"type": "integer", "exclusiveMinimum": 0, "maximum": 268435456},
+        "width": {"type": "integer", "exclusiveMinimum": 0, "maximum": 8192},
+        "height": {"type": "integer", "exclusiveMinimum": 0, "maximum": 8192},
+        "duration_sec": {"type": "number", "exclusiveMinimum": 0, "maximum": 300},
+        "has_audio": {"type": "boolean"},
+        "expires_at": {"type": ["string", "null"]}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1, "maxLength": 128},
+        "message": {"type": "string", "minLength": 1, "maxLength": 512},
+        "retryable": {"type": "boolean"}
+      }
+    }
+  }
+}
