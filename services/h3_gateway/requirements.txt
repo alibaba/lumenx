@@ -1,0 +1,7 @@
+fastapi>=0.115.12
+starlette>=0.44
+python-multipart>=0.0.20
+pydantic>=2.10,<3
+psycopg[binary]>=3.2,<4
+uvicorn>=0.30
+requests>=2.32,<3

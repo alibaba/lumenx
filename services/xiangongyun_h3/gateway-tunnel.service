@@ -1,0 +1,12 @@
+[Unit]
+Description=Private ComfyUI forward for one dedicated H3 instance
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=h3-tunnel
+ExecStart=/usr/bin/ssh -F /etc/h3/ssh_config -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/h3/known_hosts -o IdentitiesOnly=yes -o ForwardAgent=no -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:18188:127.0.0.1:8188 h3-dedicated
+Restart=always
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes

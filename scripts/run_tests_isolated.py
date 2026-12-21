@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import os
 import shutil
 import subprocess
@@ -119,8 +120,31 @@ def _sanitized_env(repo_root: Path, tmp_root: Path, python: Path, sentinel_file:
     return env
 
 
+@contextmanager
+def _temporary_postgres(root: Path, env: dict[str, str]):
+    """Runner-owned fixture. Never accept a database address or credentials from the host."""
+    data = root / "pgdata"
+    pg_env = {"PATH": env["PATH"], "HOME": str(root), "LC_ALL": "C", "TZ": "UTC", "TMPDIR": str(root)}
+    # Short, fixed relative socket directory under the newly created private root.
+    def run(*args):
+        subprocess.run(args, cwd=root, env=pg_env, check=True)
+
+    run("initdb", "-D", str(data), "-U", "fixture_admin", "--auth-local=trust", "--auth-host=reject",
+        "--no-locale", "-E", "UTF8", "--no-instructions")
+    ctl = ("pg_ctl", "-D", str(data), "-w")
+    run(*ctl, "-l", str(root / "postgres.log"), "-o", "-k . -c timezone=UTC -c listen_addresses=''", "start")
+    try:
+        run("psql", "-X", "-h", str(data), "-U", "fixture_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+            "-c", "CREATE ROLE offline LOGIN", "-c", "CREATE DATABASE offline OWNER offline")
+        env["LUMENX_TEST_POSTGRES"] = "1"
+        yield
+    finally:
+        run(*ctl, "-m", "fast", "stop")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--postgres", action="store_true", help="start a private offline PostgreSQL fixture")
     parser.add_argument("--keep-temp", action="store_true", help="keep the isolation root")
     parser.add_argument("--tmp-root", type=Path, help="use a specific temporary root")
     parser.add_argument(
@@ -184,7 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     print(f"lumenx isolated pytest root: {tmp_root}", file=sys.stderr)
     try:
-        result = subprocess.run(cmd, cwd=tmp_root, env=env)
+        with _temporary_postgres(tmp_root, env) if args.postgres else nullcontext():
+            result = subprocess.run(cmd, cwd=tmp_root, env=env)
         return result.returncode
     finally:
         content = sentinel_file.read_text(encoding="utf-8") if sentinel_file.is_file() else None
