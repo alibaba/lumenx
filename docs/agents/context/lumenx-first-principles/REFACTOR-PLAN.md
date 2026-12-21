@@ -242,6 +242,44 @@
 | AI 导演与官方 Skill | 手工流程验收后，将已验证步骤封装为结构化模板及受限工具，先输出草案和预算，复用现有审批与接纳 | 相同输入下手动和 Agent 执行相同的规格与计费检查。越权工具被拒绝，超出批准范围时停止执行 |
 | 外部接口与探索功能 | 出现明确的工作室自动化需求后先验证只读 MCP；互动发布、3D 预演分别评估 | 只读试点验证项目隔离、撤销授权和审计，不开放付费执行。其余功能单独论证 |
 
+## 9.2 H3 Gateway 演进计划（G0–G4 预检）
+
+H3 Gateway 采用渐进演进路线，不取代本地优先的 LumenX H3 路径。这里的 Local Xiangongyun H3 Backend 指 LumenX 本地持有调度队列和回执、实际连接仙宫云 H3 实例的执行后端；离线模拟和 fixture 不属于真实仙宫云推理。完整方案见 [H3 Gateway 演进实施计划](../../deliverables/h3-gateway-evolution-plan.md)，G0 和 G1 的 Atelier 手动候选接入已有离线验证，详见[产品路由说明](../../../1-api-reference/atelier-h3-gateway.md)。Studio 继续使用现有路径。
+
+### G0：合同和边界冻结
+
+**目标**：固定 Gateway 是远程执行后端，不是第二个 LumenX 产品状态服务。先冻结合同、状态和恢复语义，产出 Mock 与故障样例，不连接真实仙宫云、不创建 GPU、不改生产 H3 队列。
+
+**依赖**：产品契约、ADR-0005、ADR-0006、现有仙宫云 H3 API 参考、当前 H3 调度器和输出媒体边界。
+
+**交付物**：
+
+- Gateway ADR
+- OpenAPI 与 JSON Schema
+- 生成状态、释放状态、执行阶段状态机
+- LumenX 与 Gateway 的状态所有权表
+- `lumenx_request_id`、`lumenx_attempt_id`、`gateway_task_id`、`provider_task_id` 字段映射
+- 错误码和安全错误信息表
+- 幂等、提交结果未知、输出持久化失败、释放未确认、取消和重启恢复样例
+- 可供 LumenX 离线测试调用的 Gateway Mock
+
+**必须冻结的边界**：
+
+- LumenX 继续拥有 Studio/Atelier 项目任务、候选、用户权限和最终 managed media 身份
+- Gateway 拥有远程执行任务、ComfyUI `prompt_id`、实例租约和远程输出对象
+- Gateway 不接受实例 ID、GPU 型号、ComfyUI 地址、工作流 JSON、供应商管理凭证或自动释放策略
+- 相同租户、相同幂等键和相同请求指纹返回原任务
+- 相同幂等键和不同请求指纹返回冲突
+- 已提交任务只能查询原任务，不能因响应未知而重发
+- 输出持久化前不能报告生成成功
+- 生成成功和 GPU 释放确认必须分别表达
+- `release_unconfirmed` 阻止实例复用
+- 费用未知使用 `unknown` 和 `amount=null`，不能序列化为 0
+
+**G0 验收门禁**：Mock 能覆盖正常排队、实例启动、ComfyUI 未就绪、prompt 响应丢失、推理失败、输出下载失败、输出校验失败、释放响应丢失、取消和 Gateway 重启恢复。离线测试必须证明幂等重放不重复创建、提交结果未知不重复提交、输出未持久化不进入成功状态、释放未确认不释放实例租约。
+
+**退出条件**：OpenAPI、Schema、ADR、Mock、状态样例和错误码表均已落盘，离线测试通过，实际路径与测试证据绑定到具体提交。G0 退出后才进入 G1 `H3ExecutionBackend` 与 LumenX Remote Gateway Backend 适配，不直接接真实 GPU。
+
 ## 10. 决策变更规则
 
 方案决定、替代方案与代价只维护于 [ADR-0006](adr/0006-converge-execution-with-product-owned-state.md)，产品/参数/恢复约束由其余 ADR 负责；本文不再复制完整 ADR 摘要。原计划的论证与顺序审查保留在历史 raw 包中。
@@ -263,3 +301,15 @@
 后续实施以一个 executor 负责当前纵向切片、一个 test-engineer 负责独立验收夹具、verifier 检查证据为轻量配置；架构/迁移/权限边界用 high 推理，普通适配与回归用 medium。共享 `api.py/pipeline.py` 在同一时段只有一个写入负责人，测试和 UI 仅在文件所有权独立时并行。每次交接提供固定提交、文件范围、执行结果和未解决风险。
 
 本会话是 Codex App，不能据技能名称自动启动 OMX Team/Ultragoal/Ralph，也不创建未经用户明确要求的 goal。若用户以后明确选择 OMX CLI 持久执行，再由主代理根据届时可用运行时加载相应技能；当前使用原生分工和逐切片验证即可。
+
+### G2 Gateway 离线状态机
+
+独立 [Gateway](../../../../services/h3_gateway/README.md) 使用 PostgreSQL 行锁和跨事务会话锁领取任务。输出字节、证明和成功状态在同一事务提交，提交与释放的未知结果保留租约。验证使用临时 PostgreSQL、离线替身和合成 MP4，真实 H3 runtime 属于 G3。
+
+### G3 仙宫云 runtime
+
+[Gateway 适配器](../../../../services/h3_gateway/runtime.py) 绑定现有 Pinngoo 工作流、专用实例和回环隧道。真实模式只供单图 5 秒带音频内部验收，默认关闭。任务和租约按绑定恢复，输出经解码后写入 PostgreSQL。Studio 继续使用原调度器。G4 负责验证实际镜像、隧道、出片、费用及释放。
+
+### G4 单实例预发布预检
+
+[分角色预检与验收说明](../../../../services/h3_gateway/README.md) 区分静态检查、显式只读远端检查和真机验收。预发布专库仅允许一个未释放真实任务，原键可重放。本机已建立独立 PostgreSQL、回环 API、转发与专用绑定环境，并完成单图 5 秒带音频真机链路与释放读回验证；供应商库存竞争、开机明确拒绝与未知状态人工收敛证据见[执行台账](EXECUTION-STATUS.md)。模型展示与产品路由切换仍保持关闭，现场验收字段与人工补录继续单独记录。

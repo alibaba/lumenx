@@ -1324,3 +1324,84 @@ Studio `Script` 新增可选 `compute_budget_cny`，通过 `GET/PUT /projects/{s
 - 重启与读回：`lumenx.service` MainPID `886039`→`891018`，`ActiveState=active`、`SubState=running`、`ExecMainStatus=0`；本机 `/health` 与公网 `https://yingban.dajilin.net/health` 返回 200；OpenAPI 334 条路径，`platform.db` 43 张表，H3 调度库 `batches` 13 行、`provisions` 3 行，部署前无在途批次；重启后 journal 无 error/traceback/exception（仅既有 OpenAPI 重复 Operation ID 警告）。
 - 验证边界：已确认部署文件/静态哈希、权限、服务健康、公开读回、OpenAPI 字段与数据计数；未调用真实供应商部署、开机或关机接口。用户需强制刷新页面加载新前端静态资源；推理超时默认 1800 秒，可通过 `XIANGONGYUN_H3_COMFYUI_INFERENCE_TIMEOUT_SEC` 调整（0 关闭）。
 - 回滚方式：将 `backend-before/api.py` 与 `backend-before/xiangongyun_scheduler.py` 原子恢复至 `/www/server/lumenx-backend/src/apps/comic_gen/` 对应路径（保留 `root:root 600`），将 `static-before.tar.gz` 解包同步回 `/www/wwwroot/yingban.renban.net`（`501:wheel`、清理 `._*`）并重启 `lumenx.service`；本次无数据库变更，未触发回滚。
+
+## 2026-12-21 H3 Gateway G0 合同与边界切片
+
+- 状态：已完成 G0 合同、错误码和离线 Mock，未实现真实 Gateway 服务、PostgreSQL 状态机、远程后端或生产接入。现有 Local Xiangongyun H3 Backend 未改变。
+- 责任文件：`src/core/h3_gateway_contract.py`、`src/core/h3_gateway_mock.py`、`tests/test_h3_gateway_contract.py`、`docs/1-api-reference/h3-gateway-v1.openapi.json`、`docs/1-api-reference/h3-gateway-v1.schema.json`、`docs/agents/context/lumenx-first-principles/adr/0007-h3-gateway-contract-and-state-ownership.md`、[H3 Gateway 演进实施计划](../../deliverables/h3-gateway-evolution-plan.md)。
+- 实现：新增严格的 `contract_version=1` H3 创建、查询、取消、输出、费用、能力和错误合同；冻结 `generation_status`、`release_status`、`phase` 三组状态；请求指纹基于完整冻结请求计算；错误返回安全 code/message/retryable 结构。Gateway 不接收实例 ID、GPU 型号、ComfyUI 地址、工作流 JSON、供应商管理凭证或自动释放策略。
+- Mock：`H3GatewayMock` 只在内存中运行，不发 HTTP、不读取供应商凭证、不创建 GPU、不修改 LumenX 项目。它覆盖同租户幂等重放、同键冲突、租户隔离、准备/就绪/提交/推理、提交结果未知、输出持久化校验、取消、释放确认、`release_unconfirmed` 实例复用阻断，以及 JSON 快照重启恢复。
+- 验证：`.venv/bin/python -S scripts/run_tests_isolated.py --python /Users/aqua/workspace/lumenx/.venv/bin/python -- tests/test_h3_gateway_contract.py -q`，10 项通过；覆盖合同严格字段、未知费用不得写成 0、幂等、状态转移、输出持久化前置条件、提交未知不重发、释放未确认阻断实例复用、取消和重启恢复。`python3 docs/agents/tools/check_lumenx_refactor_docs.py` 通过；`git diff --check` 通过。
+- 验证边界：本切片只证明合同和 Mock 的离线行为，不证明真实仙宫云 H3 模型、硬件、供应商 API、网络、费用或生产释放流程可用。未调用真实供应商，未创建、开机、推理或释放 GPU，未改生产服务和 H3 队列。
+- 下一步：G1 实现 `H3ExecutionBackend`、LumenX Remote Gateway Backend、Gateway Token 配置、任务回执持久化、状态轮询、输出导入 managed media 和离线恢复接线。G1 仍须先通过 Mock 合同测试，不能直接连接真实 GPU。
+
+## 2026-12-21 H3 Gateway G1 LumenX Core 适配层
+
+- 状态：已完成 Core 适配层、远程 Gateway HTTP transport、LumenX 任务回执、状态查询/取消、输出证明校验和 managed media 导入的离线实现。未接入 Studio/Atelier 产品路由，未实现 Gateway 服务端，未改变现有 H3Queue。
+- 责任文件：`src/core/h3_execution_backend.py`、`tests/test_h3_execution_backend.py`、`src/core/h3_gateway_mock.py`；计划同步更新 `docs/agents/deliverables/h3-gateway-evolution-plan.md`。
+- 实现：新增 `H3ExecutionBackend` 协议、`RemoteH3GatewayBackend`、`LocalXiangongyunH3Backend` 兼容包装器、HTTPS `H3GatewayHttpClient` 和无密钥回执存储。提交前先写入 LumenX accepted 回执，复用同一幂等键查询原 Gateway task，不因未知结果重发；成功输出必须先校验 Gateway 哈希/大小，再以 no-overwrite 写入 managed media，并在写入前保存 prepared proof。
+- 验证：`.venv/bin/python -S scripts/run_tests_isolated.py --python /Users/aqua/workspace/lumenx/.venv/bin/python -- tests/test_h3_gateway_contract.py tests/test_h3_execution_backend.py -q`，13 项通过；`git diff --check` 通过。
+- 验证边界：测试仅使用 `H3GatewayMock` 和临时本地目录，不证明真实 Gateway HTTP、仙宫云 H3、GPU、费用、网络或生产释放行为。Gateway token 只在 HTTP client 进程内存中使用，没有写入回执。后续接入见下方 Atelier 条目。
+
+## 2026-12-21 H3 Gateway G1 Atelier 执行台账与产品路由
+
+- 分支 `feature/skill-runtime-production`，基线 `d7e7c51`，工作树离线验证。复用 [Atelier 视频候选接口](../../../1-api-reference/atelier-h3-gateway.md)，由 `create_app` 显式注入单租户运行时。默认关闭，开放范围为手动单候选、单参考图、768p、默认 5 秒。未修改前端、Studio 队列或 Agent 授权。
+- 责任文件为 `src/apps/atelier/` 下的 `h3_record.py`、`h3_execution.py`、`models.py`、`generation_commands.py`、`generation_preview.py`、`generation_admission.py`、`generation_api.py`、`generation_execution.py`、`generation_dispatcher.py`、`generation_ledger.py`、`generation_selection.py` 和 `candidate_branch.py`，另涉及 `src/apps/comic_gen/api.py` 的组合入口、`src/core/h3_execution_backend.py`、`src/utils/media_probe.py` 和 `tests/test_atelier_h3_gateway.py`。测试映射见 F30、F35。
+- 单一项目 ledger 保存冻结请求、绑定摘要、Gateway task、费用、进度、释放状态和本地发布证明。提交前先持久化 `submitting`。缺回执只标记待确认，已有任务只查询原 ID。输出经 ffprobe、哈希和大小校验后以不可覆盖方式发布，重启复核，手动采纳。任务终态仍可更新释放观察。
+- 隔离验证 `.venv/bin/python -S scripts/run_tests_isolated.py --python "$PWD/.venv/bin/python" -- tests/test_atelier*.py tests/test_frozen_media_probe.py tests/test_h3*.py tests/test_xiangongyun_h3.py tests/test_core_dependency_boundaries.py -q --tb=short` 共 1457 项通过，含 14 项 Atelier H3 用例。已存在的多进程付费接纳测试触发 4 条 Python 多线程 fork 弃用警告。文档检查和 `git diff --check` 通过。
+- Mock 与模拟 HTTP 响应验证了应用装配、接纳重放、版本冲突、未知提交、原任务恢复、取消、输出发布中断和释放跟踪。未连接真实 Gateway 或供应商，未执行 GPU、付费或生产操作。H3 分支仅复制成片，暂不恢复生成配方。
+
+## 2026-12-21 H3 Gateway G2 离线状态机
+
+- `feature/skill-runtime-production`，基线 `d7e7c51`，工作树离线验证。[独立服务和启动说明](../../../../services/h3_gateway/README.md) 位于 `services/h3_gateway/`，包括 `schema.sql`、`store.py`、`api.py`、`worker.py`、`mocks.py`、`__main__.py`、`requirements.txt`。另更新 `scripts/run_tests_isolated.py`、`tests/test_h3_gateway_service.py`、Gateway v1 OpenAPI、演进计划、重构计划和 F30/F35 映射。
+- FastAPI 提供六个 v1 入口。PostgreSQL 保存租户幂等键、请求、事件、租约、模拟外部回执与输出。行锁领取任务，跨提交的会话锁保护提交和释放意图。模拟外部操作已发生但本地回执未保存时，恢复只标记不确定并保留租约。释放仅在确认 shutdown 后允许复用。输出经过 FFprobe、大小和摘要复核后，与成功状态在同一事务提交。
+- `.venv/bin/python -S scripts/run_tests_isolated.py --postgres --python "$PWD/.venv/bin/python" -- tests/test_h3*.py tests/test_atelier_h3_gateway.py tests/test_test_isolation*.py tests/test_core_dependency_boundaries.py tests/test_xiangongyun_h3.py -q --tb=short` 共 155 项通过，含 16 项 G2 新测试。默认无 `--postgres` 运行 H3 和 Atelier H3 测试为 28 项通过、1 个 PostgreSQL 模块跳过。Ruff 服务与新增测试检查、OpenAPI JSON 解析、文档检查和 `git diff --check` 通过。
+- 初次在测试进程直接启动 initdb 被隔离守卫拒绝。改由运行器显式创建临时 Unix socket 集群，固定 UTC，未放宽测试进程的子进程和网络限制。测试结束确认集群停止。端到端使用 Atelier、G1 multipart 客户端、进程内 ASGI、真实本地 PostgreSQL 和合成 MP4。故障测试用工作连接中断和重新构造 worker/API 验证恢复，不涵盖主机掉电、独立 HTTPS 部署或真实 GPU。未调用真实仙宫云、ComfyUI、OSS、计费和生产服务。
+
+## 2026-12-21 H3 Gateway G3 仙宫云 runtime 接入
+
+- 分支 `feature/skill-runtime-production`，基线 `d7e7c51`。责任范围为 [Gateway](../../../../services/h3_gateway/README.md) 的 `runtime.py`、`worker.py`、`schema.sql`、`store.py`、`api.py`、`__main__.py`、依赖和说明，[运行时](../../../../services/xiangongyun_h3/README.md) 的 ComfyUI 启动及 SSH 隧道模板、服务测试、演进计划、重构计划及 F30/F35 映射。
+- 真实 worker 显式启用，限定专用既有实例、5 秒单图带音频，校验镜像、库存、小时报价及余额。任务冻结版本绑定，开机、提交、释放先写意图。原 prompt 查询、超时隔离、输出解码与 PostgreSQL 事务存储分别验证。模型列表暂空，未切换 Studio。
+- `.venv/bin/python -S scripts/run_tests_isolated.py --postgres --python "$PWD/.venv/bin/python" -- tests/test_h3*.py tests/test_atelier_h3_gateway.py tests/test_test_isolation*.py tests/test_core_dependency_boundaries.py tests/test_xiangongyun*.py -q --tb=short` 退出 0，368 项通过，含 11 项 G3。首次解码被隔离器拦截，已按要求对每个输入紧邻指定协议和格式白名单，未修改隔离器。Ruff、脚本语法、CLI 帮助及差异空白检查通过。
+- 使用临时 PostgreSQL、真实工作流文件、HTTP 替身及合成 MP4。没有部署、连接仙宫云、启用 GPU 或付费。隧道、镜像内启动参数、实际权重、出片、计费、日志与释放读回仍待 G4 单实例验收。
+
+## 2026-12-21 H3 Gateway G4 单实例预发布配置预检
+
+- `feature/skill-runtime-production`，基线 `d7e7c51`。责任文件位于 `services/h3_gateway/`，包括 `preflight.py`、`__main__.py`、`runtime.py`、`store.py`、`schema.sql`、`worker.py`、`g4-evidence.sql` 和 [操作说明](../../../../services/h3_gateway/README.md)，另更新服务测试、演进计划、重构计划和测试矩阵。
+- 先复现两个并发请求可同时排队，现通过专库唯一索引限制一个未释放真实任务，保留原键重放。旧库必须先排空并迁移。按角色执行 `preflight --backend xiangongyun --role api` 和 `--role worker` 均为 `blocked`，退出 2。工作流摘要、工具、回环模板、付费关闭检查通过。环境缺少 `H3_XGY_DSN`、`H3_XGY_INSTANCE`、`H3_XGY_MAX_CNY_HOUR`、API 租户与令牌、worker 管理凭证。未执行远端检查、迁移、部署、开机、推理或释放。
+- 沿用 G3 的完整隔离命令，372 项通过，退出 0。含 31 项 Gateway 服务测试。临时 PostgreSQL 已关闭。Ruff 和格式检查通过。只读查询保留实际 POST 次数及人工介入为空，待现场补录。G4 真机验收未通过前保持模型隐藏。
+
+## 2026-12-21 H3 Gateway G4 本机 API 检查环境
+
+- `feature/skill-runtime-production`，基线 `d7e7c51`。更新 `services/h3_gateway/__main__.py`、`api.py`、[使用说明](../../../../services/h3_gateway/README.md)、`tests/test_h3_gateway_service.py` 和测试矩阵。专库、登录会话启动器及独立 API 凭证保存在仓库外。
+- PostgreSQL 16 本机专库已完成初始化与重启验证。API 以 `--probe-only` 监听 `127.0.0.1:8098`。实测健康检查 200，缺失及错误凭证 401，跨租户 403，认证成功后模型为空，生成、取消、下载路由均为 404。专库任务、租约、媒体均为零。
+- 隔离运行器 `--postgres` 执行 `test_h3_gateway_service.py`、`test_h3_gateway_contract.py`、`test_h3_execution_backend.py`、`test_atelier_h3_gateway.py`，61 项通过。未启动 worker，未调用云端、开机或推理。完整预检仍缺实例、报价上限及管理凭证。
+
+## 2026-12-21 H3 Gateway G4 独立绑定核对
+
+- 核对本机 Studio 平台数据：`output/platform.db` 仅有 1 条个人仙宫云绑定，保存的实例元数据为关机、RTX 4090 D 48G、浙江一区；G4 不复用个人/Studio 凭证或实例，未解密或调用供应商。
+- 在本机私有目录新增独立绑定模板 `~/.local/share/lumenx-h3-g4/g4-binding.env.template` 并在 [Gateway 说明](../../../../services/h3_gateway/README.md) 明确专用凭证、实例和费用上限要求。重新执行两侧 `--remote-readonly` 仍为 `blocked`，退出 2；仅缺实例、费用上限及 worker 管理凭证。未开机、未启动 worker、未改生产。
+
+- 2026-12-21 经用户明确授权，使用内存中解密的现有 Studio 仙宫云绑定执行一次远端只读预检：仙宫云三个 GET 接口均返回 HTTP 200、`success=false`、`code=1000`、`未找到访问令牌`；推测绑定令牌已失效。标准 worker 远端只读预检 `database_idle=pass`、`stopped_instance_stock_budget=fail`、总状态 `blocked`，未取得实例、库存、价格、余额，未调用写接口，未保存或修改绑定。
+
+## 2026-12-21 H3 Gateway G4 远端只读预检（生产现有绑定一次性授权）
+
+- 背景：本机 `output/platform.db` 的仙宫云绑定仍为 2026-11-01 旧记录；用户截图显示生产 LumenX「算力与凭证 → 仙宫云 H3 GPU 算力」已在 2026/12/21 13:11:37（UTC 05:11:37）重新绑定，余额 ¥21.96、5 个关机实例。经只读 SSH 核对生产 `/www/server/lumenx-backend/output/platform.db`，匹配绑定的 `checked_at` 为 `2026-12-21T05:11:37.767835+00:00`、凭证状态 active，实例列表与截图一致；仅读取非敏感元数据。
+- 执行：经用户明确授权，在一次内存进程中只读解密该生产绑定令牌，以 `H3_XGY_INSTANCE=4t1rjot4vwj8g162`（`LumenX-H3-P-c86ae64fc866`，镜像 `4750495f-12bf-4bd7-93f4-f05b20dcbb77`，浙江一区 RTX 4090 D 48G 单卡，当前 shutdown）、`H3_XGY_MAX_CNY_HOUR=4.0`、本机 G4 专库 DSN、`H3_XGY_ALLOW_PAID=0` 执行标准 worker 远端只读预检。仅调用仙宫云 GET `/open/instances`、`/open/gpus`、`/open/image/{id}`、`/open/balance`；令牌未打印、未落盘、未写入仓库或本机绑定文件，也未修改生产绑定。
+- 结果：首次运行因 `stopped_instance_stock_budget=fail` 返回 `blocked`，随后逐步复核该只读分支通过，两次标准预检复跑均为 `status=readonly_pass`，全部检查 `pass`，`hardware_verified=false`。只读快照：目标实例 shutdown 且镜像匹配；浙江一区 48G 单卡库存 `available=1`；GPU ¥3.29/小时 + 镜像 ¥0.40/小时 = ¥3.69/小时（不超过 ¥4.0 上限）；余额 ¥21.96287339（不低于两小时 ¥7.38）；本机专库 `database_idle=pass`，无任务与租约。
+- 边界：本次仅完成 G4 不开机只读预检；未调用部署、开机、关机、推理或释放接口，未启动 worker，未修改生产服务、数据或 H3 队列，未产生费用，未执行真机验收。目标实例属于现有平台账号且由个人/Studio 流程创建，虽当前不在生产 Studio 正式配置（正式配置仍指向 `wtk4sbzl1iq2apfk`），G4 真机验收前仍须人工确认其专用于 Gateway、停用其它调度并使用独立凭证；本次授权复用不改变独立绑定要求。
+
+## 2026-12-21 H3 Gateway G4 专用实例、独立凭证与首轮真机证据
+
+- 配置：本机私有目录 `~/.local/share/lumenx-h3-g4` 的 `g4-binding.env`、`g4_api_binding.env`、`api-auth.env`、`g4_worker.env`、`g4_api.env`、`g4_paid.env` 等 0600 文件已配置专用实例 `4t1rjot4vwj8g162`（浙江一区 RTX 4090 D 48G 单卡、固定 Pinngoo 镜像、当前 `shutdown`）、小时上限 ¥4.0 与关闭付费。独立仙宫云 Access Token 与生产平台全部有效仙宫云凭证及本机 `output/platform.db` 凭证均不重复，属于同一仙宫云账号下的独立令牌；未记入仓库或日志。API 租户/令牌与 worker 管理凭证分开存放。
+- Studio 隔离：确认生产 H3 调度库无在途批次后，备份并更新生产 `/www/server/lumenx-backend/data/config.json` 与 `.env`（备份 `*.before-g4-dedicated-20261221T065624Z`），保持 `XIANGONGYUN_H3_COMFYUI_PILOT_ENABLED=0` 与 Studio 正式实例 `wtk4sbzl1iq2apfk` 不变，将已禁用的 `XIANGONGYUN_H3_COMFYUI_PILOT_INSTANCE` 设为 `4t1rjot4vwj8g162`，使 Studio 个人自动创建入口排除该专用实例。复核 `personal_formal_48g_instance_allowed(4t1)=False`、`(wtk4)=False`，Studio 正式实例池仍只有 `wtk4`。生产 `lumenx.service` 已重启，健康检查 200，日志无异常。后续启用 Studio 灰度前必须先把 `PILOT_INSTANCE` 改回灰度实例。
+- 预检：使用该专用配置执行 API 远端只读预检为 `readonly_pass`；worker 仅因浙江一区 48G 当前 `available=0` 返回 `blocked`（`stopped_instance_stock_budget=fail`），实例状态、镜像、报价及余额读回均正常，非配置或凭证错误。本次未开机。
+- 首轮真机证据复核：本机专库中的真实单任务 `succeeded` / `released`，实例确认 `shutdown`；`g4-evidence.sql` 的哈希一致、下载窗口、持久化先于释放、关机确认均为 `true`；释放后经授权输出接口下载字节哈希一致，媒体实测 H.264 1344×768 5.166667 秒、AAC 音轨，1,035,265 字节。日志不含令牌或 Prompt 内容。实际 `/prompt` POST 次数与人工介入仍按证据 SQL 保持 NULL，待操作员补录；费用保持 `unknown`，余额差额约 ¥0.62 仅作账户观测。未新增第二次付费任务，未开启模型展示或生产切换。
+
+## 2026-12-21 H3 Gateway G4 独立绑定真机复验与恢复路径验证
+
+- 代码（工作树，未提交/未部署）：`services/h3_gateway/runtime.py` 在 `Management` 中区分供应商明确开机拒绝（HTTP 200 且 `success=false`）与回执丢失/状态不明，并调整 `preflight` 为库存优先、随后复核实例、镜像费、小时上限和余额；`services/h3_gateway/worker.py` 对明确拒绝且实例读回仍为 `shutdown` 的开机立即关闭租约并标记 `failed` / `released`，仅对回执丢失或状态不确定保留 1800 秒观察；`tests/test_h3_gateway_service.py` 新增 `test_g3_explicit_boot_rejection_releases_slot`；[Gateway 说明](../../../../services/h3_gateway/README.md) 同步开机拒绝与观察边界。
+- 隔离回归：`.venv/bin/python -S scripts/run_tests_isolated.py --postgres --python "$PWD/.venv/bin/python" -- tests/test_h3_gateway_service.py tests/test_h3_gateway_contract.py tests/test_h3_execution_backend.py tests/test_atelier_h3_gateway.py -q`，62 项通过；最终代码状态复跑仍为 62 项通过。临时 PostgreSQL 已关闭；未调用真实供应商执行隔离测试。
+- 真机复验：在本机独立 PostgreSQL、Gateway API、回环转发、专用实例和独立凭证下，浙江一区 48G 库存多次出现短时 `available=1` 后立即归零；多次尝试在预检阶段以 `instance_unavailable` 失败并立即释放，无租约残留、无开机、无 Prompt 提交。一次任务通过预检并提交开机意图后，实例持续 `shutdown` 且启动时间戳未变化，达到 1800 秒观察上限后按合同进入 `uncertain` / `unconfirmed`；人工核对实例 `shutdown`、余额未因该任务变化、无 `prompt_id` 和输出后，在专库保存并关闭租约、将任务收敛为 `failed` / `released`，保留事件记录并补记人工介入，未重建数据库、未重发 `/prompt`。后续一次明确开机拒绝由新分支立即释放；随后一次单图 5 秒 768p 带音频任务完成 `instance_ready`、推理、输出落盘、确认 `shutdown` 后释放，最终 `succeeded` / `released`。
+- 本轮成功任务证据：释放后通过授权输出接口读回 933,013 字节 MP4，SHA-256 `5a5f143fcf9dfdf65f6d66f6be0dc8f174b4da74b80694bcecc22d30ab5079b8` 与持久化证明及 `g4-evidence.sql` 的 `stored_hash_matches` 一致；`download_window_open`、`persisted_before_release`、`shutdown_confirmed` 均为 `true`。实际 `ffprobe` 为 H.264 1344×768、5.166667 秒，含 AAC 5.088 秒音轨。日志未包含令牌、Prompt 或参考图摘要。账户余额观测由 `21.30875784` 降至 `21.03712335`（期间含库存尝试及账户活动，非逐项账单，费用保持 `unknown`）。`actual_prompt_posts` 与 `manual_intervention` 仍保持 NULL 待操作员补录。
+- 收尾状态：本机转发与 worker/watcher 已停止，专库无活跃租约和在途真实任务，专用实例读回 `shutdown`。G4 仍未开启模型展示、未切换 Studio/Atelier 产品路由、未修改生产调度或部署 Gateway。
