@@ -185,3 +185,5 @@ H3 Gateway G3 对应 F30、F35。[服务测试](../../../../tests/test_h3_gatewa
 H3 Gateway G4 对应 F30、F35。`tests/test_h3_gateway_service.py` 的 `test_g4_*` 验证单任务并发接纳、原键恢复、角色隔离、付费开关阻断、只读管理查询、忙碌库阻断、缺索引拒绝与敏感信息隔离。`test_g3_roundtrip` 补充释放后下载与 [G4 验收查询](../../../../services/h3_gateway/g4-evidence.sql) 证据验证。使用 `--postgres` 和 HTTP 替身，不证明现场配置或真机验收通过。
 
 G4 本机 API 检查模式对应 F30、F35。`test_g4_probe_api_has_no_generation_routes` 和 `test_g4_probe_cli` 验证仅两条只读路由、鉴权与租户隔离、模型隐藏、回环监听以及付费开关或 worker 凭证存在时拒绝启动。
+
+H3 Gateway G4 后续生产部署准备对应 F30、F35。[部署准备测试](../../../../tests/test_h3_gateway_production_prep.py) 验证 systemd 沙箱与角色隔离、worker 付费文件门禁、独立 HTTPS Nginx 入口、最小数据库 DML 授权、模板不含真实实例/令牌，以及只读部署核验脚本拒绝非法 origin、只发 GET、默认要求模型隐藏和使用假 HTTP 响应。测试不连接生产主机、不启动服务、不修改数据库，也不等于生产部署验收。

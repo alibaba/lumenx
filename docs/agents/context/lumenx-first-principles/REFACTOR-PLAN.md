@@ -313,3 +313,5 @@ H3 Gateway 采用渐进演进路线，不取代本地优先的 LumenX H3 路径�
 ### G4 单实例预发布预检
 
 [分角色预检与验收说明](../../../../services/h3_gateway/README.md) 区分静态检查、显式只读远端检查和真机验收。预发布专库仅允许一个未释放真实任务，原键可重放。本机已建立独立 PostgreSQL、回环 API、转发与专用绑定环境，并完成单图 5 秒带音频真机链路与释放读回验证；供应商库存竞争、开机明确拒绝与未知状态人工收敛证据见[执行台账](EXECUTION-STATUS.md)。模型展示与产品路由切换仍保持关闭，现场验收字段与人工补录继续单独记录。
+
+G4 后续生产部署准备已补充 [deploy/h3-gateway](../../../../deploy/h3-gateway/README.md) 模板（API/worker systemd、独立 HTTPS Nginx、分角色环境变量与最小数据库授权）和 [只读部署核验脚本](../../../../scripts/verify_h3_gateway_deployment.py)，并以 [部署准备测试](../../../../tests/test_h3_gateway_production_prep.py) 验证模板边界与核验脚本行为。当前仅完成准备，未修改生产服务、数据库、Nginx 或凭证，未开启模型展示或 G5 切换。

@@ -112,3 +112,47 @@ G4 只接受操作员为 Gateway 单独配置的 `H3_XGY_ACCESS_TOKEN`、`H3_XGY
 任务绑定记录在 `generation_tasks.runtime_binding`。切换实例、额度或工作流前停止接纳，保留原配置 worker 直到原任务释放。变更后的 worker 跳过旧绑定。每 5 秒推进一步，开机意图提交后最多观察 1800 秒，启动结果不明时禁止再次开机。供应商明确拒绝开机且实例读回仍为 `shutdown` 时立即失败并释放租约；只有回执丢失或状态不确定才继续观察。确认运行后若硬件不符或 ComfyUI 就绪超时则请求释放。推理在 3600 秒后按结果未知处理并请求释放。下载后执行 FFprobe 和 FFmpeg 音视频解码，再原子持久化。关机收到肯定回执后最多观察 180 秒。
 
 出现 `unconfirmed` 时 worker 输出安全告警并保留租约。提交或释放响应丢失时 GPU **可能仍在计费**。按上面的事件查询定位任务，在管理端核对原实例、原 prompt 和账单，人工确认停止与释放。禁止用重建数据库消除租约。G3 没有自动解锁或补发操作。回退时先停止接纳、核实所有租约并关闭真实 worker，离线演练使用独立数据库。
+
+## G4 后续生产部署准备（模板，未部署）
+
+本节只准备生产部署模板、只读核验脚本和操作边界，**不代表已经部署 Gateway、创建生产数据库、修改 Nginx/systemd 或开启模型展示与产品切换**。实际部署、计费窗口和 G5 路由切换仍需单独授权。模板位于 [deploy/h3-gateway](../../deploy/h3-gateway/README.md)。
+
+### 拓扑与隔离要求
+
+- **发布目录**：以固定提交准备 `/opt/lumenx-h3-gateway/releases/<commit>`，使用独立 `.venv` 安装 `services/h3_gateway/requirements.txt`，再由 `/opt/lumenx-h3-gateway/current` 符号链接指向当前版本。回滚只切换符号链接并重启服务，不在运行目录内直接打补丁。
+- **系统用户**：API 与 worker 分别使用无登录用户 `h3_gateway_api`、`h3_gateway_worker`，不得以 root、Studio 用户或同一环境运行。环境文件放在 `/etc/h3-gateway/`，仅对应服务用户或 root 可读（目录 `0711`，文件 `0400`/`0600`）。
+- **数据库**：只使用专用 Gateway 数据库（模板名 `h3_gateway_prod`），禁止与 Studio、LumenX 产品库、其他 Gateway 数据库或租户混用。同一主机首期可使用 PostgreSQL Unix socket + peer 认证，使 OS 用户与数据库角色同名；数据库保持只监听本机。若 API、worker 或数据库跨主机，改用受控私网/加密连接与独立凭证并重新验收。先由数据库 owner 执行 `schema.sql`，再用 [postgres-grants.sql](../../deploy/h3-gateway/postgres-grants.sql) 只授予 API/worker 所需 DML；运行时角色不得拥有 DDL、任务/输出 `DELETE` 或 `TRUNCATE` 权限。升级前停止旧 worker、备份数据库并确认无未释放任务。
+- **worker 主机**：worker 应使用专用主机或至少独立系统用户、服务与凭据；若首期与 API 同机，必须先确认资源与隔离并单独验收，不能因此与 Studio 共用实例或凭证。私有回环转发 `127.0.0.1:18188` 指向专用实例 `127.0.0.1:8188`；现场必须确认可用转发方式（SSH 或受控代理）并单独管理转发进程。禁止把 `8098`、`18188` 或实例 ComfyUI 端口暴露到公网。
+- **HTTPS 入口**：API 仅监听 `127.0.0.1:8098`，前面放独立域名的 Nginx HTTPS 源站（[nginx-h3-gateway.conf](../../deploy/h3-gateway/nginx-h3-gateway.conf)）。G1 客户端只接受无路径、无查询参数、无 userinfo 的 HTTPS origin，因此不能把 Gateway 挂在主站子路径下；域名、TLS 证书和防火墙策略由现场准备。
+- **角色与付费隔离**：API 环境不能出现 `H3_XGY_ACCESS_TOKEN`、`H3_XGY_COMFY_TOKEN`；worker 环境不能出现 `H3_XGY_TOKEN`。API 始终保持 `H3_XGY_ALLOW_PAID=0`；`H3_XGY_ALLOW_PAID=1` 只能放在独立 `/etc/h3-gateway/paid.env`（`0600`）。[worker unit](../../deploy/h3-gateway/h3-gateway-worker.service) 在缺少 `paid.env` 时不会启动，且真实 worker 仍会拒绝没有付费开关的进程。
+- **模型与路由**：生产部署准备不开启 `/v1/models` 展示，不修改 Studio/Atelier 产品路由或 `XIANGONGYUN_EXECUTION_BACKEND`。G5 产品白名单、路由切换与监控告警接线完成前，生产默认仍使用本地后端。
+
+### 上线前只读核验步骤
+
+1. 以固定提交准备发布目录与虚拟环境，确认 `config/xiangongyun/h3_comfyui_pinngoo.json` 摘要和运行代码一致；不要复制开发者个人目录或本地 `.env`。
+2. 创建专用数据库、系统用户与环境文件。先以数据库 owner 应用 schema 并执行 [postgres-grants.sql](../../deploy/h3-gateway/postgres-grants.sql)。然后以对应系统用户分别运行本地预检，保持付费关闭；不要输出环境文件内容：
+
+```sh
+runuser -u h3_gateway_api -- sh -c 'set -a; . /etc/h3-gateway/api.env; exec /opt/lumenx-h3-gateway/current/.venv/bin/python -B -m services.h3_gateway preflight --backend xiangongyun --role api'
+runuser -u h3_gateway_worker -- sh -c 'set -a; . /etc/h3-gateway/worker.env; exec /opt/lumenx-h3-gateway/current/.venv/bin/python -B -m services.h3_gateway preflight --backend xiangongyun --role worker'
+```
+
+   经授权后可在命令末尾追加 `--remote-readonly`，只读核对数据库空闲、专用实例为 `shutdown`、库存、报价上限与余额；仍不创建、开机、提交、下载或释放任务。
+
+3. 安装 [API unit](../../deploy/h3-gateway/h3-gateway-api.service) 与 [worker unit](../../deploy/h3-gateway/h3-gateway-worker.service)，先不安装 `paid.env`、不启用 worker。启动 API 后确认仅监听 `127.0.0.1:8098`、`/v1/health` 可匿名访问、无令牌请求返回 401、模型列表为空、未知任务返回 404。可用只读核验脚本从受信任的操作机检查 HTTPS 入口：
+
+```sh
+.venv/bin/python scripts/verify_h3_gateway_deployment.py \
+  --origin https://<gateway-host> \
+  --token-env /path/to/client.env
+```
+
+   `client.env` 只需包含 `H3_XGY_TOKEN`，权限由操作员保护；令牌不进入命令行参数或日志。脚本只发 GET，不提交或取消任务。
+
+4. 替换 Nginx 模板中的域名与证书路径，执行 `nginx -t` 后再按现场流程重载；确认公网只开放 443（及跳转 80），后端端口保持回环。生产部署完成后仍保持模型隐藏；只有完成 G5 门禁和单独授权后才改变该状态。
+
+### 激活、停止与回滚
+
+- **激活真实 worker**：必须再次获得明确计费授权。先确认队列为空、无过期任务和旧绑定任务，安装 `paid.env`，再启动 `h3-gateway-worker.service`；启动后核对任务、租约、日志脱敏和供应商释放。部署准备阶段不得安装 `paid.env`。
+- **停止与回滚**：先停 worker，检查 `generation_tasks` 与 `instance_leases` 是否存在未释放或 `unconfirmed`；如有，按 G3/G4 流程核对原实例并完成人工释放，禁止删除数据库或队列来消除状态。再停 API，将 `current` 指回上一发布版本或恢复原 unit/Nginx 配置。保留任务、事件、租约与输出对象，不通过回滚数据库撤销在途任务。
+- **尚未完成**：专用生产域名与 TLS 证书、生产数据库角色、独立系统用户与发布目录、现场私有转发方式、G5 产品白名单/路由以及监控告警仍需现场或后续切片完成。本节的模板与静态测试不等于生产部署或真机生产验收。

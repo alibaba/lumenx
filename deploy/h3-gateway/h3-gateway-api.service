@@ -1,0 +1,36 @@
+[Unit]
+Description=LumenX H3 Gateway API (Loopback)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=h3_gateway_api
+Group=h3_gateway_api
+WorkingDirectory=/opt/lumenx-h3-gateway/current
+EnvironmentFile=/etc/h3-gateway/api.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lumenx-h3-gateway/current/.venv/bin/python -B -m services.h3_gateway api --backend xiangongyun --port 8098
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/run/postgresql
+
+[Install]
+WantedBy=multi-user.target

@@ -672,7 +672,7 @@ Atelier 使用 G1 GatewayClient，由项目 ledger 独占 attempt、任务身份
 
 ### G4：单实例预发布
 
-**状态**：已实现[不开机预检、单任务约束和验收记录](../../../services/h3_gateway/README.md)。本机 PostgreSQL 专库、Gateway API 与独立凭证/专用实例配置已就绪，生产 Studio 已排除该专用实例；一次真实单任务已 `succeeded`/`released`，输出哈希、媒体规格、释放确认与脱敏日志复核通过。实际 POST 次数与人工介入待补录，费用保持未知；库存不足时预检保持 `blocked`，模型展示与生产切换未开启。
+**状态**：已实现[不开机预检、单任务约束和验收记录](../../../services/h3_gateway/README.md)。本机 PostgreSQL 专库、Gateway API 与独立凭证/专用实例配置已就绪，生产 Studio 已排除该专用实例；一次真实单任务已 `succeeded`/`released`，输出哈希、媒体规格、释放确认与脱敏日志复核通过。实际 POST 次数与人工介入待补录，费用保持未知；库存不足时预检保持 `blocked`，模型展示与生产切换未开启。2026-12-21 已补充 G4 后续生产部署模板（[deploy/h3-gateway](../../../deploy/h3-gateway/README.md)，包括 systemd、Nginx、分角色环境模板、最小数据库授权）与只读 HTTPS 部署核验脚本；仅完成模板和静态测试，未部署生产、未创建生产数据库、未开启模型展示或产品切换。
 
 **限制**：
 
@@ -717,6 +717,8 @@ ComfyUI prompt ID
 10. 日志无密钥、Prompt 和参考图泄露
 
 ### G5：受控生产切换
+
+2026-12-21 已完成 G4 后续生产部署准备模板与只读核验脚本，但生产 Gateway 尚未部署，G5 的产品路由配置、白名单、监控告警与回滚演练尚未实现或验收；生产仍默认本地后端。
 
 生产默认仍使用本地后端，通过显式配置选择 Gateway：
 

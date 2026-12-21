@@ -1,0 +1,39 @@
+[Unit]
+Description=LumenX H3 Gateway Worker (Paid GPU Execution)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+# Fail closed: worker is skipped until the operator installs the paid switch.
+ConditionPathExists=/etc/h3-gateway/paid.env
+
+[Service]
+Type=simple
+User=h3_gateway_worker
+Group=h3_gateway_worker
+WorkingDirectory=/opt/lumenx-h3-gateway/current
+EnvironmentFile=/etc/h3-gateway/worker.env
+EnvironmentFile=-/etc/h3-gateway/paid.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lumenx-h3-gateway/current/.venv/bin/python -B -m services.h3_gateway worker --backend xiangongyun
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/run/postgresql
+
+[Install]
+WantedBy=multi-user.target
