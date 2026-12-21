@@ -808,6 +808,31 @@ def test_g4_no_boot_preflight(cloud, cluster, monkeypatch):
     assert not cloud.calls
 
 
+def test_g4_preflight_api_role_does_not_require_lease_privileges(cluster):
+    from services.h3_gateway.preflight import database_ready
+
+    root = Path(os.environ["LUMENX_TEST_ISOLATION_ROOT"])
+    admin_dsn = psycopg.conninfo.make_conninfo(
+        host=str(root / "pgdata"), user="fixture_admin", dbname="offline"
+    )
+    with psycopg.connect(admin_dsn, autocommit=True) as admin:
+        admin.execute("CREATE ROLE g4_preflight_api_test LOGIN")
+    store = Store(cluster)
+    store.initialize()
+    with store.connect() as db:
+        db.execute("TRUNCATE generation_tasks, mock_prompts CASCADE")
+        db.execute("GRANT CONNECT ON DATABASE offline TO g4_preflight_api_test")
+        db.execute("GRANT USAGE ON SCHEMA public TO g4_preflight_api_test")
+        db.execute("GRANT SELECT ON generation_tasks TO g4_preflight_api_test")
+    dsn = psycopg.conninfo.make_conninfo(
+        host=str(root / "pgdata"), user="g4_preflight_api_test", dbname="offline"
+    )
+    api_store = Store(dsn)
+    assert database_ready(api_store, include_leases=False) is True
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        database_ready(api_store, include_leases=True)
+
+
 def test_g4_roles_and_no_remote_on_invalid_config(cloud, cluster, monkeypatch):
     from services.h3_gateway.preflight import check
 

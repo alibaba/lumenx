@@ -17,21 +17,20 @@ class ReadOnlyManagement(Management):
         raise RuntimeError("Writes disabled during preflight")
 
 
-def database_ready(store):
+def database_ready(store, *, include_leases=True):
     with store.connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
         db.execute("SET LOCAL statement_timeout = '5s'")
-        return (
-            single_task_guard(db)
-            and db.execute("""SELECT
+        query = """SELECT
             to_regclass('gateway_objects') IS NOT NULL
             AND to_regclass('task_events') IS NOT NULL
             AND to_regclass('task_outputs') IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM generation_tasks WHERE release_status <> 'released')
-            AND NOT EXISTS (SELECT 1 FROM instance_leases WHERE released_at IS NULL) AS ready""").fetchone()[
-                "ready"
-            ]
-        )
+            AND NOT EXISTS (SELECT 1 FROM generation_tasks WHERE release_status <> 'released')"""
+        if include_leases:
+            query += """
+            AND NOT EXISTS (SELECT 1 FROM instance_leases WHERE released_at IS NULL)"""
+        query += " AS ready"
+        return single_task_guard(db) and bool(db.execute(query).fetchone()["ready"])
 
 
 def check(env, role, *, remote=False):
@@ -126,7 +125,12 @@ def check(env, role, *, remote=False):
 
     if remote and passed():
         try:
-            record("database_idle", database_ready(Store(dsn, profile=profile)))
+            record(
+                "database_idle",
+                database_ready(
+                    Store(dsn, profile=profile), include_leases=(role == "worker")
+                ),
+            )
         except (psycopg.Error, OSError, ValueError):
             record("database_idle", False)
         if role == "worker" and passed():
