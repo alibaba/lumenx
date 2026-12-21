@@ -113,9 +113,18 @@ G4 只接受操作员为 Gateway 单独配置的 `H3_XGY_ACCESS_TOKEN`、`H3_XGY
 
 出现 `unconfirmed` 时 worker 输出安全告警并保留租约。提交或释放响应丢失时 GPU **可能仍在计费**。按上面的事件查询定位任务，在管理端核对原实例、原 prompt 和账单，人工确认停止与释放。禁止用重建数据库消除租约。G3 没有自动解锁或补发操作。回退时先停止接纳、核实所有租约并关闭真实 worker，离线演练使用独立数据库。
 
-## G4 后续生产部署准备（模板，未部署）
+## G4 后续生产部署准备（生产后端已落盘，未启用）
 
-本节只准备生产部署模板、只读核验脚本和操作边界，**不代表已经部署 Gateway、创建生产数据库、修改 Nginx/systemd 或开启模型展示与产品切换**。实际部署、计费窗口和 G5 路由切换仍需单独授权。模板位于 [deploy/h3-gateway](../../deploy/h3-gateway/README.md)。
+本节准备生产部署模板、只读核验脚本和操作边界。2026-12-21 已在生产主机完成固定提交发布目录、专用系统用户/数据库角色、分开的环境文件与未启用的 systemd 单元准备，但**未修改 Nginx/HTTPS 入口、未启动 API/worker/转发服务、未安装付费开关、未开启模型展示或切换产品路由**。实际启用、计费窗口和 G5 路由切换仍需单独授权。模板位于 [deploy/h3-gateway](../../deploy/h3-gateway/README.md)。
+
+### 当前生产准备状态（未启用）
+
+- 发布目录 `/opt/lumenx-h3-gateway/releases/e0142544df47a76fd1138cd430803be8189e0c04`，`current` 指向该版本；上一准备版本 `da6f1c8c47e2958f47fd09a9b17171e55fdf298c` 保留作符号链接回滚。独立 `.venv` 已安装 `services/h3_gateway/requirements.txt`，工作流摘要预检通过。
+- 已创建无登录系统用户 `h3_gateway_api`、`h3_gateway_worker`、`h3-tunnel`，以及专用数据库 `h3_gateway_prod`、同名登录角色和最小 DML 权限。已应用 `schema.sql` 与 `postgres-grants.sql`；实测角色可通过 Unix socket peer 认证，API 角色不能读取租约表或删除任务，worker 角色不能删除或 truncate 任务。任务与租约当前为空。
+- `/etc/h3-gateway/api.env`、`worker.env`、`tunnel.env` 分别由对应系统用户只读（目录 `0711`，文件 `0400`），令牌和实例绑定未写入仓库或日志；`/etc/h3-gateway/paid.env` 不存在。API 环境保持 `H3_XGY_ALLOW_PAID=0`。
+- API、worker 与入口转发 unit 已安装到 `/etc/systemd/system/`，但均未 enable/start；`h3-gateway-api.service` 与 `h3-gateway-worker.service` 为 disabled/inactive，入口转发 unit 为 static/inactive。API/worker 本地预检为 `local_pass`，经授权的 `--remote-readonly` 预检为 `readonly_pass`，`hardware_verified=false`。
+- 临时以 API 角色启动回环自检后已停止并确认 `8098` 关闭：健康检查 200、无令牌 401、认证后模型为空、未知任务 404。生产 `lumenx.service`、Nginx、PostgreSQL 监听与数据未改动；公网没有新增监听端口。
+- **尚未完成**：专用生产域名与 TLS 证书、Nginx HTTPS 站点安装/重载、入口转发的现场启用与对端确认、常驻 API 服务、真实 worker 激活、G5 产品白名单/路由、监控告警与回滚演练。当前状态不等于生产部署或真机生产验收。
 
 ### 拓扑与隔离要求
 
@@ -155,4 +164,4 @@ runuser -u h3_gateway_worker -- sh -c 'set -a; . /etc/h3-gateway/worker.env; exe
 
 - **激活真实 worker**：必须再次获得明确计费授权。先确认队列为空、无过期任务和旧绑定任务，安装 `paid.env`，再启动 `h3-gateway-worker.service`；启动后核对任务、租约、日志脱敏和供应商释放。部署准备阶段不得安装 `paid.env`。
 - **停止与回滚**：先停 worker，检查 `generation_tasks` 与 `instance_leases` 是否存在未释放或 `unconfirmed`；如有，按 G3/G4 流程核对原实例并完成人工释放，禁止删除数据库或队列来消除状态。再停 API，将 `current` 指回上一发布版本或恢复原 unit/Nginx 配置。保留任务、事件、租约与输出对象，不通过回滚数据库撤销在途任务。
-- **尚未完成**：专用生产域名与 TLS 证书、生产数据库角色、独立系统用户与发布目录、现场私有转发方式、G5 产品白名单/路由以及监控告警仍需现场或后续切片完成。本节的模板与静态测试不等于生产部署或真机生产验收。
+- **尚未完成**：专用生产域名与 TLS 证书、Nginx HTTPS 站点安装/重载、入口转发的现场启用与对端确认、常驻 API 服务、真实 worker 激活、G5 产品白名单/路由以及监控告警仍需现场或后续切片完成。当前准备状态与静态/只读测试不等于生产部署或真机生产验收。

@@ -186,4 +186,4 @@ H3 Gateway G4 对应 F30、F35。`tests/test_h3_gateway_service.py` 的 `test_g4
 
 G4 本机 API 检查模式对应 F30、F35。`test_g4_probe_api_has_no_generation_routes` 和 `test_g4_probe_cli` 验证仅两条只读路由、鉴权与租户隔离、模型隐藏、回环监听以及付费开关或 worker 凭证存在时拒绝启动。
 
-H3 Gateway G4 后续生产部署准备对应 F30、F35。[部署准备测试](../../../../tests/test_h3_gateway_production_prep.py) 验证 systemd 沙箱与角色隔离、worker 付费文件门禁、独立 HTTPS Nginx 入口、最小数据库 DML 授权、模板不含真实实例/令牌，以及只读部署核验脚本拒绝非法 origin、只发 GET、默认要求模型隐藏和使用假 HTTP 响应。测试不连接生产主机、不启动服务、不修改数据库，也不等于生产部署验收。
+H3 Gateway G4 后续生产部署准备对应 F30、F35。[部署准备测试](../../../../tests/test_h3_gateway_production_prep.py) 验证 systemd 沙箱与角色隔离、worker 付费文件门禁、独立 HTTPS Nginx 入口、Pinngoo 容器入口转发仅绑定回环且上游只由专用实例 ID 推导、最小数据库 DML 授权、模板不含真实实例/令牌，以及只读部署核验脚本拒绝非法 origin、只发 GET、默认要求模型隐藏和使用假 HTTP 响应。`tests/test_h3_gateway_service.py` 的受限角色用例验证 API 只读预检不依赖 `instance_leases` 权限而 worker 仍检查租约。测试不连接真实供应商、不启动生产服务、不修改数据库；生产主机已完成的固定提交发布目录、专库/角色、未启用 unit 与只读预检证据记录在[执行台账](EXECUTION-STATUS.md)，仍不等于 HTTPS 生产部署或真机验收。

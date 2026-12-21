@@ -1,6 +1,6 @@
 # LumenX H3 Gateway 演进实施计划
 
-> 状态：G0 合同与离线 Mock 已实现，G1 Core 适配层与离线回执/媒体导入已实现，G1 Atelier 手动视频候选已接入，G2 PostgreSQL 离线状态机已实现，G3 真实适配器已通过离线验证，G4 已完成专用实例/独立凭证配置与首轮真实单任务证据复核，完整验收记录与 G5–G6 待执行
+> 状态：G0 合同与离线 Mock 已实现，G1 Core 适配层与离线回执/媒体导入已实现，G1 Atelier 手动视频候选已接入，G2 PostgreSQL 离线状态机已实现，G3 真实适配器已通过离线验证，G4 已完成专用实例/独立凭证配置、首轮真实单任务证据复核与生产主机未启用后端准备（HTTPS 入口与付费 worker 未启用），完整验收记录与 G5–G6 待执行
 > 适用范围：LumenX Core、Studio H3 运行时、仙宫云 H3 Gateway
 > 关联规范：[产品契约](../context/lumenx-first-principles/PRODUCT-CONTRACT.md)、[架构责任](../context/lumenx-first-principles/ARCHITECTURE-DRAFT.md)、[ADR-0005](../context/lumenx-first-principles/adr/0005-recover-submitted-work-without-resubmission.md)、[ADR-0006](../context/lumenx-first-principles/adr/0006-converge-execution-with-product-owned-state.md)、[仙宫云 H3 API 参考](../../1-api-reference/xiangongyun-h3.md)
 
@@ -672,7 +672,7 @@ Atelier 使用 G1 GatewayClient，由项目 ledger 独占 attempt、任务身份
 
 ### G4：单实例预发布
 
-**状态**：已实现[不开机预检、单任务约束和验收记录](../../../services/h3_gateway/README.md)。本机 PostgreSQL 专库、Gateway API 与独立凭证/专用实例配置已就绪，生产 Studio 已排除该专用实例；一次真实单任务已 `succeeded`/`released`，输出哈希、媒体规格、释放确认与脱敏日志复核通过。实际 POST 次数与人工介入待补录，费用保持未知；库存不足时预检保持 `blocked`，模型展示与生产切换未开启。2026-12-21 已补充 G4 后续生产部署模板（[deploy/h3-gateway](../../../deploy/h3-gateway/README.md)，包括 systemd、Nginx、分角色环境模板、最小数据库授权）与只读 HTTPS 部署核验脚本；仅完成模板和静态测试，未部署生产、未创建生产数据库、未开启模型展示或产品切换。
+**状态**：已实现[不开机预检、单任务约束和验收记录](../../../services/h3_gateway/README.md)。本机 PostgreSQL 专库、Gateway API 与独立凭证/专用实例配置已就绪，生产 Studio 已排除该专用实例；一次真实单任务已 `succeeded`/`released`，输出哈希、媒体规格、释放确认与脱敏日志复核通过。实际 POST 次数与人工介入待补录，费用保持未知；库存不足时预检保持 `blocked`，模型展示与生产切换未开启。2026-12-21 已补充 G4 后续生产部署模板（[deploy/h3-gateway](../../../deploy/h3-gateway/README.md)，包括 systemd、Nginx、Pinngoo 容器入口回环转发、分角色环境模板、最小数据库授权）与只读 HTTPS 部署核验脚本；生产主机已部署固定提交发布目录、专用用户、数据库角色/schema/最小授权、分开的环境文件及未启用的 systemd 单元，两侧本地与只读远端预检通过，临时回环 API 健康/鉴权/模型隐藏/未知任务探针后已停止。生产 HTTPS 域名/TLS、Nginx 站点、入口转发启用、常驻 API、付费 worker 与 G5 路由/告警仍未启用，生产默认仍为本地后端。
 
 **限制**：
 
@@ -718,7 +718,7 @@ ComfyUI prompt ID
 
 ### G5：受控生产切换
 
-2026-12-21 已完成 G4 后续生产部署准备模板与只读核验脚本，但生产 Gateway 尚未部署，G5 的产品路由配置、白名单、监控告警与回滚演练尚未实现或验收；生产仍默认本地后端。
+2026-12-21 已完成 G4 后续生产部署模板、只读核验脚本和生产主机未启用后端准备（发布目录、专库/角色、系统用户、环境文件与未启用 unit），但 HTTPS 入口、常驻 API、真实 worker、G5 的产品路由配置、白名单、监控告警与回滚演练尚未启用或验收；生产仍默认本地后端。
 
 生产默认仍使用本地后端，通过显式配置选择 Gateway：
 
